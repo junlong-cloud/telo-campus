@@ -3330,6 +3330,233 @@ html[data-theme="dark"] .role-sheet .btn.primary:disabled {
 .campus-progress-fill.warn {
   background: #d97706;
 }
+.campus-task-row {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.campus-task-row:hover {
+  background: #fafaf9;
+}
+.campus-task-row.active {
+  background: #f5f3ff;
+}
+.campus-task-inline-err {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #b91c1c;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.campus-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 23, 42, 0.28);
+  display: flex;
+  justify-content: flex-end;
+}
+.campus-drawer {
+  width: min(560px, 92vw);
+  max-width: 100%;
+  height: 100%;
+  background: #ffffff;
+  border-left: 1px solid var(--ds-border-default);
+  box-shadow: -8px 0 28px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.campus-drawer-header {
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--ds-border-default);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.campus-drawer-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+.campus-drawer-title {
+  font-size: 14.5px;
+  color: var(--ds-text-primary);
+  overflow-wrap: anywhere;
+}
+.campus-drawer-sub {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--ds-text-muted);
+  overflow-wrap: anywhere;
+}
+.campus-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.campus-drawer-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.campus-drawer-metric {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fafaf9;
+  border: 0.5px solid var(--ds-border-default);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.campus-drawer-metric span {
+  font-size: 11px;
+  color: var(--ds-text-muted);
+}
+.campus-drawer-metric strong {
+  font-size: 12.6px;
+  color: var(--ds-text-primary);
+  overflow-wrap: anywhere;
+}
+.campus-drawer-metric small {
+  font-weight: 400;
+  color: var(--ds-text-muted);
+}
+.campus-drawer-alert {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.campus-drawer-alert.err {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+.campus-drawer-alert.warn {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+.campus-drawer-alert-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.campus-drawer-alert-body {
+  overflow-wrap: anywhere;
+}
+.campus-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.campus-drawer-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ds-text-primary);
+}
+.campus-drawer-text-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fafaf9;
+  border: 0.5px solid var(--ds-border-default);
+  font-size: 12.2px;
+  line-height: 1.55;
+  color: var(--ds-text-secondary);
+  overflow-wrap: anywhere;
+}
+.campus-drawer-empty {
+  padding: 14px 12px;
+  border-radius: 8px;
+  background: #fafaf9;
+  color: var(--ds-text-muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.campus-artifact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.campus-artifact-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 0.5px solid var(--ds-border-default);
+  background: #ffffff;
+}
+.campus-artifact-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.campus-artifact-name {
+  font-size: 12.2px;
+  color: var(--ds-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.campus-artifact-meta {
+  font-size: 11px;
+  color: var(--ds-text-muted);
+  flex-shrink: 0;
+}
+.campus-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.campus-log-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fafaf9;
+  border: 0.5px solid var(--ds-border-default);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.campus-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.campus-log-seq {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ds-text-muted);
+  font-family: var(--font-mono, monospace);
+}
+.campus-log-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ds-text-muted);
+}
+.campus-log-msg {
+  font-size: 12px;
+  color: var(--ds-text-secondary);
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+}
 
 /* Scheduled Tasks Page */
 .sched-card-top {

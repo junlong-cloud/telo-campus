@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AdminUserDTO,
   CampusAdminOverviewResponse,
@@ -16,9 +16,13 @@ import type {
 } from '@teachcub/shared';
 import {
   Activity,
+  AlertTriangle,
   Building2,
   Coins,
   Database,
+  Download,
+  Eye,
+  FileText,
   Layers,
   Loader2,
   Plus,
@@ -26,7 +30,8 @@ import {
   RotateCcw,
   Share2,
   Square,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 
@@ -77,6 +82,37 @@ function fmtNum(n: number): string {
   return n.toLocaleString();
 }
 
+function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+function getLogEventTone(eventType: string): string {
+  if (eventType === 'completed') return 'ok';
+  if (eventType === 'failed' || eventType === 'timed_out' || eventType === 'callback_failed') return 'err';
+  if (
+    eventType === 'clarity_required' ||
+    eventType === 'approval_required' ||
+    eventType === 'waiting_clarification' ||
+    eventType === 'waiting_approval'
+  ) {
+    return 'warn';
+  }
+  if (
+    eventType === 'thinking' ||
+    eventType === 'tool_start' ||
+    eventType === 'delegate_progress' ||
+    eventType === 'stage_confirmed' ||
+    eventType === 'clarity_confirmed' ||
+    eventType === 'approval_confirmed'
+  ) {
+    return 'info';
+  }
+  return 'neutral';
+}
+
 export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, skills, onNotify }) => {
   const [subTab, setSubTab] = useState<CampusSubTab>('overview');
   const [loading, setLoading] = useState(true);
@@ -89,6 +125,13 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
   const [ledger, setLedger] = useState<TokenUsageLedgerItemDTO[]>([]);
   const [grants, setGrants] = useState<CampusResourceGrantDTO[]>([]);
   const [tasks, setTasks] = useState<CampusTaskDTO[]>([]);
+
+  // Task detail drawer state
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskDetail, setSelectedTaskDetail] = useState<CampusTaskDTO | null>(null);
+  const [taskDetailLoading, setTaskDetailLoading] = useState(false);
+  const [taskDetailError, setTaskDetailError] = useState<string | null>(null);
+  const selectedTaskIdRef = useRef<string | null>(null);
 
   // Org forms
   const [deptCode, setDeptCode] = useState('');
@@ -155,6 +198,89 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    selectedTaskIdRef.current = selectedTaskId;
+  }, [selectedTaskId]);
+
+  const fetchTaskDetail = useCallback(async (taskId: string) => {
+    setTaskDetailLoading(true);
+    setTaskDetailError(null);
+    try {
+      const res = await api.getCampusTask(taskId);
+      if (selectedTaskIdRef.current === taskId) {
+        setSelectedTaskDetail(res.task);
+      }
+    } catch (err) {
+      if (selectedTaskIdRef.current === taskId) {
+        setTaskDetailError(err instanceof ApiError ? err.message : '加载任务详情与过程日志失败');
+      }
+    } finally {
+      if (selectedTaskIdRef.current === taskId) {
+        setTaskDetailLoading(false);
+      }
+    }
+  }, []);
+
+  const openTaskDetail = useCallback(
+    (task: CampusTaskDTO) => {
+      selectedTaskIdRef.current = task.taskId;
+      setSelectedTaskId(task.taskId);
+      setSelectedTaskDetail(task);
+      void fetchTaskDetail(task.taskId);
+    },
+    [fetchTaskDetail]
+  );
+
+  const closeTaskDetail = useCallback(() => {
+    selectedTaskIdRef.current = null;
+    setSelectedTaskId(null);
+    setSelectedTaskDetail(null);
+    setTaskDetailError(null);
+    setTaskDetailLoading(false);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedTaskId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeTaskDetail();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedTaskId, closeTaskDetail]);
+
+  const handleCancelTask = useCallback(
+    async (task: CampusTaskDTO) => {
+      if (!window.confirm(`确认取消开放任务「${task.title}」？`)) return;
+      try {
+        const res = await api.cancelCampusTask(task.taskId);
+        await loadData();
+        if (selectedTaskIdRef.current === task.taskId) {
+          setSelectedTaskDetail(res.task);
+        }
+        onNotify('已取消任务');
+      } catch (err) {
+        onNotify(err instanceof ApiError ? err.message : '取消任务失败', 'error');
+      }
+    },
+    [loadData, onNotify]
+  );
+
+  const handleRetryTask = useCallback(
+    async (task: CampusTaskDTO) => {
+      try {
+        const res = await api.retryCampusTask(task.taskId);
+        await loadData();
+        if (selectedTaskIdRef.current === task.taskId && res.task) {
+          openTaskDetail(res.task);
+        }
+        onNotify('已重新提交任务');
+      } catch (err) {
+        onNotify(err instanceof ApiError ? err.message : '重新执行失败', 'error');
+      }
+    },
+    [loadData, onNotify, openTaskDetail]
+  );
 
   const maxTrendTokens = useMemo(
     () => Math.max(1, ...(overview?.dailyTrend || []).map((d) => d.tokens)),
@@ -965,7 +1091,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
         <div className="campus-panel">
           <div className="campus-panel-title">开放 API 任务监控（/api/v1/tasks · 共 {tasks.length} 条）</div>
           <p className="campus-panel-desc">
-            展示若依等校内业务系统通过任务级开放接口提交的智能体任务进度、产物文件与 Token 消耗。
+            展示若依等校内业务系统提交的智能体任务状态、产物与 Token 消耗；点击任意任务行可展开详情抽屉排查过程日志、异常与回调状态。
           </p>
           {tasks.length === 0 ? (
             <div className="campus-empty-hint">暂无开放任务记录。外部系统向 POST /api/v1/tasks 提交任务后将实时呈现。</div>
@@ -986,8 +1112,13 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                   {tasks.map((t) => {
                     const st = TASK_STATUS_LABELS[t.status] || { label: t.status, tone: 'neutral' };
                     const active = !['completed', 'failed', 'timed_out', 'cancelled'].includes(t.status);
+                    const isSelected = selectedTaskId === t.taskId;
                     return (
-                      <tr key={t.taskId}>
+                      <tr
+                        key={t.taskId}
+                        className={`campus-task-row ${isSelected ? 'active' : ''}`}
+                        onClick={() => openTaskDetail(t)}
+                      >
                         <td>
                           <div><strong>{t.title}</strong></div>
                           <div style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>
@@ -1001,20 +1132,37 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                         <td>
                           <span className={`campus-status-pill ${st.tone}`}>{st.label}</span>
                           <div style={{ fontSize: 11.5, color: 'var(--ds-text-muted)', marginTop: 2 }}>{t.currentPhase}</div>
+                          {t.errorMessage && (
+                            <div className="campus-task-inline-err" title={t.errorMessage}>
+                              {t.errorMessage}
+                            </div>
+                          )}
                         </td>
                         <td>
                           {fmtNum(t.tokenStats.totalTokens)} · {(t.elapsedMs / 1000).toFixed(1)}s
                         </td>
                         <td>{t.artifacts.length} 份</td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="查看详情与日志"
+                            data-testid="campus-task-detail-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTaskDetail(t);
+                            }}
+                          >
+                            <Eye size={13} />
+                          </button>
                           {active ? (
                             <button
                               type="button"
                               className="icon-btn"
                               title="取消任务"
-                              onClick={() => {
-                                if (!window.confirm(`确认取消开放任务「${t.title}」？`)) return;
-                                void runAction(() => api.cancelCampusTask(t.taskId), '已取消任务', '取消任务失败');
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCancelTask(t);
                               }}
                             >
                               <Square size={12} />
@@ -1024,9 +1172,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                               type="button"
                               className="icon-btn"
                               title="重新执行"
-                              onClick={() =>
-                                void runAction(() => api.retryCampusTask(t.taskId), '已重新提交任务', '重新执行失败')
-                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleRetryTask(t);
+                              }}
                             >
                               <RotateCcw size={13} />
                             </button>
@@ -1039,6 +1188,224 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
               </table>
             </div>
           )}
+
+          {selectedTaskId && selectedTaskDetail && (() => {
+            const detail = selectedTaskDetail;
+            const st = TASK_STATUS_LABELS[detail.status] || { label: detail.status, tone: 'neutral' };
+            const isActive = !['completed', 'failed', 'timed_out', 'cancelled'].includes(detail.status);
+            const logs = detail.logs || [];
+            const latestCallbackFail = [...logs].reverse().find((l) => l.eventType === 'callback_failed');
+            return (
+              <div
+                className="campus-drawer-backdrop"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) closeTaskDetail();
+                }}
+              >
+                <aside
+                  className="campus-drawer"
+                  role="dialog"
+                  aria-label="开放任务详情"
+                  data-testid="campus-task-detail-drawer"
+                >
+                  <div className="campus-drawer-header">
+                    <div className="campus-drawer-title-wrap">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong className="campus-drawer-title">{detail.title}</strong>
+                        <span className={`campus-status-pill ${st.tone}`}>{st.label}</span>
+                      </div>
+                      <div className="campus-drawer-sub">
+                        <code>{detail.taskId}</code> · {detail.botSlug}
+                        {detail.skillSlug ? ` / ${detail.skillSlug}` : ''}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="刷新任务详情"
+                        onClick={() => void fetchTaskDetail(detail.taskId)}
+                      >
+                        <RefreshCw size={13} className={taskDetailLoading ? 'spin' : ''} />
+                      </button>
+                      {isActive ? (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          onClick={() => void handleCancelTask(detail)}
+                        >
+                          <Square size={12} />
+                          取消任务
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          onClick={() => void handleRetryTask(detail)}
+                        >
+                          <RotateCcw size={12} />
+                          重新执行
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="关闭详情"
+                        data-testid="campus-task-detail-close"
+                        onClick={closeTaskDetail}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="campus-drawer-body">
+                    <div className="campus-drawer-metrics">
+                      <div className="campus-drawer-metric">
+                        <span>当前阶段</span>
+                        <strong>{detail.currentPhase || '—'}</strong>
+                      </div>
+                      <div className="campus-drawer-metric">
+                        <span>模型与步数</span>
+                        <strong>
+                          {detail.modelUsed || detail.modelTier} · {detail.stepCount} 步
+                        </strong>
+                      </div>
+                      <div className="campus-drawer-metric">
+                        <span>Token 消耗</span>
+                        <strong>
+                          {fmtNum(detail.tokenStats.totalTokens)}
+                          <small>
+                            （入 {fmtNum(detail.tokenStats.promptTokens)} / 出 {fmtNum(detail.tokenStats.completionTokens)}）
+                          </small>
+                        </strong>
+                      </div>
+                      <div className="campus-drawer-metric">
+                        <span>耗时与完成时间</span>
+                        <strong>
+                          {(detail.elapsedMs / 1000).toFixed(1)}s
+                          {detail.finishedAt ? ` · ${detail.finishedAt.replace('T', ' ').slice(5, 16)}` : ''}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {detail.errorMessage && (
+                      <div className="campus-drawer-alert err" data-testid="campus-task-error-box">
+                        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                        <div>
+                          <div className="campus-drawer-alert-title">任务异常信息</div>
+                          <div className="campus-drawer-alert-body">{detail.errorMessage}</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {latestCallbackFail && (
+                      <div className="campus-drawer-alert warn" data-testid="campus-task-callback-warning">
+                        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                        <div>
+                          <div className="campus-drawer-alert-title">Webhook 回调投递异常</div>
+                          <div className="campus-drawer-alert-body">{latestCallbackFail.message}</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {(detail.pendingClarification || detail.pendingApproval) && (
+                      <div className="campus-drawer-alert warn">
+                        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                        <div>
+                          <div className="campus-drawer-alert-title">
+                            {detail.pendingClarification ? '等待业务方澄清确认' : '等待工具权限审批'}
+                          </div>
+                          <div className="campus-drawer-alert-body">
+                            {detail.pendingClarification?.title || detail.pendingApproval?.summary || '请通过 POST /api/v1/tasks/:taskId/confirm 提交处理意见。'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {detail.resultSummary && (
+                      <div className="campus-drawer-section">
+                        <div className="campus-drawer-section-title">结果摘要</div>
+                        <div className="campus-drawer-text-box">{detail.resultSummary}</div>
+                      </div>
+                    )}
+
+                    <div className="campus-drawer-section" data-testid="campus-task-artifacts">
+                      <div className="campus-drawer-section-title">产出文件（{detail.artifacts.length}）</div>
+                      {detail.artifacts.length === 0 ? (
+                        <div className="campus-drawer-empty">暂无产出文件</div>
+                      ) : (
+                        <div className="campus-artifact-list">
+                          {detail.artifacts.map((art, idx) => (
+                            <div key={`${art.fileId || art.name}-${idx}`} className="campus-artifact-item">
+                              <div className="campus-artifact-info">
+                                <FileText size={14} style={{ flexShrink: 0, color: 'var(--brand)' }} />
+                                <span className="campus-artifact-name" title={art.name}>{art.name}</span>
+                                <span className="campus-artifact-meta">{fmtBytes(art.sizeBytes)}</span>
+                              </div>
+                              {art.downloadUrl ? (
+                                <a
+                                  href={art.downloadUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="btn ghost sm"
+                                >
+                                  <Download size={12} />
+                                  下载
+                                </a>
+                              ) : (
+                                <span className="campus-artifact-meta">无下载链接</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="campus-drawer-section" data-testid="campus-task-logs">
+                      <div className="campus-drawer-section-title">过程日志时间线（{logs.length}）</div>
+                      {taskDetailLoading && logs.length === 0 ? (
+                        <div className="campus-drawer-empty">
+                          <Loader2 size={14} className="spin" />
+                          <span>正在加载执行日志...</span>
+                        </div>
+                      ) : taskDetailError ? (
+                        <div className="campus-drawer-empty">
+                          <span>{taskDetailError}</span>
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={() => void fetchTaskDetail(detail.taskId)}
+                          >
+                            重试加载
+                          </button>
+                        </div>
+                      ) : logs.length === 0 ? (
+                        <div className="campus-drawer-empty">暂无过程日志</div>
+                      ) : (
+                        <div className="campus-log-list">
+                          {logs.map((log) => (
+                            <div key={log.id} className="campus-log-item">
+                              <div className="campus-log-meta">
+                                <span className="campus-log-seq">#{log.seq}</span>
+                                <span className={`campus-status-pill ${getLogEventTone(log.eventType)}`}>
+                                  {log.eventType}
+                                </span>
+                                <span className="campus-log-time">
+                                  {log.createdAt.replace('T', ' ').slice(5, 19)}
+                                </span>
+                              </div>
+                              <div className="campus-log-msg">{log.message}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </aside>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

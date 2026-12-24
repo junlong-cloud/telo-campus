@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import type {
   CampusTaskArtifactDTO,
@@ -14,6 +15,8 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
 import { getAccessibleBotForUser, ensureTenantDefaultBots } from './bots.js';
+import { isStrongConfiguredSecret } from './campus-sso.js';
+import { isProtectedExternalKbId, listAccessibleKbIdsForUser } from './kb.js';
 import { getUserSettings } from './settings.js';
 import {
   canUserAccessScopedResource,
@@ -26,7 +29,28 @@ import {
 } from './campus-org.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { resolveDelegationModelId, type DelegationModelTier, type PiRuntimeManager } from './pi-runtime.js';
-import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync } from './ssrf.js';
+import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync, type SsrfFetchOptions } from './ssrf.js';
+
+export type CampusTaskWebhookEvent =
+  | 'campus.task.finished'
+  | 'campus.task.failed'
+  | 'campus.task.timed_out'
+  | 'campus.task.cancelled'
+  | 'campus.task.waiting_clarification'
+  | 'campus.task.waiting_approval';
+
+export interface CampusTaskServiceOptions {
+  /**
+   * Test-only hook for exercising local mock webhook receivers through fetchWithSsrfGuard.
+   * Cloud metadata & HTTP redirect blocking (maxRedirects: 0) remain strictly enforced.
+   * Never exposed via HTTP or environment variables.
+   */
+  allowLoopbackCallbacksForTest?: boolean;
+  /** Optional webhook retry backoff delay in ms (default 350ms). */
+  webhookRetryDelayMs?: number;
+  /** Test-only hook for lower minimum task timeout (default 15_000ms). */
+  minTimeoutMsForTest?: number;
+}
 
 interface CampusTaskRow {
   id: string;
@@ -79,10 +103,57 @@ const MAX_SELECTED_KB_IDS = 20;
 const MAX_SSE_PER_TASK = 10;
 const MAX_SSE_GLOBAL = 200;
 const MAX_ACTIVE_TASKS_GLOBAL = 50;
+const INTERNAL_CONTEXT_META_KEY = '__teloTaskMeta';
 
 function getMaxConcurrentTasksPerUser(): number {
   const n = Number(process.env.TELO_MAX_CONCURRENT_CAMPUS_TASKS || '');
   return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : 5;
+}
+
+function getConfiguredWebhookSecret(): string {
+  const raw = String(process.env.TELO_CAMPUS_SERVICE_KEY || '').trim();
+  return isStrongConfiguredSecret(raw) ? raw : '';
+}
+
+export function resolveWebhookEventForStatus(status: CampusTaskStatus): CampusTaskWebhookEvent | null {
+  switch (status) {
+    case 'completed':
+      return 'campus.task.finished';
+    case 'failed':
+      return 'campus.task.failed';
+    case 'timed_out':
+      return 'campus.task.timed_out';
+    case 'cancelled':
+      return 'campus.task.cancelled';
+    case 'waiting_clarification':
+      return 'campus.task.waiting_clarification';
+    case 'waiting_approval':
+      return 'campus.task.waiting_approval';
+    default:
+      return null;
+  }
+}
+
+export function computeWebhookSignature(serviceKey: string, timestamp: string, rawBody: string): string {
+  const digest = crypto
+    .createHmac('sha256', serviceKey)
+    .update(`${timestamp}.${rawBody}`, 'utf8')
+    .digest('hex');
+  return `sha256=${digest}`;
+}
+
+export function sanitizeCallbackUrlForLog(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return sanitizeErrorMessage(rawUrl, 120);
+  }
+}
+
+function isSecurityRejectionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return msg.startsWith('安全策略') || msg.startsWith('URL ');
 }
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -92,6 +163,54 @@ function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+interface PersistedTaskContext {
+  userInputContext: Record<string, unknown>;
+  selectedKbIds: string[];
+}
+
+function cleanUserInputContext(raw: unknown): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (k === INTERNAL_CONTEXT_META_KEY) continue;
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function serializeTaskInputContext(
+  userInputContext: Record<string, unknown>,
+  selectedKbIds: string[]
+): string {
+  if (selectedKbIds.length === 0) {
+    return JSON.stringify(userInputContext);
+  }
+  return JSON.stringify({
+    ...userInputContext,
+    [INTERNAL_CONTEXT_META_KEY]: { selectedKbIds }
+  });
+}
+
+function parseTaskInputContext(rawJson: string | null | undefined): PersistedTaskContext {
+  const parsed = safeParseJson<Record<string, unknown>>(rawJson, {});
+  const userInputContext: Record<string, unknown> = {};
+  let selectedKbIds: string[] = [];
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k === INTERNAL_CONTEXT_META_KEY) {
+        const meta = v as { selectedKbIds?: unknown } | null;
+        if (meta && Array.isArray(meta.selectedKbIds)) {
+          selectedKbIds = meta.selectedKbIds.map((id) => String(id).trim()).filter(Boolean);
+        }
+        continue;
+      }
+      userInputContext[k] = v;
+    }
+  }
+  return { userInputContext, selectedKbIds };
 }
 
 export function validateCallbackUrlSync(rawUrl: string): { ok: true; url: URL } | { ok: false; error: string } {
@@ -104,6 +223,7 @@ export function validateCallbackUrlSync(rawUrl: string): { ok: true; url: URL } 
 function mapTaskRow(row: CampusTaskRow, logs?: CampusTaskLogDTO[]): CampusTaskDTO {
   const promptTokens = Number(row.prompt_tokens ?? 0);
   const completionTokens = Number(row.completion_tokens ?? 0);
+  const { selectedKbIds } = parseTaskInputContext(row.input_context_json);
   return {
     taskId: row.id,
     userId: row.user_id,
@@ -116,6 +236,7 @@ function mapTaskRow(row: CampusTaskRow, logs?: CampusTaskLogDTO[]): CampusTaskDT
     prompt: row.prompt,
     modelTier: (row.model_tier === 'fast' || row.model_tier === 'strong' ? row.model_tier : 'default') as DelegationModelTier,
     modelUsed: row.model_used || '',
+    ...(selectedKbIds.length > 0 ? { selectedKbIds } : {}),
     status: row.status as CampusTaskStatus,
     currentPhase: row.current_phase || '',
     stepCount: Number(row.step_count ?? 0),
@@ -145,16 +266,28 @@ export class CampusTaskService {
   private readonly subscriberHeartbeats = new Map<Response, NodeJS.Timeout>();
   private readonly activeControllers = new Map<
     string,
-    { controller: AbortController; sessionId: string; userId: string; timer?: NodeJS.Timeout }
+    { controller: AbortController; sessionId: string; userId: string; quotaReservationId?: string; timer?: NodeJS.Timeout }
   >();
+  private readonly activeWebhookControllers = new Set<AbortController>();
   private totalSubscriberCount = 0;
+  private closed = false;
 
   constructor(
     private readonly appDb: AppDatabase,
-    private readonly runtime: PiRuntimeManager
+    private readonly runtime: PiRuntimeManager,
+    private readonly options?: CampusTaskServiceOptions
   ) {}
 
   public close(): void {
+    this.closed = true;
+    for (const ac of Array.from(this.activeWebhookControllers)) {
+      try {
+        ac.abort();
+      } catch {
+        // ignore
+      }
+      this.activeWebhookControllers.delete(ac);
+    }
     for (const [taskId, active] of this.activeControllers.entries()) {
       if (active.timer) clearTimeout(active.timer);
       try {
@@ -173,6 +306,48 @@ export class CampusTaskService {
       this.subscriberHeartbeats.delete(res);
     }
     this.totalSubscriberCount = 0;
+  }
+
+  private getCallbackSsrfOptions(): SsrfFetchOptions {
+    return {
+      allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+      allowLoopback: Boolean(this.options?.allowLoopbackCallbacksForTest),
+      maxRedirects: 0,
+      timeoutMs: 8_000
+    };
+  }
+
+  private sanitizeSelectedKbIds(user: UserDTO, rawIds: unknown): string[] {
+    if (!Array.isArray(rawIds) || rawIds.length === 0) return [];
+    const accessibleSet = new Set(listAccessibleKbIdsForUser(this.appDb, user.tenantId, user.id));
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of rawIds) {
+      const id = String(item ?? '').trim();
+      if (!id || seen.has(id)) continue;
+      if (isProtectedExternalKbId(id)) continue;
+      if (!accessibleSet.has(id)) continue;
+      seen.add(id);
+      result.push(id);
+      if (result.length >= MAX_SELECTED_KB_IDS) break;
+    }
+    return result;
+  }
+
+  private sleepInterruptible(ms: number, signal: AbortSignal): Promise<void> {
+    if (ms <= 0 || signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      timer.unref?.();
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   private writeSse(res: Response, seq: number, event: string, data: unknown): void {
@@ -373,14 +548,20 @@ export class CampusTaskService {
       return { error: `任务指令 prompt 超出长度上限（最多 ${MAX_PROMPT_CHARS} 字符）`, statusCode: 400 };
     }
 
-    const inputContextJson = JSON.stringify(reqBody.inputContext || {});
-    if (inputContextJson.length > MAX_INPUT_CONTEXT_CHARS) {
+    const cleanInputContext = cleanUserInputContext(reqBody.inputContext);
+    const rawUserContextJson = JSON.stringify(cleanInputContext);
+    if (rawUserContextJson.length > MAX_INPUT_CONTEXT_CHARS) {
       return { error: 'inputContext 结构化上下文体积超出 64KB 上限', statusCode: 400 };
     }
 
     const callbackUrl = String(reqBody.callbackUrl || '').trim().slice(0, 512);
     if (callbackUrl) {
-      const cbCheck = validateCallbackUrlSync(callbackUrl);
+      const cbCheck = this.options?.allowLoopbackCallbacksForTest
+        ? validateUrlSync(callbackUrl, {
+            allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+            allowLoopback: true
+          })
+        : validateCallbackUrlSync(callbackUrl);
       if (!cbCheck.ok) {
         return { error: `回调地址 callbackUrl 不安全：${cbCheck.error}`, statusCode: 400 };
       }
@@ -472,54 +653,65 @@ export class CampusTaskService {
     const modelTier: DelegationModelTier =
       reqBody.modelTier === 'fast' || reqBody.modelTier === 'strong' ? reqBody.modelTier : 'default';
     const title = String(reqBody.title || prompt.replace(/\s+/g, ' ').slice(0, 60)).trim().slice(0, 200);
-    const selectedKbIds = Array.isArray(reqBody.selectedKbIds)
-      ? reqBody.selectedKbIds.map(String).slice(0, MAX_SELECTED_KB_IDS)
-      : [];
+    const selectedKbIds = this.sanitizeSelectedKbIds(user, reqBody.selectedKbIds);
+    const inputContextJson = serializeTaskInputContext(cleanInputContext, selectedKbIds);
     const sessionId = newId('csess');
     const now = new Date().toISOString();
 
-    this.appDb.db
-      .prepare(
-        `INSERT INTO campus_tasks (
-          id, tenant_id, user_id, dept_id, major_id, project_id, bot_slug, skill_slug,
-          title, prompt, input_context_json, model_tier, model_used, status, current_phase,
-          step_count, elapsed_ms, prompt_tokens, completion_tokens, artifacts_json,
-          pending_clarification_json, pending_approval_json, result_summary, result_content,
-          error_message, callback_url, session_id, run_id, created_at, updated_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'queued', '排队等待执行', 0, 0, 0, 0, '[]', NULL, NULL, '', '', '', ?, ?, NULL, ?, ?, NULL)`
-      )
-      .run(
-        taskId,
-        user.tenantId,
-        user.id,
-        deptId,
-        majorId,
-        projectId,
+    try {
+      this.appDb.db
+        .prepare(
+          `INSERT INTO campus_tasks (
+            id, tenant_id, user_id, dept_id, major_id, project_id, bot_slug, skill_slug,
+            title, prompt, input_context_json, model_tier, model_used, status, current_phase,
+            step_count, elapsed_ms, prompt_tokens, completion_tokens, artifacts_json,
+            pending_clarification_json, pending_approval_json, result_summary, result_content,
+            error_message, callback_url, session_id, run_id, created_at, updated_at, finished_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'queued', '排队等待执行', 0, 0, 0, 0, '[]', NULL, NULL, '', '', '', ?, ?, NULL, ?, ?, NULL)`
+        )
+        .run(
+          taskId,
+          user.tenantId,
+          user.id,
+          deptId,
+          majorId,
+          projectId,
+          botSlug,
+          skillSlug,
+          title,
+          prompt,
+          inputContextJson,
+          modelTier,
+          callbackUrl,
+          sessionId,
+          now,
+          now
+        );
+
+      this.mirrorTaskRow(taskId);
+      this.appendLog(taskId, 'task_queued', `已受理开放任务：${title}`, {
         botSlug,
         skillSlug,
-        title,
-        prompt,
-        inputContextJson,
         modelTier,
-        callbackUrl,
-        sessionId,
-        now,
-        now
-      );
-
-    this.mirrorTaskRow(taskId);
-    this.appendLog(taskId, 'task_queued', `已受理开放任务：${title}`, { botSlug, skillSlug, modelTier });
-    recordAiAuditLog(this.appDb, {
-      tenantId: user.tenantId,
-      userId: user.id,
-      deptId,
-      majorId,
-      actorName: user.displayName,
-      action: 'task_submit',
-      targetType: 'campus_task',
-      targetId: taskId,
-      summary: `提交校级开放任务「${title}」（助手：${botSlug}${skillSlug ? `，技能：${skillSlug}` : ''}）`
-    });
+        ...(selectedKbIds.length > 0 ? { selectedKbCount: selectedKbIds.length } : {})
+      });
+      recordAiAuditLog(this.appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId,
+        majorId,
+        actorName: user.displayName,
+        action: 'task_submit',
+        targetType: 'campus_task',
+        targetId: taskId,
+        summary: `提交校级开放任务「${title}」（助手：${botSlug}${skillSlug ? `，技能：${skillSlug}` : ''}）`
+      });
+    } catch (err) {
+      if (quota.reservationId) {
+        releaseTokenQuotaReservation(this.appDb, quota.reservationId);
+      }
+      throw err;
+    }
 
     this.dispatchExecution(taskId, user, prompt, {
       sessionId,
@@ -529,7 +721,7 @@ export class CampusTaskService {
       explicitModel: reqBody.model,
       modelTier,
       selectedKbIds,
-      inputContext: reqBody.inputContext,
+      inputContext: cleanInputContext,
       timeoutMs: reqBody.timeoutMs,
       callbackUrl,
       quotaReservationId: quota.reservationId
@@ -560,9 +752,10 @@ export class CampusTaskService {
     const controller = new AbortController();
     let pendingReservationId: string | undefined = opts.quotaReservationId;
     const startedAt = Date.now();
+    const minTimeoutMs = Math.max(50, Math.min(15_000, this.options?.minTimeoutMsForTest ?? 15_000));
     const rawTimeout = Number(opts.timeoutMs);
     const timeoutMs = Number.isFinite(rawTimeout)
-      ? Math.max(15_000, Math.min(600_000, Math.floor(rawTimeout)))
+      ? Math.max(minTimeoutMs, Math.min(600_000, Math.floor(rawTimeout)))
       : 180_000;
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -571,7 +764,13 @@ export class CampusTaskService {
       this.runtime.abortSession(opts.sessionId);
     }, timeoutMs);
     timer.unref?.();
-    this.activeControllers.set(taskId, { controller, sessionId: opts.sessionId, userId: user.id, timer });
+    this.activeControllers.set(taskId, {
+      controller,
+      sessionId: opts.sessionId,
+      userId: user.id,
+      quotaReservationId: pendingReservationId,
+      timer
+    });
 
     void (async () => {
       try {
@@ -635,6 +834,12 @@ export class CampusTaskService {
                 pending_clarification_json: JSON.stringify(clarity)
               });
               this.appendLog(taskId, 'clarity_required', `等待人工确认：${clarity?.title || '澄清问题'}`, clarity);
+              if (opts.callbackUrl) {
+                const pausedTask = this.getTask(taskId);
+                if (pausedTask) {
+                  void this.sendCallback(opts.callbackUrl, pausedTask, 'campus.task.waiting_clarification', user);
+                }
+              }
             } else if (evName === 'clarity_resolved') {
               this.updateTaskStatus(taskId, 'thinking', '已收到人工确认，继续执行…', {
                 pending_clarification_json: null
@@ -646,6 +851,12 @@ export class CampusTaskService {
                 pending_approval_json: JSON.stringify(approval)
               });
               this.appendLog(taskId, 'approval_required', `等待审批：${approval?.summary || ''}`, approval);
+              if (opts.callbackUrl) {
+                const pausedTask = this.getTask(taskId);
+                if (pausedTask) {
+                  void this.sendCallback(opts.callbackUrl, pausedTask, 'campus.task.waiting_approval', user);
+                }
+              }
             } else if (evName === 'approval_resolved') {
               this.updateTaskStatus(taskId, 'thinking', '已收到工具审批结果，继续执行…', {
                 pending_approval_json: null
@@ -654,6 +865,19 @@ export class CampusTaskService {
             }
           }
         });
+
+        const currentRow = this.appDb.db
+          .prepare('SELECT status, dept_id, major_id FROM campus_tasks WHERE id = ?')
+          .get(taskId) as { status: string; dept_id: string | null; major_id: string | null } | undefined;
+        if (currentRow?.status === 'cancelled') {
+          return;
+        }
+        if (timedOut) {
+          throw new Error(`任务执行超时（超过 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒）`);
+        }
+        if (outcome.errorCode || outcome.errorMessage) {
+          throw new Error(outcome.errorMessage || `智能体执行异常（${outcome.errorCode}）`);
+        }
 
         const elapsedMs = Date.now() - startedAt;
         const promptTokens = Number(outcome.tokenStats?.promptTokens ?? 0);
@@ -671,13 +895,6 @@ export class CampusTaskService {
         }));
         const summary = outcome.content.replace(/\s+/g, ' ').trim().slice(0, 260);
         const now = new Date().toISOString();
-
-        const currentRow = this.appDb.db
-          .prepare('SELECT status, dept_id, major_id FROM campus_tasks WHERE id = ?')
-          .get(taskId) as { status: string; dept_id: string | null; major_id: string | null } | undefined;
-        if (currentRow?.status === 'cancelled') {
-          return;
-        }
 
         this.appDb.db
           .prepare(
@@ -739,9 +956,10 @@ export class CampusTaskService {
         });
 
         if (opts.callbackUrl && completedTask) {
-          void this.sendCallback(opts.callbackUrl, completedTask);
+          void this.sendCallback(opts.callbackUrl, completedTask, 'campus.task.finished', user);
         }
       } catch (err) {
+        if (this.closed) return;
         const elapsedMs = Date.now() - startedAt;
         const current = this.appDb.db
           .prepare('SELECT status, dept_id, major_id FROM campus_tasks WHERE id = ?')
@@ -751,7 +969,7 @@ export class CampusTaskService {
         }
         const errMsg = sanitizeErrorMessage(err, 600);
         const nextStatus: CampusTaskStatus = timedOut ? 'timed_out' : 'failed';
-        const phase = timedOut ? `任务执行超时（>${Math.round(timeoutMs / 1000)}s）` : '执行异常失败';
+        const phase = timedOut ? `任务执行超时（>${Math.max(1, Math.round(timeoutMs / 1000))}s）` : '执行异常失败';
         const now = new Date().toISOString();
         this.appDb.db
           .prepare(
@@ -776,6 +994,13 @@ export class CampusTaskService {
           status: nextStatus,
           summary: `${phase}：${errMsg.slice(0, 200)}`
         });
+        const terminalEvent = resolveWebhookEventForStatus(nextStatus);
+        if (opts.callbackUrl && terminalEvent) {
+          const failedTask = this.getTask(taskId);
+          if (failedTask) {
+            void this.sendCallback(opts.callbackUrl, failedTask, terminalEvent, user);
+          }
+        }
       } finally {
         clearTimeout(timer);
         if (pendingReservationId) {
@@ -808,25 +1033,116 @@ export class CampusTaskService {
     this.mirrorTaskRow(taskId);
   }
 
-  private async sendCallback(callbackUrl: string, task: CampusTaskDTO): Promise<void> {
+  private getTaskTenantId(taskId: string): string | null {
+    const row = this.appDb.db
+      .prepare('SELECT tenant_id FROM campus_tasks WHERE id = ?')
+      .get(taskId) as { tenant_id?: string } | undefined;
+    return row?.tenant_id || null;
+  }
+
+  private async sendCallback(
+    callbackUrl: string,
+    task: CampusTaskDTO,
+    event: CampusTaskWebhookEvent,
+    actor?: Pick<UserDTO, 'tenantId' | 'id' | 'displayName'>
+  ): Promise<void> {
+    if (this.closed) return;
+    const deliveryId = newId('whd');
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify({ event, deliveryId, timestamp: Number(timestamp), task });
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-Telo-Event': event,
+      'X-Telo-Delivery-Id': deliveryId,
+      'X-Telo-Timestamp': timestamp
+    };
+    const webhookSecret = getConfiguredWebhookSecret();
+    if (webhookSecret) {
+      headers['X-Telo-Signature'] = computeWebhookSignature(webhookSecret, timestamp, rawBody);
+    }
+
+    const ssrfOpts = this.getCallbackSsrfOptions();
+    const retryDelayMs = Math.max(0, Math.min(5_000, this.options?.webhookRetryDelayMs ?? 350));
+    const maxAttempts = 2;
+    let attempts = 0;
+    let lastStatusCode: number | null = null;
+    let lastReason = '回调目标无响应';
+
+    const webhookController = new AbortController();
+    this.activeWebhookControllers.add(webhookController);
     try {
-      const resp = await fetchWithSsrfGuard(
-        callbackUrl,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ event: 'campus.task.finished', task })
-        },
-        {
-          allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
-          allowLoopback: false,
-          maxRedirects: 0,
-          timeoutMs: 8_000
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (this.closed) return;
+        attempts = attempt;
+        let shouldRetry = false;
+        try {
+          const resp = await fetchWithSsrfGuard(
+            callbackUrl,
+            {
+              method: 'POST',
+              headers,
+              body: rawBody,
+              signal: webhookController.signal
+            },
+            ssrfOpts
+          );
+          lastStatusCode = resp.status;
+          void resp.body?.cancel?.();
+          if (resp.ok) {
+            return;
+          }
+          lastReason = `目标接口返回 HTTP ${resp.status}`;
+          shouldRetry = resp.status >= 500 && resp.status < 600;
+        } catch (err) {
+          if (this.closed) return;
+          lastStatusCode = null;
+          lastReason = sanitizeErrorMessage(err, 240);
+          shouldRetry = !isSecurityRejectionError(err);
         }
-      );
-      void resp.body?.cancel?.();
-    } catch {
-      // Non-fatal webhook delivery error (including SSRF/redirect rejection)
+
+        if (attempt < maxAttempts && shouldRetry && !this.closed) {
+          await this.sleepInterruptible(retryDelayMs, webhookController.signal);
+          continue;
+        }
+        break;
+      }
+
+      if (this.closed) return;
+      const safeTarget = sanitizeCallbackUrlForLog(callbackUrl);
+      const summary = `Webhook 回调投递失败（${event} → ${safeTarget}，共尝试 ${attempts} 次）：${lastReason}`;
+      try {
+        this.appendLog(task.taskId, 'callback_failed', summary, {
+          event,
+          deliveryId,
+          target: safeTarget,
+          attempts,
+          statusCode: lastStatusCode,
+          reason: lastReason
+        });
+      } catch {
+        // Ignore if DB closed during shutdown
+      }
+      try {
+        const tenantId = actor?.tenantId || this.getTaskTenantId(task.taskId);
+        if (tenantId) {
+          recordAiAuditLog(this.appDb, {
+            tenantId,
+            userId: actor?.id || task.userId,
+            deptId: task.deptId,
+            majorId: task.majorId,
+            actorName: actor?.displayName || 'campus-webhook',
+            action: 'task_callback_failed',
+            targetType: 'campus_task',
+            targetId: task.taskId,
+            status: 'failed',
+            summary: summary.slice(0, 300)
+          });
+        }
+      } catch {
+        // Ignore if DB closed during shutdown
+      }
+    } finally {
+      this.activeWebhookControllers.delete(webhookController);
     }
   }
 
@@ -899,8 +1215,23 @@ export class CampusTaskService {
       });
       return { error: quota.reason || 'Token 配额已达上限', statusCode: 429 };
     }
-    this.updateTaskStatus(taskId, 'queued', '已收到人工审定意见，启动下一阶段执行', { finished_at: null, error_message: '' });
-    this.appendLog(taskId, 'stage_confirmed', `人工审定继续：${followUp.slice(0, 120)}`);
+    const { userInputContext, selectedKbIds: persistedKbIds } = parseTaskInputContext(row.input_context_json);
+    const hasKbOverride = Array.isArray(body.selectedKbIds);
+    const effectiveSelectedKbIds = this.sanitizeSelectedKbIds(
+      user,
+      hasKbOverride ? body.selectedKbIds : persistedKbIds
+    );
+    const extraUpdateFields: Record<string, string | number | null> = {
+      finished_at: null,
+      error_message: ''
+    };
+    if (hasKbOverride) {
+      extraUpdateFields.input_context_json = serializeTaskInputContext(userInputContext, effectiveSelectedKbIds);
+    }
+    this.updateTaskStatus(taskId, 'queued', '已收到人工审定意见，启动下一阶段执行', extraUpdateFields);
+    this.appendLog(taskId, 'stage_confirmed', `人工审定继续：${followUp.slice(0, 120)}`, {
+      ...(effectiveSelectedKbIds.length > 0 ? { selectedKbCount: effectiveSelectedKbIds.length } : {})
+    });
     recordAiAuditLog(this.appDb, {
       tenantId: user.tenantId,
       userId: user.id,
@@ -919,8 +1250,8 @@ export class CampusTaskService {
       botSlug: row.bot_slug,
       skillSlug: row.skill_slug,
       modelTier: (row.model_tier === 'fast' || row.model_tier === 'strong' ? row.model_tier : 'default') as DelegationModelTier,
-      selectedKbIds: [],
-      inputContext: safeParseJson<Record<string, unknown>>(row.input_context_json, {}),
+      selectedKbIds: effectiveSelectedKbIds,
+      inputContext: userInputContext,
       callbackUrl: row.callback_url,
       quotaReservationId: quota.reservationId
     });
@@ -935,11 +1266,15 @@ export class CampusTaskService {
     if (!row || !this.canAccessTask(user, row)) {
       return { error: '未找到该任务或无权取消', statusCode: 404 };
     }
+    const wasAlreadyCancelled = row.status === 'cancelled';
     const active = this.activeControllers.get(taskId);
     if (active) {
       if (active.timer) clearTimeout(active.timer);
       active.controller.abort();
       this.runtime.abortSession(active.sessionId);
+      if (active.quotaReservationId) {
+        releaseTokenQuotaReservation(this.appDb, active.quotaReservationId);
+      }
       this.activeControllers.delete(taskId);
     }
     const now = new Date().toISOString();
@@ -966,6 +1301,10 @@ export class CampusTaskService {
       targetId: taskId,
       summary: `手动取消开放任务「${row.title}」`
     });
+    const cancelledTask = this.getTask(taskId);
+    if (row.callback_url && cancelledTask && !wasAlreadyCancelled) {
+      void this.sendCallback(row.callback_url, cancelledTask, 'campus.task.cancelled', user);
+    }
     return { task: this.getTask(taskId, true)! };
   }
 
@@ -976,6 +1315,7 @@ export class CampusTaskService {
     if (!row || !this.canAccessTask(user, row)) {
       return { error: '未找到该任务或无权重试', statusCode: 404 };
     }
+    const { userInputContext, selectedKbIds } = parseTaskInputContext(row.input_context_json);
     return this.submitTask(user, {
       title: `${row.title}（重试）`,
       prompt: row.prompt,
@@ -985,20 +1325,25 @@ export class CampusTaskService {
       targetBot: row.bot_slug,
       skillSlug: row.skill_slug,
       modelTier: (row.model_tier === 'fast' || row.model_tier === 'strong' ? row.model_tier : 'default') as DelegationModelTier,
-      inputContext: safeParseJson<Record<string, unknown>>(row.input_context_json, {}),
+      selectedKbIds,
+      inputContext: userInputContext,
       callbackUrl: row.callback_url || undefined
     });
   }
 
   public listTasks(
     user: UserDTO,
-    opts?: { status?: string; deptId?: string; majorId?: string; limit?: number; allTenant?: boolean }
+    opts?: { status?: string; deptId?: string; deptIds?: string[]; majorId?: string; limit?: number; allTenant?: boolean }
   ): CampusTaskDTO[] {
     const rawLimit = Number(opts?.limit ?? 50);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
     const clauses = ['tenant_id = ?'];
     const params: Array<string | number> = [user.tenantId];
-    if (!(opts?.allTenant && user.role === 'admin')) {
+    if (opts?.deptIds && opts.deptIds.length > 0) {
+      const placeholders = opts.deptIds.map(() => '?').join(', ');
+      clauses.push(`dept_id IN (${placeholders})`);
+      params.push(...opts.deptIds);
+    } else if (!(opts?.allTenant && user.role === 'admin')) {
       clauses.push('user_id = ?');
       params.push(user.id);
     }
@@ -1006,7 +1351,7 @@ export class CampusTaskService {
       clauses.push('status = ?');
       params.push(opts.status);
     }
-    if (opts?.deptId) {
+    if (opts?.deptId && !(opts?.deptIds && opts.deptIds.length > 0)) {
       clauses.push('dept_id = ?');
       params.push(opts.deptId);
     }
@@ -1021,14 +1366,79 @@ export class CampusTaskService {
       .all(...params) as unknown as CampusTaskRow[];
     return rows.map((r) => mapTaskRow(r));
   }
+
+  public listTasksForScope(
+    user: UserDTO,
+    opts?: { scope?: string; status?: string; deptId?: string; majorId?: string; limit?: number }
+  ): { tasks?: CampusTaskDTO[]; error?: string; statusCode?: number } {
+    const scope = String(opts?.scope || '').trim().toLowerCase();
+    if (scope === 'dept') {
+      if (user.role === 'admin') {
+        return {
+          tasks: this.listTasks(user, {
+            status: opts?.status,
+            deptId: opts?.deptId,
+            majorId: opts?.majorId,
+            limit: opts?.limit,
+            allTenant: true
+          })
+        };
+      }
+      const org = getUserOrgContext(this.appDb, user.tenantId, user.id, user.role);
+      if (org.adminDeptIds.size === 0) {
+        return { error: '仅校级管理员或院系管理员可查询院系范围任务（scope=dept）', statusCode: 403 };
+      }
+      if (opts?.deptId && !org.adminDeptIds.has(opts.deptId)) {
+        return { error: '无权查询非所辖院系的开放任务', statusCode: 403 };
+      }
+      const allowedDeptIds = opts?.deptId ? [opts.deptId] : Array.from(org.adminDeptIds);
+      return {
+        tasks: this.listTasks(user, {
+          status: opts?.status,
+          deptIds: allowedDeptIds,
+          majorId: opts?.majorId,
+          limit: opts?.limit
+        })
+      };
+    }
+
+    if (scope === 'campus') {
+      if (user.role !== 'admin') {
+        return { error: '仅校级管理员可查询全校范围任务（scope=campus）', statusCode: 403 };
+      }
+      return {
+        tasks: this.listTasks(user, {
+          status: opts?.status,
+          deptId: opts?.deptId,
+          majorId: opts?.majorId,
+          limit: opts?.limit,
+          allTenant: true
+        })
+      };
+    }
+
+    return {
+      tasks: this.listTasks(user, {
+        status: opts?.status,
+        deptId: opts?.deptId,
+        majorId: opts?.majorId,
+        limit: opts?.limit,
+        allTenant: false
+      })
+    };
+  }
 }
 
-export function createCampusTasksRouter(appDb: AppDatabase, runtime: PiRuntimeManager): {
+export function createCampusTasksRouter(
+  appDb: AppDatabase,
+  runtime: PiRuntimeManager,
+  options?: CampusTaskServiceOptions
+): {
   router: Router;
   taskService: CampusTaskService;
 } {
   const router = Router();
-  const taskService = new CampusTaskService(appDb, runtime);
+  const taskService = new CampusTaskService(appDb, runtime, options);
 
   router.post('/v1/tasks', (req: AuthedRequest, res) => {
     const user = req.authUser!;
@@ -1042,14 +1452,18 @@ export function createCampusTasksRouter(appDb: AppDatabase, runtime: PiRuntimeMa
 
   router.get('/v1/tasks', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const tasks = taskService.listTasks(user, {
+    const result = taskService.listTasksForScope(user, {
+      scope: typeof req.query.scope === 'string' ? req.query.scope : undefined,
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
       majorId: typeof req.query.majorId === 'string' ? req.query.majorId : undefined,
-      limit: Number(req.query.limit || 50),
-      allTenant: req.query.scope === 'campus'
+      limit: Number(req.query.limit || 50)
     });
-    res.json({ tasks });
+    if (result.error) {
+      res.status(result.statusCode || 403).json({ error: result.error });
+      return;
+    }
+    res.json({ tasks: result.tasks || [] });
   });
 
   router.get('/v1/tasks/:taskId', (req: AuthedRequest, res) => {

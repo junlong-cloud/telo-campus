@@ -134,17 +134,26 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 
 - 成功返回 `202 Accepted` 及初始 `task` 对象（含 `taskId`）；单用户并发上限 5，全局默认上限 50（`TELO_MAX_CONCURRENT_CAMPUS_TASKS`）。
 - 并发配额拦截：提交时立即执行原子在途预占（`token_quota_reservations`），超限直接返回 `429 Too Many Requests` 并写入 `ai_audit_logs`；非校级管理员禁止伪造他人院系/专业 `deptId`/`majorId`，且强制校验技能与 Bot 授权范围。
+- 知识库鉴权与跨阶段保留：传入的 `selectedKbIds` 会严格按当前用户的可访问知识库与 `TELO_PROTECTED_EXTERNAL_KB_IDS` 过滤，无权或受保护外部库 ID 会被静默剥离（不泄漏他人私库存在性）；校验后的 `selectedKbIds` 会随任务持久化，在 `/confirm` 阶段续跑与 `/retry` 重试时自动还原（`/confirm` 也支持传入新的 `selectedKbIds` 按需覆盖并重新鉴权）。
 - 回调 SSRF 防护：提交时即校验 `callbackUrl`（非法返回 `400`）；`TELO_ALLOW_PRIVATE_CALLBACKS=1` 仅放行 RFC1918 校内网段，云元数据与本机回环永远硬拦截，推送严格禁用重定向（`maxRedirects: 0`）。
 
-### 2. 查询任务状态与交付物：`GET /api/v1/tasks/:taskId`
+### 2. 查询任务列表与详情：`GET /api/v1/tasks` & `GET /api/v1/tasks/:taskId`
 
+**任务列表 `GET /api/v1/tasks`（支持多级范围查询）：**
+- 默认（不传 `scope`）：仅返回当前登录用户本人提交的任务；
+- `scope=dept`（**院系管理员闭环**）：仅校级管理员（`admin`）或拥有所辖院系（`org.adminDeptIds`）的院系管理员（`dept_admin`）可调用，严格限定在 `adminDeptIds` 范围内（支持附加 `deptId`、`majorId`、`status`、`limit` 过滤；查询非所辖 `deptId` 或普通教师调用均返回 `403`）；
+- `scope=campus`：仅校级管理员（`admin`）可调用（非管理员返回 `403`）。
+
+**单条任务详情 `GET /api/v1/tasks/:taskId`：**
 返回结构化状态字段（仅任务所属人、对应院系管理员或校级管理员可读，越权返回 `404`）：
 - `status`: `queued | thinking | tool_running | waiting_clarification | waiting_approval | completed | failed | timed_out | cancelled`
 - `currentPhase`: 当前阶段中文说明
+- `selectedKbIds`: 经服务端鉴权保留的关联知识库 ID 列表（若指定）
 - `stepCount` / `elapsedMs` / `tokenStats`
 - `artifacts[]`: 本次新落盘的文件列表（含 `name`, `ext`, `sizeBytes`, `downloadUrl`）
 - `pendingClarification` / `pendingApproval`: 人工确认卡结构化载荷
-- `logs[]`: 按连续序号递增的完整过程事件日志（MySQL 模式由 `UNIQUE KEY (task_id, seq)` 保障并发连续）
+- `errorMessage`: 失败或超时时的脱敏诊断信息
+- `logs[]`: 按连续序号递增的完整过程事件日志（MySQL 模式由 `UNIQUE KEY (task_id, seq)` 保障并发连续；Webhook 最终投递失败会追加 `callback_failed` 日志）
 
 ### 3. 实时进度流：`GET /api/v1/tasks/:taskId/stream`
 
@@ -154,12 +163,42 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 
 - 澄清问题提交：`{ "action": "resolve_clarity", "clarityId": "...", "answers": { "q1": ["选项A"] } }`
 - 工具权限审批：`{ "action": "approve", "approvalId": "..." }`
-- 分批调研人工审定后继续下一批：`{ "action": "continue", "message": "第1批A1-A3已核定无误，请继续生成第2批产业与岗位附件。" }`（自动重置阶段步数与时钟并复检 Token 额度）
+- 分批调研人工审定后继续下一批：`{ "action": "continue", "message": "第1批A1-A3已核定无误，请继续生成第2批产业与岗位附件。" }`（自动重置阶段步数与时钟、复检 Token 额度，并自动保留原任务已鉴权的 `selectedKbIds`；如需切换知识库可传 `"selectedKbIds": ["kb_xxx"]` 重新鉴权覆盖）
 
 ### 5. 取消与重试
 
-- `POST /api/v1/tasks/:taskId/cancel`：中止运行中 Pi 会话并记录审计
-- `POST /api/v1/tasks/:taskId/retry`：复用上下文与项目空间重新发起任务
+- `POST /api/v1/tasks/:taskId/cancel`：中止运行中 Pi 会话、立即释放额度预占、推送 `campus.task.cancelled` 回调并记录审计
+- `POST /api/v1/tasks/:taskId/retry`：复用原任务上下文、已授权 `selectedKbIds`、项目空间与 `callbackUrl` 重新发起任务
+
+### 6. 全生命周期 Webhook 回调、防伪签名与排障可观测性
+
+只要提交任务时配置了合法的 `callbackUrl`，Telo-Campus 会在**所有终态与人工暂停态**主动向业务系统推送 HTTP POST JSON 回调：
+
+| 任务状态 | `X-Telo-Event` / `body.event` | 触发时机 |
+| :--- | :--- | :--- |
+| `completed` | `campus.task.finished` | 任务执行完成（100% 向后兼容） |
+| `failed` | `campus.task.failed` | 模型调用或执行异常失败 |
+| `timed_out` | `campus.task.timed_out` | 超过 `timeoutMs` 超时中止 |
+| `cancelled` | `campus.task.cancelled` | 人工或接口主动取消任务 |
+| `waiting_clarification` | `campus.task.waiting_clarification` | 触发结构化澄清卡等待业务方确认 |
+| `waiting_approval` | `campus.task.waiting_approval` | 触发工具审批卡等待业务方放行 |
+
+**回调请求头与防伪验签算法：**
+- `X-Telo-Event`：上述事件名；
+- `X-Telo-Delivery-Id`：单次投递唯一 ID（`whd_...`，重试时保持不变，便于若依侧幂等去重）；
+- `X-Telo-Timestamp`：Unix 秒级时间戳（建议业务侧校验 ±300s 防重放窗口）；
+- `X-Telo-Signature`：当服务端配置了合法强密钥 `TELO_CAMPUS_SERVICE_KEY` 时自动附带，格式为：
+  ```text
+  X-Telo-Signature: sha256=<lowerHex(HMAC_SHA256(TELO_CAMPUS_SERVICE_KEY, X-Telo-Timestamp + "." + rawBody))>
+  ```
+  验证时必须使用 HTTP 原始请求体字节并使用恒定时间比对（如 Java `MessageDigest.isEqual`）。
+
+**重试与失败落盘排障：**
+- 始终经 `fetchWithSsrfGuard` 推送并强制 `maxRedirects: 0`（严禁 302 跳转）；
+- 遇瞬态网络异常或 HTTP `5xx` 至多短退避重试 **1 次**（安全策略拦截 / 302 重定向不重试）；
+- 若最终投递仍失败，系统**不再静默丢弃**，而是向该任务追加非阻断过程日志 `callback_failed`，同时向 `ai_audit_logs` 写入 `action: "task_callback_failed"`（URL 中的查询凭据自动脱敏），管理员在治理台「开放任务监控」点击对应任务详情抽屉即可一眼定位原因。
+
+> **若依 Java 开箱联调代码包**：仓库已提供零外部依赖（仅 JDK 11+ 标准库）的完整参考实现 [`docs/ruoyi-integration-examples/`](./ruoyi-integration-examples/README.md)，包含 `TeloCampusSsoSigner.java`、`TeloCampusTaskClient.java` 与 `TeloWebhookVerifier.java`，可直接放入若依工程编译联调。
 
 ---
 

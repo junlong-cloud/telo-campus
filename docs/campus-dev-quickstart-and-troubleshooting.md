@@ -102,7 +102,12 @@ npm run smoke:campus     # 7. 实机/联调环境若依全链路与 db-health �
 
 ---
 
-## 四、若依 Java 后端对接最小代码示例（直接复制可用）
+## 四、若依 Java 后端开箱联调套件（零外部依赖，JDK 11+ 直接可用）
+
+> 完整可直接复制到若依工程的 3 个标准库参考类见 [`docs/ruoyi-integration-examples/`](./ruoyi-integration-examples/README.md)：
+> - [`TeloCampusSsoSigner.java`](./ruoyi-integration-examples/TeloCampusSsoSigner.java)：签发带 `exp` + `jti` 一次性 `campusToken` 并拼接 `?embed=campus-admin&campusToken=...`；
+> - [`TeloCampusTaskClient.java`](./ruoyi-integration-examples/TeloCampusTaskClient.java)：自动编码中文 Header、提交任务、`scope=dept` 院系任务查询、轮询/SSE 断线续传、`/confirm` 阶段审定续跑、取消与重试；
+> - [`TeloWebhookVerifier.java`](./ruoyi-integration-examples/TeloWebhookVerifier.java)：恒定时间校验 `X-Telo-Signature`（`sha256=HMAC_SHA256(serviceKey, timestamp + "." + rawBody)`）与 `X-Telo-Timestamp` 防重放窗。
 
 ### 1. 签发一次性 iframe 免登令牌（`campusToken`）
 ```java
@@ -145,14 +150,15 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 > 2. 前端在发起换票网络请求**之前**就会同步执行 `history.replaceState` 从地址栏剥离 `campusToken`，并强制 `Referrer-Policy: no-referrer`，同时隐藏左侧导航栏进入无边框治理视图；换票失败会明确报错而绝不静默回落旧会话。
 > 3. 已禁用通过业务 API URL 携带 `?campusToken=` 直连，请统一使用 `/exchange` Cookie 或服务端受信任 Header。
 
-### 2. 若依后端调用 `/api/v1/tasks` 注意事项
-- 中文姓名、院系名、专业名**必须使用 `URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")`** 放入 HTTP Header（`X-Campus-Display-Name`、`X-Campus-Dept-Name`、`X-Campus-Major-Name`），否则 HTTP 协议层会拒绝非 ASCII 请求头。
-- `X-Campus-Role: admin` / `X-Campus-Org-Role: campus_admin` 默认禁止经服务间 Header 提权（防横向失陷提权），请使用管理员 SSO 令牌或在治理后台授予管理员角色；仅在确认网关完全受控时可设 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1`。
+### 2. 若依后端调用 `/api/v1/tasks` 与 Webhook 验签注意事项
+- 中文姓名、院系名、专业名**必须使用 `URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")`** 放入 HTTP Header（`X-Campus-Display-Name`、`X-Campus-Dept-Name`、`X-Campus-Major-Name`），否则 HTTP 协议层会拒绝非 ASCII 请求头（`TeloCampusTaskClient.java` 已内置处理）。
+- `X-Campus-Role: admin` / `X-Campus-Org-Role: campus_admin` 默认禁止经服务间 Header 提权（防横向失陷提权），请使用管理员 SSO 令牌或在治理后台授予管理员角色；院系管理员可通过 `X-Campus-Org-Role: dept_admin` 或后台组织绑定后调用 `GET /api/v1/tasks?scope=dept` 查询本院系任务。
+- 接收全终态/暂停态 Webhook 回调（`campus.task.finished` / `failed` / `timed_out` / `cancelled` / `waiting_clarification` / `waiting_approval`）时，请直接使用原始 HTTP Body 字节调用 `TeloWebhookVerifier.verify(...)` 校验 `X-Telo-Signature` 与 `X-Telo-Timestamp`，并按 `X-Telo-Delivery-Id` 做幂等去重。
 - 若若依通过 iframe 嵌入 Telo-Campus，请配置 `TELO_FRAME_ANCESTORS=https://<若依域名>` 与 `TELO_ALLOWED_ORIGINS=https://<若依域名>`，并确保同主域 HTTPS 或 Nginx 同源反代，避免第三方 Cookie 拦截。
 
 ---
 
-## 五、常见排障清单（Top 12）
+## 五、常见排障清单（Top 15）
 
 | 现象 | 常见原因 | 排查与解决办法 |
 |---|---|---|
@@ -165,6 +171,9 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 | 提交 `/api/v1/tasks` 或对话返回 `429 Too Many Requests` | 命中全校 / 院系 / 专业 / 个人 Token 额度池上限（含并发在途预占 `token_quota_reservations`） | 到「高校治理中心 → 额度池与消费账本」查看当前周期用量、消费明细并调整策略上限 |
 | 教师看不到某项技能（如 `campus-bk-research`） | 管理员在「资产统一分发」将该技能限定给了其他院系或专业 | 核对教师所属院系/专业归属与「资产统一分发」授权范围 |
 | 回调若依内网 `callbackUrl` 返回 `400` 被拒 | 未开启 `TELO_ALLOW_PRIVATE_CALLBACKS=1`，或回调地址指向被永久硬拦截的本机回环（`127.0.0.1`）/云元数据（`169.254.169.254`） | 校内 RFC1918 私网回调（`10.x`/`172.16.x`/`192.168.x`）请设 `TELO_ALLOW_PRIVATE_CALLBACKS=1`；禁止回调回环与云元数据且禁用 302 跳转 |
+| 若依未收到任务回调，或治理台任务详情出现 `callback_failed` | ① 若依回调接口返回 5xx（已自动短退避重试 1 次后仍失败）或 4xx；② 回调网关返回了 `302` 重定向（被 SSRF 防护拦截）；③ 内网防火墙不通或超时 | 在治理台「开放任务监控」点击该任务展开详情抽屉，查看 `callback_failed` 日志与「数据总览与审计」中的 `task_callback_failed` 记录，定位具体目标路径、HTTP 状态码或重定向原因 |
+| 若依验签 `X-Telo-Signature` 失败 | ① 先把请求体反序列化再重新 `JSON.toJSONString` 导致字节变化；② 两端 `TELO_CAMPUS_SERVICE_KEY` 不一致或使用了 `<16` 位弱密钥（未发签名头）；③ 服务器时钟偏差超过防重放窗 | 使用 Spring `@RequestBody byte[] rawBody` 原样传入 `TeloWebhookVerifier.verify(...)`；核对两端密钥一致且同步 NTP 时钟 |
+| 调用 `GET /api/v1/tasks?scope=dept` 返回 `403` | 当前用户是普通教师（未绑定 `dept_admin` 组织角色），或指定的 `deptId` 不在其 `adminDeptIds` 所辖院系内 | 在「高校治理中心 → 院系与专业组织」将目标教师绑定为对应院系的 `dept_admin`，并仅查询其所辖院系 |
 | Office 视觉质检返回 Layer B `available: false` | 服务器未安装 LibreOffice / WPS 无头渲染二进制 | 正常优雅降级：Layer A（OOXML 零依赖结构质检与自修）已完整运行不阻塞交付；如需启用 Layer B 逐页栅格查白页，安装 LibreOffice 或配置 `TELO_OFFICE_RENDERER_BIN` |
 | WeKnora 外部私有库需防止被 Telo 展示或删改 | 未配置隔离保护 ID | 在 `.env` 设置 `TELO_PROTECTED_EXTERNAL_KB_IDS=uuid1,uuid2`（逗号分隔，大小写不敏感）并重启服务 |
 | 前端报「未配置模型服务商 / API Key」 | 首次部署尚未配置校内大模型路由 | 用管理员登录 → 左下角「设置 → 模型服务商」填入校内 OpenAI 兼容网关地址与 Key（DeepSeek 通道默认推荐 `deepseek-flash`） |

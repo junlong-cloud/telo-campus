@@ -1763,6 +1763,8 @@ export const api = {
     requestJson<{ audits: AiAuditLogDTO[] }>(`/api/admin/campus/audit?limit=${limit}`),
   listCampusTasks: (limit = 60) =>
     requestJson<{ tasks: CampusTaskDTO[] }>(`/api/admin/campus/tasks?limit=${limit}`),
+  getCampusTask: (taskId: string) =>
+    requestJson<{ task: CampusTaskDTO }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`),
   cancelCampusTask: (taskId: string) =>
     requestJson<{ task: CampusTaskDTO }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }),
   retryCampusTask: (taskId: string) =>

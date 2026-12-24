@@ -446,11 +446,16 @@ async function main() {
     await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Quotas+Ledger');
     pass('Campus Admin -> Token Quota Policy & Ledger');
 
-    // 4e. Open Tasks Monitor tab: verify smoke task is listed
+    // 4e. Open Tasks Monitor tab: verify smoke task is listed & detail drawer renders logs cleanly
     await embedPage.click('button:has-text("开放任务监控")');
     await embedPage.waitForSelector('td:has-text("联调测试任务")', { timeout: 10000 });
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Tasks');
-    pass('Campus Admin -> Open Tasks Monitor', 'smoke task visible in /api/v1/tasks table');
+    await embedPage.locator('tr', { hasText: '联调测试任务' }).locator('[data-testid="campus-task-detail-btn"]').click();
+    await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { timeout: 10000 });
+    await embedPage.waitForSelector('[data-testid="campus-task-logs"] .campus-log-item', { timeout: 10000 });
+    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Tasks + Detail Drawer');
+    await embedPage.click('[data-testid="campus-task-detail-close"]');
+    await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { state: 'detached', timeout: 5000 });
+    pass('Campus Admin -> Open Tasks Monitor & Detail Drawer', 'smoke task visible, detail drawer & logs rendered cleanly');
 
     // 4f. Walk remaining top-level AdminPage tabs (Users / Catalog / Shared KBs / Models / SSO)
     for (const tabLabel of ['用户与角色', '专家与技能上下架', '共享知识库授权', '模型与配额策略', '高校统一身份认证']) {
