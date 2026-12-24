@@ -32,16 +32,25 @@ import {
 
 /**
  * HARD ISOLATION GUARD:
- * TeachCub ONLY reads/writes knowledge bases recorded in its own `knowledge_bases` table.
- * Existing personal/work KBs in the host WeKnora instance are strictly denylisted and NEVER
- * listed, queried, modified, or deleted by TeachCub under any circumstance.
+ * Telo-Campus ONLY reads/writes knowledge bases recorded in its own `knowledge_bases` table.
+ * Existing external WeKnora KB IDs that must never be touched can be configured via env var
+ * `TELO_PROTECTED_EXTERNAL_KB_IDS` (comma-separated UUIDs).
  */
-const PROTECTED_EXTERNAL_KB_IDS = new Set([
-  '7d30f2c8-e61c-49de-bbc2-a9fb2f2e6a46', // 个人信息
-  'e3fa05d2-9160-4fa1-baf7-43401a32a0d5', // 工作
-  '02c50190-d699-4c39-b4dd-c4b14bb2a75b', // 学习收藏
-  '051715e4-5b66-4e17-8090-ecd224f0aa32'  // 待整理
-]);
+export function getProtectedExternalKbIds(): Set<string> {
+  const raw = String(process.env.TELO_PROTECTED_EXTERNAL_KB_IDS || '').trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+function isProtectedExternalKbId(kbId: string | null | undefined): boolean {
+  if (!kbId) return false;
+  return getProtectedExternalKbIds().has(kbId);
+}
 
 interface KbRow {
   id: string;
@@ -963,7 +972,7 @@ async function createExternalIsolatedKb(
     if (!resp.ok) return null;
     const json = (await resp.json()) as { data?: { id?: string }; id?: string };
     const extId = json?.data?.id || json?.id || null;
-    if (!extId || PROTECTED_EXTERNAL_KB_IDS.has(extId)) return null;
+    if (!extId || isProtectedExternalKbId(extId)) return null;
     return extId;
   } catch {
     return null;
@@ -977,7 +986,7 @@ async function uploadToExternalIsolatedKb(
   fileName: string,
   buffer: Buffer
 ): Promise<string | null> {
-  if (!apiKey || !externalKbId || PROTECTED_EXTERNAL_KB_IDS.has(externalKbId)) return null;
+  if (!apiKey || !externalKbId || isProtectedExternalKbId(externalKbId)) return null;
   try {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(buffer)]), fileName);
@@ -999,7 +1008,7 @@ async function uploadToExternalIsolatedKb(
 }
 
 async function deleteExternalIsolatedKb(baseUrl: string, apiKey: string, externalKbId: string): Promise<void> {
-  if (!apiKey || !externalKbId || PROTECTED_EXTERNAL_KB_IDS.has(externalKbId)) return;
+  if (!apiKey || !externalKbId || isProtectedExternalKbId(externalKbId)) return;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
@@ -1262,7 +1271,7 @@ function mapKbFileRow(row: KbFileRow): KbFileDTO {
 }
 
 function getAccessibleKb(appDb: AppDatabase, tenantId: string, userId: string, kbId: string): KbRow | null {
-  if (!kbId || PROTECTED_EXTERNAL_KB_IDS.has(kbId)) return null;
+  if (!kbId || isProtectedExternalKbId(kbId)) return null;
   const row = appDb.db
     .prepare(
       `SELECT kb.*, (SELECT COUNT(*) FROM kb_files f WHERE f.kb_id = kb.id) AS file_count
@@ -1323,7 +1332,7 @@ async function storeAndIndexKbFile(
   const chunks = chunkText(extracted);
 
   let externalDocId: string | null = null;
-  if (kb.external_kb_id && !PROTECTED_EXTERNAL_KB_IDS.has(kb.external_kb_id)) {
+  if (kb.external_kb_id && !isProtectedExternalKbId(kb.external_kb_id)) {
     const cfg = getEngineConfig(appDb, tenantId);
     externalDocId = await uploadToExternalIsolatedKb(cfg.baseUrl, cfg.apiKey, kb.external_kb_id, safeName, buffer);
   }
@@ -1403,7 +1412,7 @@ export function listAccessibleKbIdsForUser(
   return rows
     .filter(
       r =>
-        !PROTECTED_EXTERNAL_KB_IDS.has(r.id) &&
+        !isProtectedExternalKbId(r.id) &&
         (r.scope !== 'shared' || r.user_id === userId || canUserAccessSharedKb(appDb, tenantId, userId, role, r.id))
     )
     .map(r => r.id);
@@ -1624,7 +1633,7 @@ export function readKbFileSectionForUser(
 ): KbFileReadResult {
   const effectiveKbIds =
     allowedKbIds.length > 0
-      ? allowedKbIds.filter((id) => Boolean(id) && !PROTECTED_EXTERNAL_KB_IDS.has(id))
+      ? allowedKbIds.filter((id) => Boolean(id) && !isProtectedExternalKbId(id))
       : listAccessibleKbIdsForUser(appDb, tenantId, userId);
 
   const accessibleKbs = effectiveKbIds
@@ -2028,7 +2037,7 @@ export async function searchKnowledgeBasesForUser(
   query: string,
   topK = 5
 ): Promise<KbSearchHitDTO[]> {
-  const cleanIds = kbIds.filter(id => Boolean(id) && !PROTECTED_EXTERNAL_KB_IDS.has(id));
+  const cleanIds = kbIds.filter(id => Boolean(id) && !isProtectedExternalKbId(id));
   if (cleanIds.length === 0 || !query.trim()) return [];
 
   // Strictly resolve ONLY accessible TeachCub-managed KBs
@@ -2045,7 +2054,7 @@ export async function searchKnowledgeBasesForUser(
   const cfg = getEngineConfig(appDb, tenantId);
   const mappedExtIds = accessibleKbs
     .map(k => k.external_kb_id)
-    .filter((id): id is string => typeof id === 'string' && id.length > 0 && !PROTECTED_EXTERNAL_KB_IDS.has(id));
+    .filter((id): id is string => typeof id === 'string' && id.length > 0 && !isProtectedExternalKbId(id));
 
   if (cfg.apiKey && mappedExtIds.length > 0) {
     const extToLocal = new Map(accessibleKbs.filter(k => k.external_kb_id).map(k => [k.external_kb_id!, k]));
@@ -2614,7 +2623,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       return;
     }
 
-    if (existing.external_kb_id && !PROTECTED_EXTERNAL_KB_IDS.has(existing.external_kb_id)) {
+    if (existing.external_kb_id && !isProtectedExternalKbId(existing.external_kb_id)) {
       const cfg = getEngineConfig(appDb, user.tenantId);
       await deleteExternalIsolatedKb(cfg.baseUrl, cfg.apiKey, existing.external_kb_id);
     }

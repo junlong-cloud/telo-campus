@@ -272,11 +272,14 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
     assert.equal(toggleSk.status, 200);
     assert.equal(toggleSk.json.skill.enabled, false);
 
-    // 7. v0.2.0 Knowledge Base Governance & Hard Isolation from existing personal KBs
-    const blockedProtected = await api('/api/knowledge-bases/7d30f2c8-e61c-49de-bbc2-a9fb2f2e6a46/files', {
+    // 7. v0.2.0 Knowledge Base Governance & Hard Isolation from env-protected host KBs
+    const prevProtectedEnv = process.env.TELO_PROTECTED_EXTERNAL_KB_IDS;
+    const syntheticProtectedId = '00000000-0000-4000-8000-000000000001';
+    process.env.TELO_PROTECTED_EXTERNAL_KB_IDS = syntheticProtectedId;
+    const blockedProtected = await api(`/api/knowledge-bases/${syntheticProtectedId}/files`, {
       cookie: adminCookie
     });
-    assert.equal(blockedProtected.status, 404, 'must NEVER expose protected personal host KBs');
+    assert.equal(blockedProtected.status, 404, 'must NEVER expose protected host KBs');
 
     const kbCreated = await api('/api/knowledge-bases', {
       method: 'POST',
@@ -305,14 +308,16 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
     });
     assert.equal(depositRes.status, 201);
 
-    // Verify protected UUID search returns empty
+    // Verify env-protected UUID search returns empty
     const protectedSearch = await api('/api/knowledge-bases/search', {
       method: 'POST',
       cookie: adminCookie,
-      body: { kbIds: ['7d30f2c8-e61c-49de-bbc2-a9fb2f2e6a46'], query: '个人信息' }
+      body: { kbIds: [syntheticProtectedId], query: '受保护测试' }
     });
     assert.equal(protectedSearch.status, 200);
     assert.equal(protectedSearch.json.hits.length, 0);
+    if (prevProtectedEnv === undefined) delete process.env.TELO_PROTECTED_EXTERNAL_KB_IDS;
+    else process.env.TELO_PROTECTED_EXTERNAL_KB_IDS = prevProtectedEnv;
 
     // 8. v0.2.0 Expert + KB Grounded Chat + Real Python check_plan.py Validator!
     const csvFile = await api(`/api/projects/${projectId}/files`, {

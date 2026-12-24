@@ -679,16 +679,24 @@ test('Suite 37 (v0.10.0): SQLite hybrid vector KB — Embedding / Rerank / VLM, 
     });
     assert.equal(officialRebuild.status, 200, 'Logged-in user must be able to rebuild vectors for built-in Official Guide KB');
 
-    // Protected host WeKnora private KB ID -> strictly blocked (404)
-    const protectedRebuild = await api(
-      '/api/knowledge-bases/7d30f2c8-e61c-49de-bbc2-a9fb2f2e6a46/rebuild-vectors',
-      {
-        method: 'POST',
-        cookie: adminCookie,
-        body: {}
-      }
-    );
-    assert.equal(protectedRebuild.status, 404, 'Protected host KB ID must never be accessible');
+    // Protected host WeKnora private KB ID configured via env var -> strictly blocked (404)
+    const prevProtectedEnv = process.env.TELO_PROTECTED_EXTERNAL_KB_IDS;
+    const syntheticProtectedId = '00000000-0000-4000-8000-000000000001';
+    process.env.TELO_PROTECTED_EXTERNAL_KB_IDS = syntheticProtectedId;
+    try {
+      const protectedRebuild = await api(
+        `/api/knowledge-bases/${syntheticProtectedId}/rebuild-vectors`,
+        {
+          method: 'POST',
+          cookie: adminCookie,
+          body: {}
+        }
+      );
+      assert.equal(protectedRebuild.status, 404, 'Protected host KB ID must never be accessible');
+    } finally {
+      if (prevProtectedEnv === undefined) delete process.env.TELO_PROTECTED_EXTERNAL_KB_IDS;
+      else process.env.TELO_PROTECTED_EXTERNAL_KB_IDS = prevProtectedEnv;
+    }
   } finally {
     httpServer.close();
     mockServer.close();
