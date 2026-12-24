@@ -2901,11 +2901,28 @@ export class PiRuntimeManager {
               skipped: false
             });
           } else {
+            // Reset coordinator stage active timeout & extend turn headroom after human confirmation checkpoint
+            guard.resetPhaseBudget(`clarity_${cleanTitle.slice(0, 24) || 'confirmed'}`);
             turnConfirmedClarities.push({
               botName: bot?.name || 'Telo Bot',
               title: cleanTitle,
               summary: compactSummary
             });
+            if (projectId) {
+              try {
+                upsertProjectContextEntries(this.appDb, user.tenantId, user.id, projectId, {
+                  section: 'decisions',
+                  entries: [`${cleanTitle}：${compactSummary}`],
+                  updaterName: bot?.name || 'Telo Bot',
+                  sourceType: artifactSourceMeta.sourceType,
+                  sourceId: artifactSourceMeta.sourceId,
+                  sourceTitle: artifactSourceMeta.sourceTitle
+                });
+                emit('project_files_changed', { projectId, fileName: 'project-context.md' });
+              } catch {
+                // non-fatal best-effort sync
+              }
+            }
             onClarityResolvedTextNote?.(confirmNote);
           }
           return {
@@ -3158,14 +3175,27 @@ export class PiRuntimeManager {
             }
             const prevDelivered = deliveredByBotId.get(target.id);
             if (prevDelivered && prevDelivered.files.length > 0) {
-              const reqText = `${String(params.task || '')} ${String(params.doneMeans || '')}`.toLowerCase();
+              const rawReqText = `${String(params.task || '')} ${String(params.doneMeans || '')}`;
+              const reqText = rawReqText.toLowerCase();
               const requestedOfficeExts = Array.from(
                 new Set(
                   (reqText.match(/\.(docx|xlsx|pptx|pdf)\b/g) || []).map((e) => e.slice(1))
                 )
               );
               const missingRequestedExt = requestedOfficeExts.some((ext) => !prevDelivered.exts.has(ext));
-              if (!missingRequestedExt) {
+              // Allow sequential delegation to the same specialist when explicitly targeting a distinct new filename (e.g. A3-*.md after A2-*.md)
+              const prevFileLowerSet = new Set(prevDelivered.files.map((f) => f.toLowerCase()));
+              const explicitRequestedFiles = Array.from(
+                new Set(
+                  (
+                    rawReqText.match(
+                      /[\w\u4e00-\u9fa5-]+(?:\.[\w\u4e00-\u9fa5-]+)*\.(?:md|json|csv|docx|xlsx|pptx|pdf|html)\b/gi
+                    ) || []
+                  ).map((f) => f.toLowerCase())
+                )
+              );
+              const requestsDistinctNewFile = explicitRequestedFiles.some((f) => !prevFileLowerSet.has(f));
+              if (!missingRequestedExt && !requestsDistinctNewFile) {
                 return {
                   content: [
                     {

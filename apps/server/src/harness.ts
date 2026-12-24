@@ -676,18 +676,32 @@ export function buildCompactDelegationDigest(opts: CompactDelegationDigestInput)
       .map((l) => l.trim())
       .filter(Boolean);
     const pendingLines = lines.filter((l) =>
-      /待补充|待确认|缺失|未查到|缺口|风险|提醒|建议下一步|请确认/.test(l)
+      /【待[^】]*】|待补充|待确认|待核实|缺失|未查到|缺口|风险|提醒|建议下一步|请确认/.test(l)
     );
-    const headBudget = Math.max(200, maxSummaryChars - (pendingLines.length > 0 ? 180 : 0));
+    const pendingSet = new Set(pendingLines);
+    // Preserve high-signal fact lines containing official docNos, occupation/major codes, quantitative redlines, or conclusions
+    const factLineRe =
+      /(?:〔\d{4}〕\d+号|\b\d-\d{2}-\d{2}-\d{2}\b|\b\d{6}\b|[≥≤>=<]\s*\d+(?:\.\d+)?%|\d+\s*(?:学时|学分|万元|人\/班|家|所)|1:\d+|核心|红线|结论|政策依据|国标核查|职业编码|岗位群|证书)/;
+    const keyFactLines = lines.filter((l) => !pendingSet.has(l) && factLineRe.test(l));
+
+    const maxPendingBlock = pendingLines.length > 0 ? 190 : 0;
+    const maxFactBlock = keyFactLines.length > 0 ? 340 : 0;
+    const headBudget = Math.max(150, maxSummaryChars - maxPendingBlock - Math.min(220, maxFactBlock));
     const head = clean.slice(0, headBudget).trimEnd();
+    const keptFacts = keyFactLines
+      .filter((l) => !head.includes(l.slice(0, 32)))
+      .slice(0, 5)
+      .map((l) => `- ${l.replace(/^[-•*]\s*/, '').slice(0, 140)}`);
+    const factBlock =
+      keptFacts.length > 0 ? `\n\n关键核实事实与指标：\n${keptFacts.join('\n')}` : '';
     const pendingBlock =
       pendingLines.length > 0
         ? `\n\n待确认/缺口要点：\n${pendingLines
             .slice(0, 4)
-            .map((l) => `- ${l.slice(0, 120)}`)
+            .map((l) => `- ${l.replace(/^[-•*]\s*/, '').slice(0, 130)}`)
             .join('\n')}`
         : '';
-    bodyText = `核心结论摘要（原文共 ${clean.length} 字，已瘦身回传以节省总管上下文）：\n${head}…${pendingBlock}`;
+    bodyText = `核心结论摘要（原文共 ${clean.length} 字，已保真瘦身回传以节省总管上下文）：\n${head}…${factBlock}${pendingBlock}`;
   }
 
   const attHint =
@@ -702,9 +716,14 @@ export function buildCompactDelegationDigest(opts: CompactDelegationDigestInput)
   const chanHint = opts.channelId
     ? `\n\n完整记录已同步至${opts.channelKind === 'group' ? '专家群' : '私聊'}「${opts.channelName || opts.botName}」（channelId: \`${opts.channelId}\`）`
     : '';
+  const isIntermediateStageAttachment =
+    opts.attachments.length > 0 &&
+    opts.attachments.every((a) => /^(?:[ABC]\d-|stage\d+_summary\.json)/i.test(a.name) || /\.md$/i.test(a.name));
   const convergenceHint =
     opts.attachments.length > 0
-      ? '\n\n（交付提示：该专家已落盘上述成品文件；若已满足用户核心要求，请直接基于现有成果整合汇报，不要重复委派同一专家，也无需再转交其他助手做额外润色/复核。）'
+      ? isIntermediateStageAttachment
+        ? '\n\n（协作提示：该专家已落盘上述阶段附件；若为分批调研中间稿，请按规程汇总确认卡或继续委派下一环节/审核助手；若已全部完工则直接向用户整合交付。）'
+        : '\n\n（交付提示：该专家已落盘上述成品文件；若已满足用户核心要求，请直接基于现有成果整合汇报，不要重复委派同一专家，也无需再转交其他助手做额外润色/复核。）'
       : '';
 
   return {
@@ -1513,7 +1532,7 @@ function splitMarkdownTableRow(line: string): string[] {
 function isMarkdownTableSeparator(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed.includes('-')) return false;
-  return /^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$/.test(trimmed);
+  return /^\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?$/.test(trimmed);
 }
 
 function buildDocxTableXml(headers: string[], rows: string[][]): string {

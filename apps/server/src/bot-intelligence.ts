@@ -468,7 +468,7 @@ const SKILL_TRIGGER_RULES: SkillTriggerRule[] = [
   { slug: 'trans-glossary', patterns: [/术语表|翻译风格指南|统一译法|术语漂移|Crowdin/i], boost: 7 },
   { slug: 'trans-localize', patterns: [/本地化|strings\.xml|\.xcstrings|字幕翻成|en\.json\s*翻成|界面[^\n。]{0,6}本地化|占位符/i], boost: 7 },
   { slug: 'trans-review', patterns: [/审校译文|译稿[^\n。]{0,6}问题|机翻[^\n。]{0,6}改一遍|对照原文挑错|译文把关/i], boost: 7 },
-  { slug: 'campus-bk-research', patterns: [/专业调研报告|职业本科[^\n。]{0,8}调研|分批(?:出|生成)?(?:调研)?附件|专业群调研|人培[^\n。]{0,6}调研|行业人才需求调研/i], boost: 8 }
+  { slug: 'campus-bk-research', patterns: [/专业调研报告|职业本科[^\n。]{0,12}调研|分批(?:出|生成)?(?:调研)?附件|专业群调研|人培[^\n。]{0,8}调研|人才需求调研|专业需求调研/i], boost: 8 }
 ];
 
 /**
@@ -701,12 +701,12 @@ export function assessDelegationQuality(opts: {
   const combinedSpec = `${taskText}\n${doneSpec}`;
   const taskExplicitlyRequestsFile =
     !noFileOverride &&
-    /(?:导出|生成|输出|制作|写一份|落盘|产出|交付).{0,24}(?:\.docx|\.xlsx|\.pptx|\.html|\.csv|Word|Excel|PPT|文档|表格|课件|报告|台账|对账表|方案)/i.test(
+    /(?:导出|生成|输出|制作|写一份|落盘|产出|交付|撰写).{0,32}(?:\.docx|\.xlsx|\.pptx|\.html|\.csv|\.md|\.json|Word|Excel|PPT|文档|表格|课件|报告|台账|对账表|方案|附件|清单|意见书)/i.test(
       combinedSpec
     );
 
   if (taskExplicitlyRequestsFile && targetBot.slug !== 'growth-mentor' && !isWaitingForUser) {
-    const extMatches = Array.from(combinedSpec.matchAll(/\.(docx|xlsx|pptx|html|csv)\b/gi)).map((m) =>
+    const extMatches = Array.from(combinedSpec.matchAll(/\.(docx|xlsx|pptx|html|csv|md|json)\b/gi)).map((m) =>
       m[1].toLowerCase()
     );
     if (
