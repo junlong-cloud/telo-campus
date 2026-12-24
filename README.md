@@ -11,7 +11,7 @@ Telo-Campus 是从 Telo 个人桌面版演进而来的**高校校级垂域智能
    - 前端工作台内置**分阶段审定卡片**（`PhasedReviewCard` 一键推进下一批/回填微调）、**顶部协作进度条与流式耗时栏**（`WorkingStatusBar`）、**交付成品与过程草稿自动分层**（`DeliverableFilesCard` / `FileManagerPanel`）、**委派步骤持久化与失败单步原地重试**（`delegation_steps`），以及**交付偏好学习闭环**（`PreferenceLearningBar` 一键写入个人私有记忆）。
    - 内置 `campus-bk-research`（职业本科分步调研与三批 Markdown 附件/调研报告成稿规程）等垂域技能，通过 `npm run eval:survey-bot` 双路径跨专业全链路编排与排版评测（V1 `63.5` → V3 `95.5` → V4 跨专业 `96.5`，16/16）。
 2. **MySQL 8.0 / 达梦兼容生产库与全异步仓储**：
-   - `apps/server/src/db/schema.mysql.sql` 覆盖全库 **38 张表**（含 `tenants`、`token_quota_reservations`、`delegation_steps` 等核心表与校级治理表），实测 MySQL 8.0 两轮幂等建表 **0 告警**（`npm run db:init-mysql -- --verify-idempotent`）。
+   - `apps/server/src/db/schema.mysql.sql` 覆盖全库 **39 张表**（含 `tenants`、`token_quota_reservations`、`delegation_steps`、`sso_consumed_tokens` 等核心表与校级治理表），实测 MySQL 8.0 两轮幂等建表 **0 告警**（`npm run db:init-mysql -- --verify-idempotent`）。
    - `apps/server/src/db/campus-mysql-repo.ts` 落地全异步 `CampusMysqlRepository` 仓储层，结合 `token_quota_reservations` + `SELECT ... FOR UPDATE` 行锁实现并发配额防超发预占、幂等结算与异常释放；`mysql-adapter.ts` 支持 `MYSQL_SSL`、`caching_sha2_password` 公钥获取、有界镜像重试队列、后台探活重连与零 Warning 1287 参数化 upsert。
    - 提供管理员诊断接口 `GET /api/admin/campus/db-health`（支持 `?reconcile=1&repair=1` 自动核对并补齐 SQLite ↔ MySQL 差异）；未配置 MySQL 时默认 SQLite 零配置本地开发模式。
 3. **32+1 项红队安全加固（多租户零越权上线门禁）**：
@@ -46,7 +46,7 @@ docker compose up -d --build
 ### 方式 3：独立 MySQL 幂等建表与若依全链路冒烟
 
 ```bash
-npm run db:init-mysql -- --verify-idempotent   # 连通校内 MySQL 并做两轮幂等建表（38 张表，0 告警）
+npm run db:init-mysql -- --verify-idempotent   # 连通校内 MySQL 并做两轮幂等建表（39 张表，0 告警）
 npm run smoke:campus                           # 3 分钟跑通若依头开户 -> 共享空间 -> /api/v1/tasks -> db-health -> SSO 防重放
 ```
 
@@ -70,7 +70,7 @@ npm run smoke:campus     # 7. 实机/联调环境若依全链路与 /api/admin/c
 ## 团队对接与审查文档
 
 - 研发 5 分钟开箱联调、上线 5 步安全检查、Java 若依示例与排障指南：[docs/campus-dev-quickstart-and-troubleshooting.md](docs/campus-dev-quickstart-and-troubleshooting.md)
-- 若依后端、MySQL 38 表/异步仓储、SSO 令牌签发、任务级 API 与产教本体 MCP 接入规范：[docs/campus-integration-api.md](docs/campus-integration-api.md)
+- 若依后端、MySQL 39 表/异步仓储、SSO 令牌签发、任务级 API 与产教本体 MCP 接入规范：[docs/campus-integration-api.md](docs/campus-integration-api.md)
 - 红队安全盲审与 32+1 项加固闭环报告：[docs/reviews/redteam-audit-20261224.md](docs/reviews/redteam-audit-20261224.md)
 - MySQL 8.0 并发加固与 Office 双层视觉质检审查报告：[docs/reviews/mysql-and-visual-qa-20261224.md](docs/reviews/mysql-and-visual-qa-20261224.md)
 - 职业本科调研报告 Bot 盲测飞轮战报（V1→V3）：[docs/reviews/survey-bot-blind-eval-report.md](docs/reviews/survey-bot-blind-eval-report.md)

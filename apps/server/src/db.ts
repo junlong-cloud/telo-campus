@@ -1283,6 +1283,14 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
       ON delegation_steps (tenant_id, user_id, scope_type, scope_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_delegation_steps_parent_run
       ON delegation_steps (parent_run_id);
+
+    -- Persistent one-time Campus SSO token anti-replay ledger (survives process restarts)
+    CREATE TABLE IF NOT EXISTS sso_consumed_tokens (
+      replay_key TEXT PRIMARY KEY,
+      exp_sec INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sso_consumed_tokens_exp
+      ON sso_consumed_tokens (exp_sec);
   `);
 
   // Safe additive column migrations for existing v0.1/v0.2 databases

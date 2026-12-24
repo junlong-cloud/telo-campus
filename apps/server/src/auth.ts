@@ -170,9 +170,10 @@ export class LocalPasswordAuthProvider implements AuthProvider {
 }
 
 function extractToken(req: Request): string | null {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim();
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerMatch = /^bearer\s+(\S+)$/i.exec(authHeader);
+  if (bearerMatch) {
+    return bearerMatch[1]!.trim();
   }
   const cookieToken = (req.cookies as Record<string, string> | undefined)?.[SESSION_COOKIE_NAME];
   return cookieToken ? cookieToken.trim() : null;

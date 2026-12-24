@@ -217,10 +217,28 @@ public final class TeloCampusTaskClient {
      */
     public ApiResult listTasks(CampusIdentity identity, String scope, String status, String deptId, int limit)
             throws IOException, InterruptedException {
+        return listTasks(identity, scope, status, deptId, null, limit);
+    }
+
+    /**
+     * 查询任务列表（支持按专业 {@code majorId} 过滤）：{@code GET /api/v1/tasks}。
+     *
+     * @param scope   可选：{@code null}（本人任务）、{@code "dept"}（院系管理员查所辖院系任务）、{@code "campus"}（校级管理员）
+     * @param majorId 可选：按专业 ID 过滤
+     */
+    public ApiResult listTasks(
+            CampusIdentity identity,
+            String scope,
+            String status,
+            String deptId,
+            String majorId,
+            int limit
+    ) throws IOException, InterruptedException {
         StringBuilder qs = new StringBuilder();
         appendQuery(qs, "scope", scope);
         appendQuery(qs, "status", status);
         appendQuery(qs, "deptId", deptId);
+        appendQuery(qs, "majorId", majorId);
         if (limit > 0) {
             appendQuery(qs, "limit", String.valueOf(limit));
         }
@@ -237,6 +255,8 @@ public final class TeloCampusTaskClient {
             Duration pollInterval,
             Duration maxWait
     ) throws IOException, InterruptedException {
+        Objects.requireNonNull(pollInterval, "pollInterval must not be null");
+        Objects.requireNonNull(maxWait, "maxWait must not be null");
         long intervalMs = Math.max(200L, pollInterval.toMillis());
         long deadlineNanos = System.nanoTime() + maxWait.toNanos();
         ApiResult latest = getTask(identity, taskId);
@@ -435,7 +455,7 @@ public final class TeloCampusTaskClient {
             builder.header("X-Campus-Display-Name", urlEncode(id.displayName));
         }
         if (!id.role.isEmpty()) {
-            builder.header("X-Campus-Role", id.role);
+            builder.header("X-Campus-Role", requireAsciiHeaderValue("X-Campus-Role", id.role));
         }
         if (!id.deptCode.isEmpty()) {
             builder.header("X-Campus-Dept-Code", urlEncode(id.deptCode));

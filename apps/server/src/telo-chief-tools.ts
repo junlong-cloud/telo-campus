@@ -24,6 +24,7 @@ import {
   ensureBotDefaultWorkspaceForUser,
   ensureTenantDefaultBots,
   getBotByIdOrSlug,
+  getRunnableBotForUser,
   listBotsForUser,
   listBotTeamsForUser,
   mirrorBotRowById,
@@ -1104,8 +1105,26 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
           const resolvedKbIds = filterAccessibleKbIds(appDb, user, params.selectedKbIds);
           let resolvedExpertId: string | null = null;
           if (params.expertId && String(params.expertId).trim()) {
-            const matchedBot = getBotByIdOrSlug(appDb, user.tenantId, String(params.expertId).trim());
-            resolvedExpertId = matchedBot ? matchedBot.slug : String(params.expertId).trim();
+            const requestedExpert = String(params.expertId).trim();
+            const matchedBot = getRunnableBotForUser(appDb, user, requestedExpert);
+            if (!matchedBot) {
+              const rawBot = getBotByIdOrSlug(appDb, user.tenantId, requestedExpert);
+              if (rawBot || requestedExpert.startsWith('bot_')) {
+                return {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `指定的数字助手「${requestedExpert}」已停用、不存在或未授权访问，无法绑定到定时任务。`
+                    }
+                  ],
+                  details: { ok: false },
+                  isError: true
+                };
+              }
+              resolvedExpertId = requestedExpert;
+            } else {
+              resolvedExpertId = matchedBot.slug;
+            }
           }
 
           appDb.db
@@ -2065,13 +2084,22 @@ export async function executeRetryDelegationStep(opts: {
   try {
   ensureTenantDefaultBots(appDb, user.tenantId);
   const targetBot =
-    getBotByIdOrSlug(appDb, user.tenantId, existing.targetBotId) ||
-    getBotByIdOrSlug(appDb, user.tenantId, existing.targetBot);
+    getRunnableBotForUser(appDb, user, existing.targetBotId) ||
+    getRunnableBotForUser(appDb, user, existing.targetBot);
   if (!targetBot) {
     releasePendingReservation();
+    const rawExists =
+      getBotByIdOrSlug(appDb, user.tenantId, existing.targetBotId) ||
+      getBotByIdOrSlug(appDb, user.tenantId, existing.targetBot);
     return {
-      httpStatus: 404,
-      body: { ok: false, step: existing, error: `未找到目标专家「${existing.targetBotName}」` }
+      httpStatus: rawExists ? 403 : 404,
+      body: {
+        ok: false,
+        step: existing,
+        error: rawExists
+          ? `目标专家「${existing.targetBotName}」已被停用或未向您授权访问，无法重试`
+          : `未找到目标专家「${existing.targetBotName}」`
+      }
     };
   }
 

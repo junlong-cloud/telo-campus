@@ -34,7 +34,7 @@ import {
   settleTokenQuotaReservation
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
-import { getAccessibleBotForUser, listBotsForUser } from './bots.js';
+import { getBotByIdOrSlug, getRunnableBotForUser, listBotsForUser } from './bots.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
 import {
   attachMessageIdToDelegationSteps,
@@ -393,8 +393,11 @@ export function createSessionsRouter(
         res.status(403).json({ error: '指定的专家或助手已被管理员禁用或未授权访问' });
         return;
       }
-      if (expertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, expertId)) {
-        res.status(403).json({ error: '指定的数字助手不存在或无权访问' });
+      if (
+        (expertId.startsWith('bot_') || getBotByIdOrSlug(appDb, user.tenantId, expertId)) &&
+        !getRunnableBotForUser(appDb, user, expertId)
+      ) {
+        res.status(403).json({ error: '指定的数字助手不存在、已停用或无权访问' });
         return;
       }
     }
@@ -810,7 +813,7 @@ export function createSessionsRouter(
           installedBots
             .sort((a, b) => b.name.length - a.name.length)
             .find((b) => content.includes(`@${b.name}`) || content.toLowerCase().includes(`@${b.slug.toLowerCase()}`)) ||
-          (row.selected_expert_id ? getAccessibleBotForUser(appDb, user, row.selected_expert_id) : null);
+          (row.selected_expert_id ? getRunnableBotForUser(appDb, user, row.selected_expert_id) : null);
 
         const mentionedWikis = resolveMentionedWikiPages(appDb, user, content);
         const wikiContextBlock =

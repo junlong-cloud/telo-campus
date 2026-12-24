@@ -111,7 +111,8 @@ const ALLOWED_MIRROR_TABLES = new Set([
   'token_quota_reservations',
   'campus_resource_grants',
   'ai_audit_logs',
-  'delegation_steps'
+  'delegation_steps',
+  'sso_consumed_tokens'
 ]);
 
 const SAFE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -358,7 +359,9 @@ const TABLE_KEY_COLUMNS: Record<string, string[]> = {
   project_handoffs: ['project_id'],
   user_settings: ['user_id'],
   tenant_governance: ['tenant_id'],
-  kb_access_grants: ['kb_id']
+  kb_access_grants: ['kb_id'],
+  delegation_steps: ['step_id'],
+  sso_consumed_tokens: ['replay_key']
 };
 
 export function buildSafeDeleteByIdSql(

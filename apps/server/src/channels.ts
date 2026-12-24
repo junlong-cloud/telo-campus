@@ -24,8 +24,8 @@ import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import {
   ensureBotDefaultWorkspaceForUser,
   ensureTenantDefaultBots,
-  getAccessibleBotForUser,
   getBotByIdOrSlug,
+  getRunnableBotForUser,
   listBotsForUser
 } from './bots.js';
 import { getUserSettings } from './settings.js';
@@ -450,9 +450,9 @@ export function createChannelsRouter(
   router.post('/channels/dm/:botId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
     ensureTenantDefaultBots(appDb, user.tenantId);
-    const bot = getAccessibleBotForUser(appDb, user, req.params.botId);
+    const bot = getRunnableBotForUser(appDb, user, req.params.botId);
     if (!bot) {
-      res.status(404).json({ error: '未找到该助手或无权访问' });
+      res.status(404).json({ error: '未找到该助手、已被停用或无权访问' });
       return;
     }
     const existing = appDb.db
@@ -518,12 +518,11 @@ export function createChannelsRouter(
       return;
     }
 
-    const allBots = listBotsForUser(appDb, user);
     const validBots = rawIds
-      .map((id) => allBots.find((b) => b.id === id || b.slug === id))
+      .map((id) => getRunnableBotForUser(appDb, user, id))
       .filter((b): b is BotDTO => Boolean(b));
     if (validBots.length === 0) {
-      res.status(400).json({ error: '所选助手不存在' });
+      res.status(400).json({ error: '所选助手不存在、已停用或无权访问' });
       return;
     }
 
@@ -602,17 +601,15 @@ export function createChannelsRouter(
     const nextDesc = body.description !== undefined ? String(body.description).slice(0, 120) : existing.description;
     let nextMembers = existing.member_bot_ids_json;
     if (body.memberBotIds !== undefined) {
-      const allowedBots = listBotsForUser(appDb, user);
-      const allowedBotIds = new Set(allowedBots.map((b) => b.id));
       const filteredMembers = Array.from(
         new Set(
           (Array.isArray(body.memberBotIds) ? body.memberBotIds : [])
-            .map((id) => allowedBots.find((b) => b.id === id || b.slug === id)?.id || '')
-            .filter((id) => id && allowedBotIds.has(id))
+            .map((id) => getRunnableBotForUser(appDb, user, id)?.id || '')
+            .filter(Boolean)
         )
       );
       if (filteredMembers.length === 0) {
-        res.status(403).json({ error: '所选助手不存在或无权加入群聊' });
+        res.status(403).json({ error: '所选助手不存在、已停用或无权加入群聊' });
         return;
       }
       nextMembers = JSON.stringify(filteredMembers);
@@ -1053,17 +1050,17 @@ export function createChannelsRouter(
       });
 
     // Determine target Bot(s) cleanly (zero Bot fighting!)
-    const allBots = listBotsForUser(appDb, user);
-    const installedBots = allBots.filter((b) => b.installed && b.enabled);
+    const runnableBots = listBotsForUser(appDb, user).filter((b) => b.enabled);
+    const installedBots = runnableBots.filter((b) => b.installed);
     const memberIds = parseJson<string[]>(row.member_bot_ids_json, []);
     const channelBots = memberIds
-      .map((id) => allBots.find((b) => b.id === id))
+      .map((id) => getRunnableBotForUser(appDb, user, id))
       .filter((b): b is BotDTO => Boolean(b));
 
     let targets =
       isRegenerate && regenTargetBotIds.length > 0
         ? regenTargetBotIds
-            .map((bid) => allBots.find((b) => b.id === bid))
+            .map((bid) => runnableBots.find((b) => b.id === bid))
             .filter((b): b is BotDTO => Boolean(b))
         : resolveMentionedBots(content, mentionBotIds, channelBots, installedBots);
     if (targets.length === 0) {
@@ -1074,7 +1071,7 @@ export function createChannelsRouter(
         // Thread follow-up sticks to the Bot that participated in this thread!
         const lastBotInThread = [...histRows].reverse().find((m) => m.sender_type === 'bot' && m.sender_bot_id);
         const found = lastBotInThread?.sender_bot_id
-          ? allBots.find((b) => b.id === lastBotInThread.sender_bot_id)
+          ? runnableBots.find((b) => b.id === lastBotInThread.sender_bot_id)
           : undefined;
         if (found) targets = [found];
       }
@@ -1082,9 +1079,17 @@ export function createChannelsRouter(
         const coordinator =
           channelBots.find((b) => b.roleType === 'coordinator') ||
           channelBots[0] ||
-          getBotByIdOrSlug(appDb, user.tenantId, 'telo-bot');
+          (memberIds.length === 0 ? getRunnableBotForUser(appDb, user, 'telo-bot') : null);
         if (coordinator) targets = [coordinator];
       }
+    }
+    if (targets.length === 0) {
+      if (!isRegenerate) {
+        appDb.db.prepare('DELETE FROM channel_messages WHERE id = ? AND channel_id = ?').run(userMsgId, row.id);
+      }
+      releasePendingReservation();
+      res.status(403).json({ error: '当前对话中无可用或已授权的助手（助手可能已被停用或撤回授权）' });
+      return;
     }
 
     const settings = getUserSettings(appDb, user.id);

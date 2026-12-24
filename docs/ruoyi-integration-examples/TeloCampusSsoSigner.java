@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -18,8 +19,8 @@ import java.util.UUID;
  * <p>安全约定：
  * <ul>
  *   <li>签名算法固定为 HMAC-SHA256，令牌格式为 {@code campus.<b64urlPayload>.<b64urlSig>}；</li>
- *   <li>强制携带有限正数 {@code exp} 与随机唯一 {@code jti}，服务端 {@code /api/auth/campus-sso/exchange} 单次消费防重放；</li>
- *   <li>密钥长度必须 ≥ 16 位（生产建议 32+ 位高熵随机串），禁止使用 {@code replace_with_*} 等占位串。</li>
+ *   <li>强制携带有限正数 {@code exp} 与随机唯一 {@code jti}（生产推荐 {@code ttlSeconds <= 300}，即 5 分钟内短期有效），服务端 {@code /api/auth/campus-sso/exchange} 持久化单次消费防重放；</li>
+ *   <li>密钥长度必须 ≥ 16 位（生产建议 32+ 位高熵随机串），禁止使用 {@code replace_with_*}、{@code change_me*} 等占位串。</li>
  * </ul>
  */
 public final class TeloCampusSsoSigner {
@@ -94,6 +95,10 @@ public final class TeloCampusSsoSigner {
                 return this;
             }
 
+            /**
+             * 专业代码与名称。
+             * <p>注意：服务端同步专业归属依赖所属院系 {@code deptCode}，传入 {@code major(...)} 时必须同时调用 {@link #dept(String, String)}。
+             */
             public Builder major(String majorCode, String majorName) {
                 this.majorCode = nonNull(majorCode);
                 this.majorName = nonNull(majorName);
@@ -113,7 +118,7 @@ public final class TeloCampusSsoSigner {
     }
 
     /**
-     * 签发一次性 campusToken（便捷重载）。
+     * 签发一次性 campusToken（便捷重载；生产推荐 {@code ttlSeconds <= 300}）。
      */
     public static String sign(
             String userId,
@@ -134,7 +139,7 @@ public final class TeloCampusSsoSigner {
     }
 
     /**
-     * 签发一次性 campusToken（完整字段，含 exp 与随机 jti）。
+     * 签发一次性 campusToken（完整字段，含 exp 与随机 jti；生产推荐 {@code ttlSeconds <= 300}）。
      */
     public static String sign(SsoClaims claims, String ssoSecret, long ttlSeconds) {
         Objects.requireNonNull(claims, "claims must not be null");
@@ -220,7 +225,21 @@ public final class TeloCampusSsoSigner {
         if (raw == null || raw.trim().length() < 16) {
             throw new IllegalArgumentException("TELO_CAMPUS_SSO_SECRET must be at least 16 characters");
         }
-        return raw.trim();
+        String trimmed = raw.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("replace_with_")
+                || lower.startsWith("change_me")
+                || lower.startsWith("changeme")
+                || lower.startsWith("your_")
+                || lower.startsWith("your-")
+                || lower.startsWith("example")
+                || lower.startsWith("default_secret")
+                || lower.startsWith("default-secret")
+                || trimmed.startsWith("请替换")) {
+            throw new IllegalArgumentException(
+                    "TELO_CAMPUS_SSO_SECRET must not use placeholder values such as replace_with_* or change_me*");
+        }
+        return trimmed;
     }
 
     private static String escapeJson(String input) {

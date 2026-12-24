@@ -1,7 +1,7 @@
 # Telo-Campus 研发 5 分钟开箱联调与排障指南（v0.19.0）
 
 > 适用对象：安兆亮（后端 / MySQL / 运维部署）、王洋洋（若依系统集成 / 前端嵌入 / 业务接口联调）、祥波（产教本体三路召回 / WeKnora 接入）。
-> 当前基线：`Telo-Campus v0.19.0`（Node.js 22+、MySQL 8.0 / 达梦兼容 **38 张表 0 告警幂等** + `CampusMysqlRepository` 全异步仓储 + SQLite 零配置本地开发模式 + **32+1 项红队安全加固** + Office 双层视觉质检）。
+> 当前基线：`Telo-Campus v0.19.0`（Node.js 22+、MySQL 8.0 / 达梦兼容 **39 张表 0 告警幂等** + `CampusMysqlRepository` 全异步仓储 + SQLite 零配置本地开发模式 + **32+1 项红队安全加固** + Office 双层视觉质检）。
 
 ---
 
@@ -33,7 +33,7 @@ cp .env.example .env
 #   TELO_CAMPUS_SERVICE_KEY（32 位以上随机串，不可用 replace_with_*）
 #   TELO_CAMPUS_SSO_SECRET（32 位以上随机串，不可用 replace_with_*）
 
-npm run db:init-mysql -- --verify-idempotent   # 自动建库并做两轮幂等校验（38 张表，0 告警）
+npm run db:init-mysql -- --verify-idempotent   # 自动建库并做两轮幂等校验（39 张表，0 告警）
 npm run build
 npm run start                                  # apps/server/src/index.ts 启动即自动加载仓库根目录 .env（无需手动 export；命令行/Docker 显式环境变量优先）
 ```
@@ -56,6 +56,7 @@ docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-
 - **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 默认将内置 MySQL 端口仅绑定在 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306`（防止 Linux Docker iptables 绕过 `ufw` 暴露 `0.0.0.0:3306`；确需跨机直连可通过 `MYSQL_BIND_HOST` 显式改为指定内网 IP），并已透传 `TELO_COOKIE_SAMESITE`、`TELO_ALLOWED_CALLBACK_HOSTS`、`TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER` 与 `TELO_WEKNORA_CIRCUIT_BREAKER_MS`，同时自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
 - **多实例/隔离联调**：未硬编码 `container_name`，可直接用 `PORT=3199 MYSQL_HOST_PORT=33099 TELO_HOST_DATA_DIR=/tmp/telo-staging docker compose -p telo-staging up -d --build` 在同机起独立验证栈，测完用 `docker compose -p telo-staging down -v --rmi local` 一键回收。
 - **宿主机 WeKnora 连通**：`.env.example` 默认注释 `WEKNORA_BASE_URL`，在 Docker Compose 内自动回退到 `http://host.docker.internal:8080`（已配置 `extra_hosts: host.docker.internal:host-gateway`）；未填 `WEKNORA_API_KEY` 或端口离线时自动安全降级至内建检索。
+- **双卷成对备份与重置运维红线**：宿主机 `./data` 目录（含 SQLite `teachcub.db`、上传附件与 `.master-key`）与 MySQL `mysql_data` 卷必须**成对备份、恢复或重置**，**严禁单独清空 `./data`（本地 SQLite）后直接连接旧 `mysql_data` 卷**。否则空 SQLite 重新初始化 `admin` 与内置助手时会生成全新随机主键 `id`，写穿镜像命中 MySQL 二级唯一键（如 `uq_users_tenant_username`、`uq_bots_tenant_slug`）而保留旧主键，导致 `db-health?reconcile=1` 长期 `inSync: false` 且 `repair=1` 无法自愈。
 
 ---
 
@@ -110,43 +111,27 @@ npm run smoke:campus     # 7. 实机/联调环境若依全链路与 db-health �
 > - [`TeloWebhookVerifier.java`](./ruoyi-integration-examples/TeloWebhookVerifier.java)：恒定时间校验 `X-Telo-Signature`（`sha256=HMAC_SHA256(serviceKey, timestamp + "." + rawBody)`）与 `X-Telo-Timestamp` 防重放窗。
 
 ### 1. 签发一次性 iframe 免登令牌（`campusToken`）
+请直接将 [`docs/ruoyi-integration-examples/TeloCampusSsoSigner.java`](./ruoyi-integration-examples/TeloCampusSsoSigner.java) 复制到若依工程（如 `com.ruoyi.telo` 包，零外部依赖、纯 JDK 11+ 标准库），按以下方式签发并拼接 iframe 免登地址（更多调用示例见 [`docs/ruoyi-integration-examples/README.md`](./ruoyi-integration-examples/README.md)）：
 ```java
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
-import java.util.UUID;
-
-public final class TeloCampusSsoSigner {
-    private static final Base64.Encoder B64URL = Base64.getUrlEncoder().withoutPadding();
-
-    public static String sign(String userId, String username, String displayName,
-                              String role, String deptCode, String deptName,
-                              String ssoSecret, long ttlSeconds) throws Exception {
-        long exp = (System.currentTimeMillis() / 1000L) + ttlSeconds;
-        String jti = UUID.randomUUID().toString();
-        String json = String.format(
-            "{\"sub\":\"%s\",\"username\":\"%s\",\"displayName\":\"%s\",\"role\":\"%s\",\"deptCode\":\"%s\",\"deptName\":\"%s\",\"jti\":\"%s\",\"exp\":%d}",
-            esc(userId), esc(username), esc(displayName), esc(role), esc(deptCode), esc(deptName), esc(jti), exp
-        );
-        String payload = B64URL.encodeToString(json.getBytes(StandardCharsets.UTF_8));
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(ssoSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        String sig = B64URL.encodeToString(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
-        return "campus." + payload + "." + sig;
-    }
-
-    private static String esc(String s) {
-        return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-}
+String token = TeloCampusSsoSigner.sign(
+    TeloCampusSsoSigner.SsoClaims.builder("1001", "admin_campus")
+        .displayName("教务处管理员")
+        .role("admin")
+        .dept("D00", "教务处")
+        .orgRole("campus_admin")
+        .build(),
+    ssoSecret, // 与服务端 TELO_CAMPUS_SSO_SECRET 一致（>=16 位高熵随机串，禁止 replace_with_* 等占位串）
+    300        // 生产推荐 <= 300 秒短期有效，单次消费且持久化防重放
+);
+String iframeUrl = TeloCampusSsoSigner.buildCampusAdminEmbedUrl("https://telo.campus.edu.cn", token);
 ```
+> 提示：如需同步专业归属，调用 `.major(majorCode, majorName)` 时必须同时传入 `.dept(deptCode, deptName)`。
 若依前端菜单 iframe 地址：
 ```text
 https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 ```
 > 安全机制说明：
-> 1. `exp` 为**强制有限正数时间戳**，缺少或过期均会被拒绝；`/api/auth/campus-sso/exchange` 为**单次消费防重放**，同一令牌二次使用返回 `401`，且**已消费的 `campusToken` 同步禁止作为 `Authorization: Bearer` 复用访问业务 API**（后端服务间直调统一走 `X-Campus-Service-Key` + 教师头），每次打开 iframe 请实时签发新令牌。
+> 1. `exp` 为**强制有限正数时间戳**（生产推荐 `ttlSeconds <= 300`），缺少或过期均会被拒绝；`/api/auth/campus-sso/exchange` 为**持久化单次消费防重放**（落库 `sso_consumed_tokens` 并写穿镜像 MySQL，服务重启后未过期已消费票据仍不可重放），同一令牌二次使用返回 `401`，且**已消费的 `campusToken` 同步禁止作为 `Authorization: Bearer` 复用访问业务 API**（后端服务间直调统一走 `X-Campus-Service-Key` + 教师头），每次打开 iframe 请实时签发新令牌。
 > 2. 前端在发起换票网络请求**之前**就会同步执行 `history.replaceState` 从地址栏剥离 `campusToken`，并强制 `Referrer-Policy: no-referrer`，同时隐藏左侧导航栏进入无边框治理视图；换票失败会明确报错而绝不静默回落旧会话。
 > 3. 已禁用通过业务 API URL 携带 `?campusToken=` 直连，请统一使用 `/exchange` Cookie 或服务端受信任 Header。
 > 4. **跨站 HTTPS iframe 必配 `TELO_COOKIE_SAMESITE=none`**：若依与 Telo-Campus 跨站部署时必须在 `.env` 配置 `TELO_COOKIE_SAMESITE=none`（自动强制 `SameSite=None; Secure`），并在若依父页面监听 `telo:auth-expired` 事件自动重新签发一次性 `campusToken`：
@@ -177,7 +162,7 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 | 现象 | 常见原因 | 排查与解决办法 |
 |---|---|---|
 | `init-mysql` 报 `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` | MySQL 8.0 默认 `caching_sha2_password` 在非 TLS 内网连接未允许公钥获取 | 确认 `.env` 设置 `MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true`（非 TLS 默认已开启），或开启 `MYSQL_SSL=required` 使用 TLS |
-| `/api/health` 中 `mysqlReady: false` 或双库数据有差异 | MySQL 未启动、账号密码错误、库未创建或容器网络不通 | 先跑 `npm run db:init-mysql -- --verify-idempotent` 查具体错误；Docker 内 `MYSQL_HOST` 填 `mysql`；连通后调管理员接口 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 自动核对补齐 |
+| `/api/health` 中 `mysqlReady: false` 或双库数据有差异 | MySQL 未启动、账号密码错误、库未创建、容器网络不通，或曾单独清空 `./data`（SQLite）连旧 `mysql_data` 导致 `admin`/内置助手主键碰撞 | 先跑 `npm run db:init-mysql -- --verify-idempotent` 查具体错误；Docker 内 `MYSQL_HOST` 填 `mysql`；连通后调 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 自动核对补齐；若 `users`/`bots` 仍因主键冲突长期 `inSync: false`，务必严格遵守双卷运维红线——成对恢复或成对重置 `./data` 与 `mysql_data` 卷 |
 | `smoke:campus` 或 SSO 返回 `401 Unauthorized` | ① 密钥仍为 `replace_with_*` 等占位串或长度 `< 16` 被服务端自动拒用；② 客户端与服务端密钥不一致；③ `campusToken` 已过期或被二次重放 | 替换为 32+ 位高熵随机密钥并核对两端无空格换行；每次 iframe 嵌入须签发全新一次性 `campusToken` 并核对 NTP 时钟 |
 | 服务头传 `X-Campus-Role: admin` 但实际账号仍是 `teacher` | C1 红队加固默认禁止经服务头提权（`TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`） | 正常安全策略；管理员入口请走管理员 SSO 令牌或在后台配置，确需放开时显式设置 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` |
 | 生产/MySQL 启动日志出现 `默认弱口令 admin123` 安全告警 | 首次空库初始化未配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（或配置过短/占位串），或库内 `admin` 仍在使用 `admin123` | 在 `.env` 配置 ≥8 位高熵 `TELO_INITIAL_ADMIN_PASSWORD`（首次空库生效），已初始化环境请立即登录管理后台修改 `admin` 密码 |

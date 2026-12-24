@@ -123,7 +123,8 @@ public final class TeloWebhookVerifier {
         if (timestampHeader == null || timestampHeader.trim().isEmpty()) {
             return VerifyResult.fail("缺少 X-Telo-Timestamp 请求头");
         }
-        if (signatureHeader == null || !signatureHeader.trim().startsWith(SIG_PREFIX)) {
+        String provided = signatureHeader == null ? "" : signatureHeader.trim().toLowerCase(Locale.ROOT);
+        if (!provided.startsWith(SIG_PREFIX)) {
             return VerifyResult.fail("缺少或格式错误的 X-Telo-Signature 请求头");
         }
 
@@ -145,7 +146,6 @@ public final class TeloWebhookVerifier {
             return VerifyResult.fail("Webhook 时间戳超出防重放窗口（允许偏差 ±" + allowedSkew + "s）");
         }
 
-        String provided = signatureHeader.trim().toLowerCase(Locale.ROOT);
         if (provided.length() != SIG_PREFIX.length() + 64) {
             return VerifyResult.fail("X-Telo-Signature 摘要长度非法");
         }

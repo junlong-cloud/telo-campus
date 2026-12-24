@@ -5,7 +5,7 @@ import type { UserDTO, UserRole } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { DEFAULT_TENANT_ID } from './db.js';
 import { generateSessionToken, hashPassword, hashToken, newId } from './crypto.js';
-import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import {
   recordAiAuditLog,
   upsertDepartment,
@@ -70,7 +70,13 @@ function getConfiguredSsoSecret(): string {
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const MAX_REPLAY_CACHE_ENTRIES = 10_000;
+const DB_REPLAY_PRUNE_INTERVAL_SEC = 60;
 const exchangedTokenDigests = new Map<string, number>();
+const lastDbPruneSecByDb = new WeakMap<object, number>();
+
+export function clearSsoReplayMemoryCache(): void {
+  exchangedTokenDigests.clear();
+}
 
 function pruneReplayCache(nowSec: number): void {
   for (const [k, expSec] of exchangedTokenDigests.entries()) {
@@ -83,19 +89,71 @@ function pruneReplayCache(nowSec: number): void {
   }
 }
 
-function getReplayKey(token: string, jti?: string): string {
-  return jti ? `jti:${jti}` : `sha:${hashToken(token)}`;
+function pruneDbReplayTokens(appDb: AppDatabase, nowSec: number, force = false): void {
+  const prev = lastDbPruneSecByDb.get(appDb.db) ?? 0;
+  if (!force && nowSec - prev < DB_REPLAY_PRUNE_INTERVAL_SEC) return;
+  lastDbPruneSecByDb.set(appDb.db, nowSec);
+  try {
+    const expiredRows = appDb.db
+      .prepare('SELECT replay_key FROM sso_consumed_tokens WHERE exp_sec <= ? LIMIT 200')
+      .all(nowSec) as Array<{ replay_key: string }>;
+    if (expiredRows.length > 0) {
+      appDb.db.prepare('DELETE FROM sso_consumed_tokens WHERE exp_sec <= ?').run(nowSec);
+      if (appDb.mysqlPool) {
+        for (const r of expiredRows) {
+          mirrorCampusDeleteToMysql(appDb.mysqlPool, 'sso_consumed_tokens', r.replay_key);
+        }
+      }
+    }
+  } catch {
+    // Ignore when called against synthetic lightweight test DBs lacking the table
+  }
 }
 
-export function isSsoTokenExchanged(token: string, jti?: string): boolean {
+function getReplayKey(token: string, jti?: string): string {
+  if (jti) {
+    const clean = String(jti).trim();
+    if (clean.length > 0 && clean.length <= 120) {
+      return `jti:${clean}`;
+    }
+    if (clean.length > 120) {
+      return `jtih:${hashToken(clean)}`;
+    }
+  }
+  return `sha:${hashToken(token)}`;
+}
+
+export function isSsoTokenExchanged(token: string, jti?: string, appDb?: AppDatabase): boolean {
   const nowSec = Math.floor(Date.now() / 1000);
   pruneReplayCache(nowSec);
   const key = getReplayKey(token, jti);
   const expSec = exchangedTokenDigests.get(key);
-  return expSec !== undefined && expSec > nowSec;
+  if (expSec !== undefined && expSec > nowSec) {
+    return true;
+  }
+  if (appDb) {
+    pruneDbReplayTokens(appDb, nowSec);
+    try {
+      const row = appDb.db
+        .prepare('SELECT exp_sec FROM sso_consumed_tokens WHERE replay_key = ? LIMIT 1')
+        .get(key) as { exp_sec?: number } | undefined;
+      if (row && Number(row.exp_sec ?? 0) > nowSec) {
+        exchangedTokenDigests.set(key, Number(row.exp_sec));
+        return true;
+      }
+    } catch {
+      // Fallback safely if table is unavailable
+    }
+  }
+  return false;
 }
 
-function markSsoTokenExchanged(token: string, jti: string | undefined, expSec: number): boolean {
+function markSsoTokenExchanged(
+  token: string,
+  jti: string | undefined,
+  expSec: number,
+  appDb?: AppDatabase
+): boolean {
   const nowSec = Math.floor(Date.now() / 1000);
   pruneReplayCache(nowSec);
   const key = getReplayKey(token, jti);
@@ -103,7 +161,34 @@ function markSsoTokenExchanged(token: string, jti: string | undefined, expSec: n
   if (prevExp !== undefined && prevExp > nowSec) {
     return false;
   }
-  exchangedTokenDigests.set(key, Math.max(expSec, nowSec + 60));
+  const storedExp = Math.max(Math.floor(expSec), nowSec + 60);
+  if (appDb) {
+    pruneDbReplayTokens(appDb, nowSec);
+    try {
+      appDb.db
+        .prepare('DELETE FROM sso_consumed_tokens WHERE replay_key = ? AND exp_sec <= ?')
+        .run(key, nowSec);
+      const ins = appDb.db
+        .prepare('INSERT OR IGNORE INTO sso_consumed_tokens (replay_key, exp_sec) VALUES (?, ?)')
+        .run(key, storedExp);
+      if (Number(ins.changes ?? 0) === 0) {
+        const existing = appDb.db
+          .prepare('SELECT exp_sec FROM sso_consumed_tokens WHERE replay_key = ? LIMIT 1')
+          .get(key) as { exp_sec?: number } | undefined;
+        if (existing && Number(existing.exp_sec ?? 0) > nowSec) {
+          exchangedTokenDigests.set(key, Number(existing.exp_sec));
+        }
+        return false;
+      }
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'sso_consumed_tokens', {
+        replay_key: key,
+        exp_sec: storedExp
+      });
+    } catch {
+      // Fall back to in-memory cache if synthetic DB lacks sso_consumed_tokens
+    }
+  }
+  exchangedTokenDigests.set(key, storedExp);
   return true;
 }
 
@@ -463,10 +548,11 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
   const ssoSecret = getConfiguredSsoSecret();
   if (ssoSecret) {
     const authHeader = String(req.headers.authorization || '').trim();
-    const bearerToken = authHeader.startsWith('Bearer campus.') ? authHeader.slice(7).trim() : '';
+    const bearerMatch = /^bearer\s+(campus\.\S+)$/i.exec(authHeader);
+    const bearerToken = bearerMatch ? bearerMatch[1]! : '';
     if (bearerToken) {
       const payload = verifyCampusSsoToken(bearerToken, ssoSecret);
-      if (payload && !isSsoTokenExchanged(bearerToken, payload.jti)) {
+      if (payload && !isSsoTokenExchanged(bearerToken, payload.jti, appDb)) {
         return provisionOrSyncCampusUser(appDb, payload);
       }
     }
@@ -491,7 +577,7 @@ export function createCampusSsoRouter(appDb: AppDatabase, sessionCookieName: str
       res.status(401).json({ error: '高校单点登录令牌无效或已过期' });
       return;
     }
-    if (!markSsoTokenExchanged(token, payload.jti, Number(payload.exp))) {
+    if (!markSsoTokenExchanged(token, payload.jti, Number(payload.exp), appDb)) {
       res.status(401).json({ error: '该高校单点登录令牌已被使用，请重新发起单点登录' });
       return;
     }

@@ -14,7 +14,7 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
-import { getAccessibleBotForUser, ensureTenantDefaultBots } from './bots.js';
+import { getRunnableBotForUser, ensureTenantDefaultBots } from './bots.js';
 import { isStrongConfiguredSecret } from './campus-sso.js';
 import { isProtectedExternalKbId, listAccessibleKbIdsForUser } from './kb.js';
 import { getUserSettings } from './settings.js';
@@ -738,9 +738,9 @@ export class CampusTaskService {
 
     ensureTenantDefaultBots(this.appDb, user.tenantId);
     const botSlug = String(reqBody.targetBot || 'telo-bot').trim() || 'telo-bot';
-    const accessibleBot = getAccessibleBotForUser(this.appDb, user, botSlug);
+    const accessibleBot = getRunnableBotForUser(this.appDb, user, botSlug);
     if (!accessibleBot) {
-      return { error: '指定的数字助手不存在或未向您所在组织分发授权', statusCode: 403 };
+      return { error: '指定的数字助手不存在、已被停用或未向您所在组织分发授权', statusCode: 403 };
     }
     const skillSlug = String(reqBody.skillSlug || '').trim();
     if (skillSlug && !isCampusResourceAuthorizedForUser(this.appDb, user, 'skill', skillSlug)) {
@@ -898,7 +898,7 @@ export class CampusTaskService {
 
     void (async () => {
       try {
-        const bot = getAccessibleBotForUser(this.appDb, user, opts.botSlug) || undefined;
+        const bot = getRunnableBotForUser(this.appDb, user, opts.botSlug) || undefined;
         const settings = getUserSettings(this.appDb, user.id);
         const fallbackModel = (opts.explicitModel || settings.defaultModel || 'deepseek-flash').trim();
         const resolvedModel = opts.explicitModel
@@ -1372,9 +1372,9 @@ export class CampusTaskService {
       return { error: concErr, statusCode: 429 };
     }
     ensureTenantDefaultBots(this.appDb, user.tenantId);
-    const accessibleBot = getAccessibleBotForUser(this.appDb, user, row.bot_slug || 'telo-bot');
+    const accessibleBot = getRunnableBotForUser(this.appDb, user, row.bot_slug || 'telo-bot');
     if (!accessibleBot) {
-      return { error: '指定的数字助手不存在或未向您所在组织分发授权', statusCode: 403 };
+      return { error: '指定的数字助手不存在、已被停用或未向您所在组织分发授权', statusCode: 403 };
     }
     if (row.skill_slug && !isCampusResourceAuthorizedForUser(this.appDb, user, 'skill', row.skill_slug)) {
       return { error: '指定的专业技能未向您所在院系/专业授权分发', statusCode: 403 };
@@ -1490,7 +1490,7 @@ export class CampusTaskService {
     if (row.callback_url && cancelledTask && !wasAlreadyCancelled) {
       void this.sendCallback(row.callback_url, cancelledTask, 'campus.task.cancelled', user);
     }
-    return { task: this.getTask(taskId, true)! };
+    return { task: this.getTask(taskId, true, user)! };
   }
 
   public retryTask(user: UserDTO, taskId: string): { task?: CampusTaskDTO; error?: string; statusCode?: number } {

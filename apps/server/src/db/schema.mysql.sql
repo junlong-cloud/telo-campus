@@ -679,3 +679,9 @@ CREATE TABLE IF NOT EXISTS delegation_steps (
   KEY idx_delegation_steps_scope (tenant_id, user_id, scope_type, scope_id, created_at),
   KEY idx_delegation_steps_parent_run (parent_run_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS sso_consumed_tokens (
+  replay_key VARCHAR(128) PRIMARY KEY,
+  exp_sec BIGINT NOT NULL,
+  KEY idx_sso_consumed_tokens_exp (exp_sec)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
