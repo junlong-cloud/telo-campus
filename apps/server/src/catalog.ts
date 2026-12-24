@@ -23,6 +23,7 @@ import type { AuthedRequest } from './auth.js';
 import { getTenantGovernance, getUserPolicyRow, requireAdmin } from './admin.js';
 import { readZipArchive } from './pptx-studio.js';
 import { isCampusResourceAuthorizedForUser } from './campus-org.js';
+import { detectPythonRuntime } from './project-sandbox.js';
 
 interface ExpertMeta {
   id: string;
@@ -37,7 +38,7 @@ interface ExpertMeta {
   steps: ExpertStepDTO[];
   redlines: string[];
   prompt: string;
-  validatorName?: 'check_plan' | 'deck_check' | 'lesson_check' | 'review_check';
+  validatorName?: 'check_plan' | 'check_provincial_7tables' | 'deck_check' | 'lesson_check' | 'review_check';
 }
 
 const ROLE_CATALOG: ExpertMeta[] = [
@@ -1109,6 +1110,14 @@ function resolveAllSkillsForUser(
 function getValidatorScriptPath(repoRoot: string, validator: string): string | null {
   const map: Record<string, string> = {
     check_plan: path.join(repoRoot, 'assets', 'roles', 'teachcub-talent-plan', 'scripts', 'check_plan.py'),
+    check_provincial_7tables: path.join(
+      repoRoot,
+      'assets',
+      'roles',
+      'teachcub-talent-plan',
+      'scripts',
+      'check_provincial_7tables.py'
+    ),
     deck_check: path.join(repoRoot, 'assets', 'roles', 'teachcub-courseware-design', 'scripts', 'deck_check.py'),
     lesson_check: path.join(repoRoot, 'assets', 'roles', 'teachcub-instructional-design', 'scripts', 'lesson_check.py'),
     review_check: path.join(repoRoot, 'assets', 'roles', 'teachcub-material-reviewer', 'scripts', 'review_check.py')
@@ -1776,18 +1785,41 @@ export function runRoleValidatorScript(
   repoRoot: string,
   validator: string,
   targetFilePath: string,
-  extraArgs: string[] = []
+  extraArgs: string[] = [],
+  options?: { pythonRuntime?: { bin: string; baseArgs: string[] } | null }
 ): { ok: boolean; exitCode: number; output: string } {
   const scriptPath = getValidatorScriptPath(repoRoot, validator);
   if (!scriptPath) {
     return { ok: false, exitCode: 2, output: `未找到允许执行的高校校验脚本：${validator}` };
   }
   if (!fs.existsSync(targetFilePath)) {
-    return { ok: false, exitCode: 2, output: `项目目录中未找到目标文件：${path.basename(targetFilePath)}` };
+    return { ok: false, exitCode: 2, output: `项目目录中未找到目标文件或目录：${path.basename(targetFilePath)}` };
   }
 
-  const ALLOWED_VALUE_FLAGS = new Set(['--minutes', '--credits', '--hours', '--items', '--sheet']);
-  const ALLOWED_BOOL_FLAGS = new Set(['--json', '--allow-score']);
+  const py = options && options.pythonRuntime !== undefined ? options.pythonRuntime : detectPythonRuntime();
+  if (!py) {
+    return {
+      ok: false,
+      exitCode: 2,
+      output: '未检测到可用的 Python 3 运行环境（已自动尝试 python3 / python / py -3），无法执行离线校验脚本。请确认运行环境或容器已安装 python3。'
+    };
+  }
+
+  const ALLOWED_VALUE_FLAGS = new Set([
+    '--minutes',
+    '--credits',
+    '--hours',
+    '--items',
+    '--sheet',
+    '--profile',
+    '--major-prefix',
+    '--hours-per-credit',
+    '--public-base-min',
+    '--graduation',
+    '--course-code-style',
+    '--tpl'
+  ]);
+  const ALLOWED_BOOL_FLAGS = new Set(['--json', '--allow-score', '--strict', '--stdlib-xlsx']);
   const safeArgs: string[] = [];
 
   for (let i = 0; i < extraArgs.length; i++) {
@@ -1796,7 +1828,7 @@ export function runRoleValidatorScript(
       safeArgs.push(token);
     } else if (ALLOWED_VALUE_FLAGS.has(token) && i + 1 < extraArgs.length) {
       const val = String(extraArgs[i + 1] || '').trim();
-      if (/^[\w.\-\u4e00-\u9fa5]{1,32}$/.test(val)) {
+      if (/^[\w.\-,、\u4e00-\u9fa5]{1,128}$/.test(val) && !val.includes('..')) {
         safeArgs.push(token, val);
       }
       i++;
@@ -1804,10 +1836,11 @@ export function runRoleValidatorScript(
   }
 
   try {
-    const stdout = execFileSync('python', [scriptPath, targetFilePath, ...safeArgs], {
+    const stdout = execFileSync(py.bin, [...py.baseArgs, scriptPath, targetFilePath, ...safeArgs], {
       encoding: 'utf8',
-      timeout: 15000,
-      maxBuffer: 512 * 1024,
+      timeout: 20000,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
     });
     return { ok: true, exitCode: 0, output: stdout.trim() || '校验脚本执行完毕（退出码 0）。' };

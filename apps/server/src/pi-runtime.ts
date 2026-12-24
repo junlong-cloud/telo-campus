@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   Agent,
   type AgentEvent,
@@ -185,6 +187,15 @@ export function guardBinaryValidatorInput(
 ): { ok: true } | { ok: false; message: string } {
   const m = /(\.[a-z0-9]+)$/i.exec(String(filePath || '').trim());
   const ext = m ? m[1].toLowerCase() : '';
+  if (validator === 'check_provincial_7tables') {
+    if (!ext || ext === '.xlsx' || ext === '.xlsm' || ext === '.csv' || ext === '.json' || !BINARY_VALIDATOR_EXTS.has(ext)) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      message: `校验脚本 check_provincial_7tables.py 仅支持省厅导入表 .xlsx/.csv/.json 或项目目录，不支持二进制 ${ext}。`
+    };
+  }
   if (!ext || !BINARY_VALIDATOR_EXTS.has(ext)) {
     return { ok: true };
   }
@@ -1699,22 +1710,33 @@ function createMockPiStreamFn(availableToolNames: Set<string>): StreamFn {
         return;
       }
 
-      if (/校验.*(课程|培养方案|教案|课件|评审)|check_plan|lesson_check|deck_check|review_check/i.test(userText)) {
-        const fileMatch = userText.match(/([\w\u4e00-\u9fa5.-]+\.(?:csv|md|xlsx))/i);
-        const validator = /deck_check|课件/i.test(userText)
-          ? 'deck_check'
-          : /lesson_check|教案/i.test(userText)
-            ? 'lesson_check'
-            : /review_check|评审/i.test(userText)
-              ? 'review_check'
-              : 'check_plan';
+      if (/校验.*(课程|培养方案|省厅|7表|七表|教案|课件|评审)|check_plan|check_provincial_7tables|lesson_check|deck_check|review_check/i.test(userText)) {
+        const fileMatch = userText.match(/([\w\u4e00-\u9fa5.-]+\.(?:csv|md|xlsx|json))/i);
+        const validator = /check_provincial_7tables|省厅.*(?:7表|七表|导入表)/i.test(userText)
+          ? 'check_provincial_7tables'
+          : /deck_check|课件/i.test(userText)
+            ? 'deck_check'
+            : /lesson_check|教案/i.test(userText)
+              ? 'lesson_check'
+              : /review_check|评审/i.test(userText)
+                ? 'review_check'
+                : 'check_plan';
+        const extraArgs: string[] = [];
+        if (validator === 'check_plan' && /vocational-bachelor|职业本科|职本/i.test(userText)) {
+          extraArgs.push('--profile', 'vocational-bachelor');
+        }
+        const prefixMatch = userText.match(/--major-prefix\s+([A-Za-z0-9]+)/i);
+        if (prefixMatch) {
+          extraArgs.push('--major-prefix', prefixMatch[1]);
+        }
         const toolCall = {
           type: 'toolCall' as const,
           id: `tc_val_${Date.now()}`,
           name: 'run_role_validator',
           arguments: {
             validator,
-            fileName: fileMatch ? fileMatch[1] : '课程数据.csv'
+            fileName: fileMatch ? fileMatch[1] : validator === 'check_provincial_7tables' ? '.' : '课程数据.csv',
+            ...(extraArgs.length ? { extraArgs } : {})
           }
         };
         const partial: AssistantMessage = {
@@ -5150,36 +5172,64 @@ export class PiRuntimeManager {
         name: 'run_role_validator',
         label: '运行高校校验脚本',
         description:
-          '在白名单内运行高校官方离线校验脚本（check_plan / deck_check / lesson_check / review_check），核对当前项目目录内文件。',
+          '在白名单内运行高校官方离线校验脚本（check_plan / check_provincial_7tables / deck_check / lesson_check / review_check），核对当前项目目录内文件或目录（职业本科人培校验请为 check_plan 传 extraArgs: ["--profile", "vocational-bachelor"]；省厅 7 表校验用 check_provincial_7tables，支持单份 .xlsx/.csv/.json 或传入 "." 批量扫描项目内省厅导入表）。',
         parameters: {
           type: 'object',
           properties: {
             validator: {
               type: 'string',
-              enum: ['check_plan', 'deck_check', 'lesson_check', 'review_check'],
+              enum: ['check_plan', 'check_provincial_7tables', 'deck_check', 'lesson_check', 'review_check'],
               description: '要运行的校验脚本名称'
             },
-            fileName: { type: 'string', description: '当前项目目录内的目标文件名' },
+            fileName: {
+              type: 'string',
+              description: '当前项目目录内的目标文件名；validator 为 check_provincial_7tables 时可传 "." 或子目录名批量校验项目内省厅 7 表'
+            },
             extraArgs: {
               type: 'array',
               items: { type: 'string' },
-              description: '可选标准参数，如 ["--minutes", "90"]'
+              description: '可选标准参数，如 ["--profile", "vocational-bachelor", "--major-prefix", "0401"] 或 ["--minutes", "90"]'
             }
           },
           required: ['validator', 'fileName'],
           additionalProperties: false
         },
         execute: async (_id, params: { validator: string; fileName: string; extraArgs?: string[] }) => {
-          const filePath = resolveExistingProjectFilePathForUser(
-            this.appDb,
-            user.tenantId,
-            user.id,
-            projectId,
-            params.fileName
-          );
+          const rawTarget = String(params.fileName || '').trim();
+          let filePath: string | null = null;
+          if (
+            params.validator === 'check_provincial_7tables' &&
+            (!rawTarget || rawTarget === '.' || rawTarget === './')
+          ) {
+            const proj = canUserIdAccessProject(this.appDb, user.tenantId, user.id, projectId);
+            if (proj) {
+              filePath = getProjectWorkspaceDir(this.appDb, user.tenantId, projectId);
+            }
+          } else {
+            filePath = resolveExistingProjectFilePathForUser(
+              this.appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              rawTarget
+            );
+            if (!filePath && params.validator === 'check_provincial_7tables' && rawTarget) {
+              const proj = canUserIdAccessProject(this.appDb, user.tenantId, user.id, projectId);
+              if (proj) {
+                const workspaceDir = getProjectWorkspaceDir(this.appDb, user.tenantId, projectId);
+                const candidate = path.resolve(workspaceDir, rawTarget);
+                if (
+                  (candidate === workspaceDir || candidate.startsWith(workspaceDir + path.sep)) &&
+                  fs.existsSync(candidate)
+                ) {
+                  filePath = candidate;
+                }
+              }
+            }
+          }
           if (!filePath) {
             return {
-              content: [{ type: 'text', text: `未在当前项目中找到文件「${params.fileName}」，请先上传或创建后再校验。` }],
+              content: [{ type: 'text', text: `未在当前项目中找到文件或目录「${params.fileName}」，请先上传或创建后再校验。` }],
               details: { ok: false },
               isError: true
             };
