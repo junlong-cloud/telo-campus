@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telo 品牌介绍页 · 六套方向缩略图总览</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 36px 40px 48px;
+      background: #F4F1E8;
+      color: #1C1917;
+      font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .head {
+      max-width: 1460px;
+      margin: 0 auto 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .head h1 {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .head p {
+      margin: 6px 0 0;
+      font-size: 14.5px;
+      color: #655D54;
+    }
+    .legend {
+      display: flex;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .pill-sel {
+      background: #1C1917;
+      color: #F5C742;
+      padding: 6px 13px;
+      border-radius: 999px;
+    }
+    .pill-alt {
+      background: #EAE5D9;
+      color: #5C544B;
+      padding: 6px 13px;
+      border-radius: 999px;
+    }
+
+    .grid {
+      max-width: 1460px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+    }
+    .card {
+      background: #FFFFFF;
+      border: 1px solid rgba(28, 25, 23, 0.12);
+      border-radius: 18px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 8px 24px rgba(28, 25, 23, 0.06);
+    }
+    .card.picked {
+      border: 2px solid #1C1917;
+      box-shadow: 0 14px 36px rgba(28, 25, 23, 0.12);
+    }
+    .thumb {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      position: relative;
+      overflow: hidden;
+      border-bottom: 1px solid rgba(28, 25, 23, 0.08);
+    }
+    .meta {
+      padding: 15px 18px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .meta-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .meta h2 {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 750;
+    }
+    .tag {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .tag.yes { background: #FEF4D1; color: #8C6106; border: 1px solid rgba(217, 155, 16, 0.4); }
+    .tag.alt { background: #F1EDE3; color: #655D54; }
+    .meta p {
+      margin: 0;
+      font-size: 13px;
+      color: #655D54;
+      line-height: 1.5;
+    }
+
+    /* Thumb 1: 50/50 Split Hero */
+    .t1 {
+      display: grid;
+      grid-template-columns: 46% 54%;
+      height: 100%;
+      background: #FCFBF8;
+    }
+    .t1-left {
+      background: linear-gradient(155deg, #FCE068, #EEBC2F);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      gap: 10px;
+    }
+    .t1-right {
+      padding: 24px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+    }
+    .t1-right .h { font-size: 24px; font-weight: 850; line-height: 1.18; letter-spacing: -0.02em; }
+    .t1-right .s { font-size: 11.5px; color: #655D54; line-height: 1.55; }
+    .t1-btn {
+      display: inline-flex;
+      width: fit-content;
+      padding: 7px 14px;
+      border-radius: 9px;
+      background: #1C1917;
+      color: #FCFBF8;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    /* Thumb 2: Dark Editorial Split Rail */
+    .t2 {
+      display: grid;
+      grid-template-columns: 34% 66%;
+      height: 100%;
+      background: #141210;
+      color: #F6F2EB;
+    }
+    .t2-rail {
+      background: #1A1714;
+      border-right: 1px solid rgba(246, 242, 235, 0.1);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .t2-nav { display: flex; flex-direction: column; gap: 7px; font-size: 10.5px; color: #8E8479; }
+    .t2-nav .on { color: #F5C742; font-weight: 700; padding-left: 8px; border-left: 2px solid #F5C742; }
+    .t2-main {
+      padding: 22px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .t2-main .h { font-size: 21px; font-weight: 800; line-height: 1.25; }
+    .t2-main .h span { color: #F5C742; }
+    .t2-win {
+      height: 106px;
+      border-radius: 10px;
+      background: #23201C;
+      border: 1px solid rgba(245, 199, 66, 0.28);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    /* Thumb 3: East Spectrum Editorial */
+    .t3 {
+      height: 100%;
+      background: #F7F4EC;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .t3-top {
+      padding: 10px 16px;
+      border-bottom: 1px solid #1C1917;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .t3-mid {
+      padding: 16px 18px 10px;
+      display: grid;
+      grid-template-columns: 1.3fr 0.7fr;
+      gap: 12px;
+      align-items: end;
+    }
+    .t3-mid .h { font-size: 23px; font-weight: 900; line-height: 1.18; }
+    .t3-mid .p { font-size: 10.5px; color: #5C544B; line-height: 1.5; }
+    .t3-bar {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      height: 66px;
+      border-top: 1px solid #1C1917;
+    }
+    .t3-cell {
+      border-right: 1px solid rgba(28, 25, 23, 0.16);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      font-size: 8.5px;
+      font-weight: 700;
+    }
+    .t3-cell:last-child { border-right: none; }
+
+    /* Thumb 4: Swiss Monochrome */
+    .t4 {
+      height: 100%;
+      background: #FFFFFF;
+      color: #0D0C0B;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .t4-hero {
+      padding: 18px 20px 12px;
+      border-bottom: 2px solid #0D0C0B;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+    }
+    .t4-big { font-size: 52px; font-weight: 900; letter-spacing: -0.05em; line-height: 0.9; }
+    .t4-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      flex: 1;
+    }
+    .t4-col {
+      padding: 12px 14px;
+      border-right: 1px solid #0D0C0B;
+      font-size: 10.5px;
+      line-height: 1.5;
+    }
+    .t4-col:last-child { border-right: none; background: #F5C742; }
+
+    /* Thumb 5: Playful Interactive Stage */
+    .t5 {
+      height: 100%;
+      background: #FFFFFF;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      text-align: center;
+    }
+    .t5 .h { font-size: 21px; font-weight: 850; }
+    .t5-stage {
+      width: 100%;
+      background: #FAF8F2;
+      border: 2px solid #1C1917;
+      border-radius: 16px;
+      box-shadow: 0 4px 0 #1C1917;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+    }
+    .t5-btn {
+      background: #F5C742;
+      color: #1C1917;
+      border: 2px solid #1C1917;
+      box-shadow: 0 3px 0 #1C1917;
+      border-radius: 10px;
+      padding: 6px 14px;
+      font-size: 11px;
+      font-weight: 800;
+    }
+
+    /* Thumb 6: Celestial Telos Scroll */
+    .t6 {
+      height: 100%;
+      background: #F9F5EB;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+    }
+    .t6-ring {
+      position: absolute;
+      border: 1px solid rgba(28, 25, 23, 0.16);
+      border-radius: 50%;
+    }
+    .t6 .h {
+      position: relative;
+      z-index: 2;
+      font-family: "Songti SC", "SimSun", Georgia, serif;
+      font-size: 24px;
+      font-weight: 700;
+      margin-top: 10px;
+    }
+    .t6 .s {
+      position: relative;
+      z-index: 2;
+      font-size: 11px;
+      color: #655D54;
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1>Telo 品牌介绍页 · 六套视觉方向探索总览</h1>
+      <p>共用已拍板的 M4-A2 奶油香蕉主标、10 位真实内置小猩猩与 v0.11.5 实机截图，挑出骨架差异最大的 3 套做成完整可交互网页，另 3 套作备选。</p>
+    </div>
+    <div class="legend">
+      <span class="pill-sel">已出完整可交互版：方向 1 / 2 / 3</span>
+      <span class="pill-alt">备选方向：4 / 5 / 6</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- 1 -->
+    <article class="card picked">
+      <div class="thumb">
+        <div class="t1">
+          <div class="t1-left">
+            <div data-logo="86"></div>
+            <div style="font-size:10px;font-weight:700;color:#5A3E04;font-family:Consolas,monospace;">TELOS / 特洛</div>
+          </div>
+          <div class="t1-right">
+            <div class="h">认准目标，<br>把事办成。</div>
+            <div class="s">传统任务模式办好手头单活，Bot 助手模式带队接力整件事。</div>
+            <div class="t1-btn">体验 Telo 工作台</div>
+          </div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>方向 1 · 大符号留白画册</h2>
+          <span class="tag yes">已做完整版 dir-1</span>
+        </div>
+        <p>原研哉 × 佐藤可士和思路：首屏 50/50 奶油香蕉满色块对切温润纸白，大气干净，最适合官网首页与校方宣讲。</p>
+      </div>
+    </article>
+
+    <!-- 2 -->
+    <article class="card picked">
+      <div class="thumb">
+        <div class="t2">
+          <div class="t2-rail">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div data-logo="30"></div>
+              <strong style="font-size:14px;">Telo</strong>
+            </div>
+            <div class="t2-nav">
+              <div class="on">名字由来 · Telos</div>
+              <div>任务与助手双模式</div>
+              <div>十八般武艺与记忆</div>
+              <div>专家群聊接力</div>
+            </div>
+            <div style="font-size:9.5px;color:#7E7469;">v0.11.5 实机手记</div>
+          </div>
+          <div class="t2-main">
+            <div class="h">把零散技能，做成<span>会成长的工作搭档</span></div>
+            <div class="t2-win">
+              <div style="font-size:10px;color:#FAD566;font-weight:700;">教研课程建设团 · 5 位助手群聊协同</div>
+              <div style="font-size:10px;color:#D6CEC4;line-height:1.45;">Telo Bot 拆解派活，教研专家起草、演示助手配课件、审核助手自动查漏。</div>
+              <div style="display:flex;gap:5px;">
+                <span style="font-size:9px;background:#2F2A24;padding:2px 7px;border-radius:99px;color:#F5C742;">独立记忆</span>
+                <span style="font-size:9px;background:#2F2A24;padding:2px 7px;border-radius:99px;color:#D6CEC4;">多模型工具</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>方向 2 · 暖炭暗场手记</h2>
+          <span class="tag yes">已做完整版 dir-2</span>
+        </div>
+        <p>秒数轮盘 Web #11 暗色侧栏架构：深暖炭底配唯一奶油香蕉亮色，左栏固定目录、右栏深度白皮书与群聊接力演练。</p>
+      </div>
+    </article>
+
+    <!-- 3 -->
+    <article class="card picked">
+      <div class="thumb">
+        <div class="t3">
+          <div class="t3-top">
+            <span style="display:flex;align-items:center;gap:6px;"><span data-logo="20"></span> TELO 品牌特刊</span>
+            <span style="color:#655D54;">希腊语 TELOS · 特洛</span>
+          </div>
+          <div class="t3-mid">
+            <div class="h">一屋子各显神通的<br>AI 工作同事</div>
+            <div class="p">既有单人会话任务模式，也能把专业技能变成十位各有记忆的小猩猩助手。</div>
+          </div>
+          <div class="t3-bar" id="thumb3Bar"></div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>方向 3 · 小猩猩工位图谱刊物</h2>
+          <span class="tag yes">已做完整版 dir-3</span>
+        </div>
+        <p>秒数轮盘 East #07 节气色谱 × 现代细线杂志栅格：首屏横贯 10 色小猩猩交互图谱条，点谁就翻出谁的武艺档案。</p>
+      </div>
+    </article>
+
+    <!-- 4 -->
+    <article class="card">
+      <div class="thumb">
+        <div class="t4">
+          <div class="t4-hero">
+            <div class="t4-big">TELO</div>
+            <div data-logo="44"></div>
+          </div>
+          <div class="t4-grid">
+            <div class="t4-col"><strong>任务模式</strong><br>单线会话直出成果，专注当下手头活。</div>
+            <div class="t4-col"><strong>Bot 模式</strong><br>技能与工具入驻岗位，各有记忆越用越熟。</div>
+            <div class="t4-col"><strong>群聊配合</strong><br>总管拆活、多助手接力、人工关键点拍板。</div>
+          </div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>备选 4 · 瑞士黑白精密栅格</h2>
+          <span class="tag alt">备选方案</span>
+        </div>
+        <p>Massimo Vignelli 极简黑白零圆角细线矩阵，巨型黑体字压住精密功能对照表，极度理性硬朗。</p>
+      </div>
+    </article>
+
+    <!-- 5 -->
+    <article class="card">
+      <div class="thumb">
+        <div class="t5">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div data-logo="30"></div>
+            <span class="h">喊一声，同事就开工</span>
+          </div>
+          <div class="t5-stage">
+            <div style="font-size:11px;line-height:1.5;">
+              <strong>@教研专家 @演示助手</strong><br>
+              把培养方案和大纲顺手做成 16:9 课件，审完发群里。
+            </div>
+            <div class="t5-btn">切换模式试试</div>
+          </div>
+          <div style="font-size:10.5px;color:#655D54;">凸起硬阴影卡片 + 轻快对话模拟舞台，零门槛上手</div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>备选 5 · 互动立体积木工坊</h2>
+          <span class="tag alt">备选方案</span>
+        </div>
+        <p>亲和立体按压感按钮 + 超圆角模拟交互卡片，强调轻松无门槛的日常团队协作氛围。</p>
+      </div>
+    </article>
+
+    <!-- 6 -->
+    <article class="card">
+      <div class="thumb">
+        <div class="t6">
+          <div class="t6-ring" style="width:170px;height:170px;"></div>
+          <div class="t6-ring" style="width:280px;height:280px;"></div>
+          <div style="position:relative;z-index:2;" data-logo="56"></div>
+          <div class="h">Telos · 认准归宿，把事办成</div>
+          <div class="s">总管居中调度，九位专职助手沿轨协作，各自沉淀经验</div>
+        </div>
+      </div>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>备选 6 · 星轨典藏长卷</h2>
+          <span class="tag alt">备选方案</span>
+        </div>
+        <p>借鉴天文图录细弧线轨道构图与高反差衬线标题，呼应希腊语 Telos 词源与高校人文底蕴。</p>
+      </div>
+    </article>
+  </div>
+
+  <script>
+    let uid = 0;
+    function logoSvg(size, bg0='#FCE068', bg1='#EEBC2F', fur='#181513') {
+      const id = 'lg' + (++uid);
+      return `<svg width="${size}" height="${size}" viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;flex-shrink:0">
+        <defs>
+          <linearGradient id="${id}g" x1="12" y1="8" x2="148" y2="156" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="${bg0}"/><stop offset="100%" stop-color="${bg1}"/>
+          </linearGradient>
+          <clipPath id="${id}c"><rect width="160" height="160" rx="38"/></clipPath>
+        </defs>
+        <g clip-path="url(#${id}c)">
+          <rect width="160" height="160" fill="url(#${id}g)"/>
+          <g transform="translate(77,94) rotate(6.5) translate(-80,-88)">
+            <circle cx="30" cy="69" r="15" fill="${fur}"/>
+            <circle cx="130" cy="69" r="15" fill="${fur}"/>
+            <path d="M 80 26 C 108 26 125 45 137 76 C 149 106 158 132 158 158 V 182 H 2 V 158 C 2 132 11 106 23 76 C 35 45 52 26 80 26 Z" fill="${fur}"/>
+            <g transform="translate(2.5,0)">
+              <path d="M 58 58 H 102 C 111 58 115.5 64 115.5 72 C 115.5 79.5 111.2 84.8 104.8 86.2 C 109.5 90.8 111.5 97 110.5 105 C 108.8 117.5 98.5 123 80 123 C 61.5 123 51.2 117.5 49.5 105 C 48.5 97 50.5 90.8 55.2 86.2 C 48.8 84.8 44.5 79.5 44.5 72 C 44.5 64 49 58 58 58 Z" fill="#FFFFFF"/>
+              <rect x="63" y="64.7" width="9.2" height="15.4" rx="4.6" fill="${fur}"/>
+              <rect x="94" y="64.7" width="9.2" height="15.4" rx="4.6" fill="${fur}"/>
+            </g>
+          </g>
+        </g>
+      </svg>`;
+    }
+    document.querySelectorAll('[data-logo]').forEach(el => {
+      el.innerHTML = logoSvg(Number(el.dataset.logo));
+    });
+    const ten = [
+      ['总管','#FCE068','#EEBC2F','#181513','#FEF4D1'],
+      ['文档','#E5F7EE','#CEEFE0','#1C4E3E','#E5F7EE'],
+      ['表格','#FFF0E3','#FFE0C4','#24364A','#FFF0E3'],
+      ['演示','#F2EDFF','#E5DCFF','#5B3DC9','#F2EDFF'],
+      ['网页','#E4F8FD','#CBEFFB','#145D73','#E4F8FD'],
+      ['调研','#EFF9DC','#DEF2BC','#2D5526','#EFF9DC'],
+      ['审核','#FFF5DE','#FDE8BD','#6A4322','#FFF5DE'],
+      ['教研','#E2F8F3','#C9F1E7','#136B5E','#E2F8F3'],
+      ['科研','#EDF0FF','#DDE4FF','#2B3D96','#EDF0FF'],
+      ['成长','#E6F3FF','#CFE6FF','#1B5DA4','#E6F3FF']
+    ];
+    document.getElementById('thumb3Bar').innerHTML = ten.map(([n,b0,b1,f,bg]) => `
+      <div class="t3-cell" style="background:${bg};color:${f}">
+        ${logoSvg(24,b0,b1,f)}
+        <span>${n}</span>
+      </div>
+    `).join('');
+  </script>
+</body>
+</html>

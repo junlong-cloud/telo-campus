@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telo M4-A 加耳效果对比</title>
+  <style>
+    :root {
+      --bg: #F5F5F2; --surface: #FFFFFF; --subtle: #ECECE7;
+      --border: rgba(18, 20, 24, 0.09); --text: #15171C; --text-2: #525763; --text-3: #7D8390;
+      --font-sans: "Plus Jakarta Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.55; }
+    button { border: none; background: none; cursor: pointer; font: inherit; color: inherit; }
+    .topbar { position: sticky; top: 0; z-index: 40; background: rgba(245,245,242,0.92); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
+    .topbar-inner { max-width: 1320px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .seg { display: inline-flex; background: var(--subtle); border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 2px; }
+    .seg-btn { padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 600; color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .seg-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.09); }
+    .dot { width: 10px; height: 10px; border-radius: 99px; }
+    .main { max-width: 1320px; margin: 0 auto; padding: 26px 24px 52px; }
+    h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
+    .sub { margin: 0 0 22px; color: var(--text-2); }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+    .card { background: var(--surface); border: 1.5px solid var(--border); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.045); }
+    .hero { display: flex; justify-content: center; padding: 10px 0 4px; }
+    .icon-box { width: 196px; height: 196px; border-radius: 46px; overflow: hidden; box-shadow: 0 12px 30px rgba(0,0,0,0.13); }
+    .head { display: flex; align-items: center; gap: 7px; }
+    .code { padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 700; font-family: var(--font-mono); background: #15171C; color: #FFF; }
+    .code.base { background: var(--subtle); color: var(--text-2); }
+    .head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+    .desc { margin: 0; font-size: 12.8px; color: var(--text-2); line-height: 1.5; }
+    .foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+    .scales { display: flex; align-items: flex-end; gap: 9px; }
+    .sc { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+    .sc span { font-size: 10.5px; font-family: var(--font-mono); color: var(--text-3); }
+    .sc-box { overflow: hidden; box-shadow: 0 2px 6px rgba(0,0,0,0.12); }
+    .btn-dl { padding: 6px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; background: var(--subtle); border: 1px solid var(--border); }
+    @media (max-width: 1080px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <strong>Telo M4-A · 纯平极简加耳对比</strong>
+      <div class="seg" id="bg-bar">
+        <button type="button" class="seg-btn active" data-bg="lime"><span class="dot" style="background:#C2D422"></span>芥末青柠</button>
+        <button type="button" class="seg-btn" data-bg="banana"><span class="dot" style="background:#F8CE46"></span>奶油香蕉</button>
+        <button type="button" class="seg-btn" data-bg="coral"><span class="dot" style="background:#F26A3D"></span>暖柿橘</button>
+        <button type="button" class="seg-btn" data-bg="teal"><span class="dot" style="background:#18B394"></span>松青绿</button>
+        <button type="button" class="seg-btn" data-bg="cobalt"><span class="dot" style="background:#3B76F6"></span>晴空蓝</button>
+      </div>
+    </div>
+  </header>
+  <main class="main">
+    <h1>保持 M4-A 原汁原味纯平轮廓，只调耳朵大小与耳位</h1>
+    <p class="sub">四张完全使用同一套 M4-A 胖圆饭团与白脸比例，方便一眼锁定最顺眼的耳朵处理。</p>
+    <div class="grid" id="grid"></div>
+  </main>
+  <script>
+    const BGS = {
+      lime:   { a: '#C3D320', b: '#ADBE15', dark: '#0E1013' },
+      banana: { a: '#FDE066', b: '#F2BE32', dark: '#141211' },
+      coral:  { a: '#FA794B', b: '#E24E24', dark: '#141213' },
+      teal:   { a: '#24C7A3', b: '#0F947B', dark: '#0E1816' },
+      cobalt: { a: '#538FFF', b: '#2560DE', dark: '#11192E' }
+    };
+    const BODY = 'M 80 26 C 108 26 125 45 137 76 C 149 106 158 132 158 158 V 174 H 2 V 158 C 2 132 11 106 23 76 C 35 45 52 26 80 26 Z';
+    const FACE = 'M 58 58 H 102 C 111 58 115.5 64 115.5 72 C 115.5 79.5 111.2 84.8 104.8 86.2 C 109.5 90.8 111.5 97 110.5 105 C 108.8 117.5 98.5 123 80 123 C 61.5 123 51.2 117.5 49.5 105 C 48.5 97 50.5 90.8 55.2 86.2 C 48.8 84.8 44.5 79.5 44.5 72 C 44.5 64 49 58 58 58 Z';
+
+    const VARIANTS = [
+      { id: 'M4-A', base: true, title: '原版（无耳对照）', desc: '纯三角饭团无外凸耳朵，作为基准参照。', ears: null },
+      { id: 'M4-A1', title: '克制小贴耳', desc: '紧贴头部两侧微微探出小半圆，既保持三角饭团利落轮廓，又点出小猩猩识别度。', ears: { lx: 31, rx: 129, y: 74, r: 12 } },
+      { id: 'M4-A2', title: '饱满圆萌耳', desc: '耳朵圆润饱满、略靠上一点，亲和萌感更足，缩到 18px/28px 依然清晰讨喜。', ears: { lx: 30, rx: 130, y: 69, r: 15 } },
+      { id: 'M4-A3', title: '经典低耳位', desc: '耳朵略靠下顺着饭团侧腰探出，头顶圆弧更显饱满，以后给 Bot 戴帽子/皇冠最宽敞。', ears: { lx: 27, rx: 133, y: 81, r: 14 } }
+    ];
+
+    let uid = 1;
+    function renderSvg(v, bgId, size) {
+      const p = BGS[bgId];
+      const u = 'e' + (uid++);
+      const earSvg = v.ears
+        ? `<circle cx="${v.ears.lx}" cy="${v.ears.y}" r="${v.ears.r}" fill="${p.dark}" /><circle cx="${v.ears.rx}" cy="${v.ears.y}" r="${v.ears.r}" fill="${p.dark}" />`
+        : '';
+      return `<svg width="${size}" height="${size}" viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;width:${size}px;height:${size}px">
+        <defs><linearGradient id="${u}_bg" x1="12" y1="8" x2="148" y2="156" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${p.a}"/><stop offset="100%" stop-color="${p.b}"/></linearGradient></defs>
+        <rect width="160" height="160" fill="url(#${u}_bg)" />
+        <g transform="translate(77, 94) rotate(6.5) translate(-80, -88)">
+          ${earSvg}
+          <path d="${BODY}" fill="${p.dark}" />
+          <g transform="translate(2.5, 0)">
+            <path d="${FACE}" fill="#FFFFFF" />
+            <rect x="63" y="64.7" width="9.2" height="15.4" rx="4.6" fill="${p.dark}" />
+            <rect x="94" y="64.7" width="9.2" height="15.4" rx="4.6" fill="${p.dark}" />
+          </g>
+        </g>
+      </svg>`;
+    }
+
+    let bg = 'lime';
+    function downloadSvg(id) {
+      const v = VARIANTS.find(x => x.id === id);
+      const blob = new Blob([renderSvg(v, bg, 512)], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `telo-${id}-${bg}.svg`;
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    }
+
+    function render() {
+      document.querySelectorAll('#bg-bar .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.bg === bg));
+      document.getElementById('grid').innerHTML = VARIANTS.map(v => `
+        <article class="card">
+          <div class="hero"><div class="icon-box">${renderSvg(v, bg, 196)}</div></div>
+          <div class="head"><span class="code ${v.base ? 'base' : ''}">${v.id}</span><h2>${v.title}</h2></div>
+          <p class="desc">${v.desc}</p>
+          <div class="foot">
+            <div class="scales">
+              <div class="sc"><div class="sc-box" style="width:46px;height:46px;border-radius:11px">${renderSvg(v, bg, 46)}</div><span>46px</span></div>
+              <div class="sc"><div class="sc-box" style="width:28px;height:28px;border-radius:7px">${renderSvg(v, bg, 28)}</div><span>28px</span></div>
+              <div class="sc"><div class="sc-box" style="width:18px;height:18px;border-radius:4px">${renderSvg(v, bg, 18)}</div><span>18px</span></div>
+            </div>
+            <button type="button" class="btn-dl" data-dl="${v.id}">导出 SVG</button>
+          </div>
+        </article>
+      `).join('');
+      document.querySelectorAll('[data-dl]').forEach(btn => btn.addEventListener('click', () => downloadSvg(btn.dataset.dl)));
+    }
+    document.querySelectorAll('#bg-bar .seg-btn').forEach(b => b.addEventListener('click', () => { bg = b.dataset.bg; render(); }));
+    render();
+  </script>
+</body>
+</html>

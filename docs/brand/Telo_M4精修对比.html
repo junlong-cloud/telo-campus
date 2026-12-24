@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telo 主形象 M4 精修对比（原版 vs M4-A vs M4-B）</title>
+  <style>
+    :root {
+      --bg: #F5F5F2;
+      --surface: #FFFFFF;
+      --subtle: #ECECE7;
+      --border: rgba(18, 20, 24, 0.09);
+      --border-strong: rgba(18, 20, 24, 0.17);
+      --text: #15171C;
+      --text-2: #525763;
+      --text-3: #7D8390;
+      --shadow: 0 1px 2px rgba(0,0,0,0.04), 0 10px 28px rgba(0,0,0,0.05);
+      --font-sans: "Plus Jakarta Sans", "DM Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    button { border: none; background: none; cursor: pointer; font: inherit; color: inherit; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(245, 245, 242, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand-title { display: flex; align-items: center; gap: 10px; }
+    .brand-title strong { font-size: 15.5px; font-weight: 700; }
+    .brand-title span { font-size: 12.5px; color: var(--text-3); }
+
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .seg {
+      display: inline-flex;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg-btn {
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-2);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: all 140ms ease;
+    }
+    .seg-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.09);
+    }
+    .dot { width: 10px; height: 10px; border-radius: 99px; flex-shrink: 0; }
+
+    .main {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 28px 24px 56px;
+    }
+    .intro { margin-bottom: 24px; }
+    .intro h1 { margin: 0 0 6px; font-size: 23px; font-weight: 700; letter-spacing: -0.02em; }
+    .intro p { margin: 0; color: var(--text-2); max-width: 780px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 22px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 22px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      box-shadow: var(--shadow);
+    }
+    .card.highlight {
+      border-color: rgba(21, 23, 28, 0.26);
+    }
+
+    .hero-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px 0 8px;
+    }
+    .icon-hero {
+      width: 220px;
+      height: 220px;
+      border-radius: 50px;
+      overflow: hidden;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14), 0 2px 4px rgba(0, 0, 0, 0.08);
+    }
+
+    .meta-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .code {
+      padding: 3px 9px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      background: #15171C;
+      color: #FFFFFF;
+    }
+    .code.base {
+      background: var(--subtle);
+      color: var(--text-2);
+    }
+    .meta-head h2 { margin: 0; font-size: 16.5px; font-weight: 700; }
+    .desc { margin: 0; font-size: 13.5px; color: var(--text-2); line-height: 1.55; }
+
+    .bullets {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text-2);
+    }
+    .bullets li { display: flex; gap: 8px; align-items: flex-start; }
+    .bullets li::before {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border-radius: 99px;
+      background: #15171C;
+      margin-top: 8px;
+      flex-shrink: 0;
+    }
+
+    .footer {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .scales { display: flex; align-items: flex-end; gap: 12px; }
+    .sc-item { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+    .sc-item span { font-size: 11px; font-family: var(--font-mono); color: var(--text-3); }
+    .sc-box { overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+
+    .btn-dl {
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+    }
+    .btn-dl:hover { background: var(--border); }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(14px);
+      background: #15171C;
+      color: #FFFFFF;
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 180ms ease;
+      z-index: 90;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-title">
+        <strong>Telo 主形象 · M4 精修对比</strong>
+        <span>M4 原版基准 vs 两版定向精修（M4-A / M4-B）</span>
+      </div>
+      <div class="controls">
+        <div class="seg" id="bg-bar">
+          <button type="button" class="seg-btn active" data-bg="lime"><span class="dot" style="background:#C2D422"></span>芥末青柠</button>
+          <button type="button" class="seg-btn" data-bg="banana"><span class="dot" style="background:#F8CE46"></span>奶油香蕉</button>
+          <button type="button" class="seg-btn" data-bg="coral"><span class="dot" style="background:#F26A3D"></span>暖柿橘</button>
+          <button type="button" class="seg-btn" data-bg="teal"><span class="dot" style="background:#18B394"></span>松青绿</button>
+          <button type="button" class="seg-btn" data-bg="cobalt"><span class="dot" style="background:#3B76F6"></span>晴空蓝</button>
+        </div>
+        <div class="seg" id="expr-bar">
+          <button type="button" class="seg-btn active" data-expr="pills">竖眼好奇</button>
+          <button type="button" class="seg-btn" data-expr="wink">俏皮眨眼</button>
+          <button type="button" class="seg-btn" data-expr="smile">竖眼浅笑</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="intro">
+      <h1>以 M4 为基准，横向对比两版精修方向</h1>
+      <p>左边保留你选中的 <strong>M4 原版</strong>作对照，中间 <strong>M4-A</strong> 专注把纯平极简比例雕到黄金对称和更饱满软萌，右边 <strong>M4-B</strong> 在此基础上轻加贴合小半圆耳与细腻微立体光感，强化「小猩猩」动物识别度与旗舰图标质感。</p>
+    </div>
+
+    <div class="grid" id="grid"></div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const BGS = {
+      lime:   { a: '#C3D320', b: '#ADBE15', dark: '#0E1013', mid: '#1B1E24', soft: '#2E343D' },
+      banana: { a: '#FDE066', b: '#F2BE32', dark: '#141211', mid: '#24201D', soft: '#3B3530' },
+      coral:  { a: '#FA794B', b: '#E24E24', dark: '#141213', mid: '#241F21', soft: '#3A3234' },
+      teal:   { a: '#24C7A3', b: '#0F947B', dark: '#0E1816', mid: '#1A2A27', soft: '#2C423E' },
+      cobalt: { a: '#538FFF', b: '#2560DE', dark: '#11192E', mid: '#1C294A', soft: '#2E4070' }
+    };
+
+    const ITEMS = [
+      {
+        id: 'M4',
+        isBase: true,
+        title: 'M4 原版（基准对照）',
+        desc: '你刚挑中的基准版，微斜 7° 探头、纯平极简三角饭团与好奇竖眼。',
+        points: [
+          '优点：歪头探出极有生命力，纯平黑白极简抓眼',
+          '可精修点：左侧白眉离黑边偏近，下巴略偏长一点'
+        ]
+      },
+      {
+        id: 'M4-A',
+        isBase: false,
+        title: 'M4-A · 极简胖圆黄金比例版',
+        desc: '坚持 M4 最纯粹的 3 色纯平路线，只做雕塑级轮廓和比例精修，让整体更憨萌饱满、左右黑毛包边彻底平衡。',
+        points: [
+          '饭团顶弧更圆胖厚实，白脸居中微调，左右黑毛留边匀称饱满',
+          '白脸下腮加宽变圆、收短 4px，告别偏长感，软萌又隐约保留宽眉软 T 韵味',
+          '微调 6.5° 歪头角与舒展眼距，缩成 18px/32px 依然如刀刻般利落'
+        ]
+      },
+      {
+        id: 'M4-B',
+        isBase: false,
+        title: 'M4-B · 贴耳柔光旗舰图标版',
+        desc: '在 M4-A 黄金胖圆比例基础上，加入极克制的贴合小半圆耳与暖炭柔光微立体，一眼认出是软萌小猩猩宝宝。',
+        points: [
+          '紧贴饭团两侧加一对低存在感小半圆贴耳，动物辨识度翻倍、绝不撞脸企鹅',
+          '机身用深暖炭墨微光渐层取代死黑，白脸改暖奶油白 + 极淡贴合底影',
+          '保留纯简轮廓复杂度，放进桌面 Dock 像苹果设计奖原生旗舰图标'
+        ]
+      }
+    ];
+
+    // M4 original paths
+    const ORIG_BODY = 'M 80 26 C 105 26 121 44 132 74 C 143 104 154 130 154 156 V 170 H 6 V 156 C 6 130 17 104 28 74 C 39 44 55 26 80 26 Z';
+    const ORIG_FACE = 'M 57 58 H 103 C 111.5 58 116 64 116 72 C 116 80 111.5 85.5 104 86.8 C 106 91 107 96.5 106 104 C 104.5 117.5 95.5 125 80 125 C 64.5 125 55.5 117.5 54 104 C 53 96.5 54 91 56 86.8 C 48.5 85.5 44 80 44 72 C 44 64 48.5 58 57 58 Z';
+
+    // Refined plumper, rounder, better-balanced Onigiri body (wider cozy crown + lush wide triangle sweep)
+    const REFINED_BODY = 'M 80 26 C 108 26 125 45 137 76 C 149 106 158 132 158 158 V 174 H 2 V 158 C 2 132 11 106 23 76 C 35 45 52 26 80 26 Z';
+
+    // Refined plump soft-T face: balanced generous dark fur framing on BOTH sides (x=45..115),
+    // wider rounder squishy lower cheeks (w=62 vs old 52!), slightly shorter & cuter chin (y=58..122)!
+    const REFINED_FACE = 'M 58 58 H 102 C 111 58 115.5 64 115.5 72 C 115.5 79.5 111.2 84.8 104.8 86.2 C 109.5 90.8 111.5 97 110.5 105 C 108.8 117.5 98.5 123 80 123 C 61.5 123 51.2 117.5 49.5 105 C 48.5 97 50.5 90.8 55.2 86.2 C 48.8 84.8 44.5 79.5 44.5 72 C 44.5 64 49 58 58 58 Z';
+
+    let uid = 1;
+
+    function renderEyes(expr, ink, y, shiftX) {
+      if (expr === 'wink') {
+        return `
+          <ellipse cx="${64 + shiftX}" cy="${y}" rx="5.5" ry="7.4" fill="${ink}" />
+          <path d="M ${101 + shiftX} ${y - 4.6} L ${92 + shiftX} ${y} L ${101 + shiftX} ${y + 4.6}" stroke="${ink}" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+        `;
+      }
+      if (expr === 'smile') {
+        return `
+          <rect x="${60.5 + shiftX}" y="${y - 7.4}" width="9" height="14.6" rx="4.5" fill="${ink}" />
+          <rect x="${91.5 + shiftX}" y="${y - 7.4}" width="9" height="14.6" rx="4.5" fill="${ink}" />
+          <path d="M ${74 + shiftX} ${y + 20.5} Q ${80.5 + shiftX} ${y + 25.5} ${87 + shiftX} ${y + 20.5}" stroke="${ink}" stroke-width="3.4" stroke-linecap="round" fill="none" />
+        `;
+      }
+      // pills (M4 signature curious vertical pills)
+      return `
+        <rect x="${60.5 + shiftX}" y="${y - 7.8}" width="9.2" height="15.4" rx="4.6" fill="${ink}" />
+        <rect x="${91.5 + shiftX}" y="${y - 7.8}" width="9.2" height="15.4" rx="4.6" fill="${ink}" />
+      `;
+    }
+
+    function renderVariant(id, bgId, expr, size = 220) {
+      const p = BGS[bgId] || BGS.lime;
+      const u = 'm4_' + (uid++);
+      const dark = p.dark;
+
+      let defs = `
+        <defs>
+          <linearGradient id="${u}_bg" x1="12" y1="8" x2="148" y2="156" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="${p.a}"/><stop offset="100%" stop-color="${p.b}"/>
+          </linearGradient>
+          <radialGradient id="${u}_fur" cx="40%" cy="22%" r="76%">
+            <stop offset="0%" stop-color="${p.soft}"/>
+            <stop offset="48%" stop-color="${p.mid}"/>
+            <stop offset="100%" stop-color="${dark}"/>
+          </radialGradient>
+          <linearGradient id="${u}_cream" x1="0" y1="56" x2="0" y2="124" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF"/>
+            <stop offset="100%" stop-color="#F3EFE6"/>
+          </linearGradient>
+        </defs>
+      `;
+
+      let body = '';
+      if (id === 'M4') {
+        body = `
+          <g transform="translate(76, 94) rotate(7) translate(-80, -88)">
+            <path d="${ORIG_BODY}" fill="${dark}" />
+            <path d="${ORIG_FACE}" fill="#FFFFFF" />
+            ${renderEyes(expr, dark, 72, 3)}
+          </g>
+        `;
+      } else if (id === 'M4-A') {
+        // Pure Flat Golden-Ratio Sculpted M4
+        body = `
+          <g transform="translate(77, 94) rotate(6.5) translate(-80, -88)">
+            <path d="${REFINED_BODY}" fill="${dark}" />
+            <g transform="translate(2.5, 0)">
+              <path d="${REFINED_FACE}" fill="#FFFFFF" />
+              ${renderEyes(expr, dark, 72.5, 2.5)}
+            </g>
+          </g>
+        `;
+      } else {
+        // M4-B: Subtle Tucked Rounded Ears + Soft Flagship Warm-Charcoal Depth & Warm Cream Plush Face
+        body = `
+          <g transform="translate(77, 94) rotate(6.5) translate(-80, -88)">
+            <!-- Soft grounded contact shadow -->
+            <path d="${REFINED_BODY}" transform="translate(3, 6)" fill="#000000" opacity="0.14" />
+            <!-- Ultra-restrained tucked round baby-ape ears -->
+            <circle cx="31" cy="74" r="12.5" fill="url(#${u}_fur)" />
+            <circle cx="129" cy="74" r="12.5" fill="url(#${u}_fur)" />
+            <!-- Sculpted warm-charcoal Onigiri body -->
+            <path d="${REFINED_BODY}" fill="url(#${u}_fur)" />
+            <!-- Warm cream plump soft-T face with delicate inset shadow -->
+            <g transform="translate(2, 0)">
+              <path d="${REFINED_FACE}" transform="translate(0, 2.4)" fill="#000000" opacity="0.18" />
+              <path d="${REFINED_FACE}" fill="url(#${u}_cream)" />
+              ${renderEyes(expr, dark, 72.5, 2.5)}
+              ${expr === 'pills' ? '<circle cx="66.2" cy="68.2" r="1.7" fill="#FFFFFF" opacity="0.88"/><circle cx="97.2" cy="68.2" r="1.7" fill="#FFFFFF" opacity="0.88"/>' : ''}
+            </g>
+          </g>
+        `;
+      }
+
+      return `<svg width="${size}" height="${size}" viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;width:${size}px;height:${size}px">${defs}<rect width="160" height="160" fill="url(#${u}_bg)" />${body}</svg>`;
+    }
+
+    const state = { bg: 'lime', expr: 'pills' };
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(window.__tt);
+      window.__tt = setTimeout(() => t.classList.remove('show'), 1800);
+    }
+
+    function downloadSvg(id) {
+      const raw = renderVariant(id, state.bg, state.expr, 512);
+      const blob = new Blob([raw], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `telo-ape-${id}-${state.bg}-${state.expr}.svg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${id} 矢量文件`);
+    }
+
+    function render() {
+      document.querySelectorAll('#bg-bar .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.bg === state.bg));
+      document.querySelectorAll('#expr-bar .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.expr === state.expr));
+
+      document.getElementById('grid').innerHTML = ITEMS.map(item => `
+        <article class="card ${item.isBase ? '' : 'highlight'}">
+          <div class="hero-wrap">
+            <div class="icon-hero">${renderVariant(item.id, state.bg, state.expr, 220)}</div>
+          </div>
+          <div>
+            <div class="meta-head">
+              <span class="code ${item.isBase ? 'base' : ''}">${item.id}</span>
+              <h2>${item.title}</h2>
+            </div>
+            <p class="desc">${item.desc}</p>
+          </div>
+          <ul class="bullets">
+            ${item.points.map(pt => `<li><span>${pt}</span></li>`).join('')}
+          </ul>
+          <div class="footer">
+            <div class="scales">
+              <div class="sc-item">
+                <div class="sc-box" style="width:52px;height:52px;border-radius:13px">${renderVariant(item.id, state.bg, state.expr, 52)}</div>
+                <span>52px</span>
+              </div>
+              <div class="sc-item">
+                <div class="sc-box" style="width:30px;height:30px;border-radius:8px">${renderVariant(item.id, state.bg, state.expr, 30)}</div>
+                <span>30px</span>
+              </div>
+              <div class="sc-item">
+                <div class="sc-box" style="width:18px;height:18px;border-radius:5px">${renderVariant(item.id, state.bg, state.expr, 18)}</div>
+                <span>18px</span>
+              </div>
+            </div>
+            <button type="button" class="btn-dl" data-dl="${item.id}">导出 SVG</button>
+          </div>
+        </article>
+      `).join('');
+
+      document.querySelectorAll('[data-dl]').forEach(btn => btn.addEventListener('click', () => downloadSvg(btn.dataset.dl)));
+    }
+
+    document.querySelectorAll('#bg-bar .seg-btn').forEach(b => b.addEventListener('click', () => { state.bg = b.dataset.bg; render(); }));
+    document.querySelectorAll('#expr-bar .seg-btn').forEach(b => b.addEventListener('click', () => { state.expr = b.dataset.expr; render(); }));
+
+    render();
+  </script>
+</body>
+</html>

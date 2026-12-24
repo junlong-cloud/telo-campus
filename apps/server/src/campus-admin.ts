@@ -1,0 +1,377 @@
+import { Router } from 'express';
+import type {
+  CampusAdminOverviewResponse,
+  CampusResourceType,
+  UpsertCampusResourceGrantRequest,
+  UpsertTokenQuotaPolicyRequest
+} from '@teachcub/shared';
+import type { AppDatabase } from './db.js';
+import type { AuthedRequest } from './auth.js';
+import { requireAdmin } from './admin.js';
+import {
+  listAiAuditLogs,
+  listCampusResourceGrants,
+  listDepartments,
+  listMajors,
+  listOrgMembers,
+  listTokenQuotaPolicies,
+  listTokenUsageLedger,
+  recordAiAuditLog,
+  upsertCampusResourceGrant,
+  upsertDepartment,
+  upsertMajor,
+  upsertOrgMember,
+  upsertTokenQuotaPolicy
+} from './campus-org.js';
+import type { CampusTaskService } from './campus-tasks.js';
+
+export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusTaskService): Router {
+  const router = Router();
+  router.use('/admin/campus', requireAdmin);
+
+  router.get('/admin/campus/overview', (req: AuthedRequest, res) => {
+    const tenantId = req.authUser!.tenantId;
+    const now = new Date();
+    const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const totalDepartments = Number(
+      (appDb.db.prepare('SELECT COUNT(*) AS cnt FROM org_departments WHERE tenant_id = ?').get(tenantId) as { cnt: number })?.cnt ?? 0
+    );
+    const totalMajors = Number(
+      (appDb.db.prepare('SELECT COUNT(*) AS cnt FROM org_majors WHERE tenant_id = ?').get(tenantId) as { cnt: number })?.cnt ?? 0
+    );
+    const activeTeachers = Number(
+      (appDb.db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE tenant_id = ? AND COALESCE(disabled, 0) = 0").get(tenantId) as { cnt: number })?.cnt ?? 0
+    );
+    const taskStats = appDb.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
+         FROM campus_tasks WHERE tenant_id = ?`
+      )
+      .get(tenantId) as { total?: number; completed?: number } | undefined;
+    const totalTasks = Number(taskStats?.total ?? 0);
+    const completedTasks = Number(taskStats?.completed ?? 0);
+    const taskSuccessRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 1000) / 10 : 100;
+
+    const ledger30 = appDb.db
+      .prepare(
+        `SELECT COALESCE(SUM(total_tokens), 0) AS tokens,
+                COALESCE(SUM(estimated_cost_cny), 0) AS cost
+         FROM token_usage_ledger WHERE tenant_id = ? AND created_at >= ?`
+      )
+      .get(tenantId, d30) as { tokens?: number; cost?: number } | undefined;
+
+    const policies = listTokenQuotaPolicies(appDb, tenantId);
+    const quotaAlertCount = policies.filter(
+      (p) => p.enabled && p.tokenLimit > 0 && (p.usedTokens || 0) >= p.tokenLimit * p.warnRatio
+    ).length;
+
+    // 7-day trend
+    const dailyTrend: CampusAdminOverviewResponse['dailyTrend'] = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const day = new Date(now.getTime() - offset * 24 * 60 * 60 * 1000);
+      const dayStr = day.toISOString().slice(0, 10);
+      const dayStart = `${dayStr}T00:00:00.000Z`;
+      const dayEnd = `${dayStr}T23:59:59.999Z`;
+      const tCnt = Number(
+        (
+          appDb.db
+            .prepare('SELECT COUNT(*) AS cnt FROM campus_tasks WHERE tenant_id = ? AND created_at >= ? AND created_at <= ?')
+            .get(tenantId, dayStart, dayEnd) as { cnt: number }
+        )?.cnt ?? 0
+      );
+      const tokSum = Number(
+        (
+          appDb.db
+            .prepare(
+              'SELECT COALESCE(SUM(total_tokens), 0) AS total FROM token_usage_ledger WHERE tenant_id = ? AND created_at >= ? AND created_at <= ?'
+            )
+            .get(tenantId, dayStart, dayEnd) as { total: number }
+        )?.total ?? 0
+      );
+      dailyTrend.push({ date: dayStr.slice(5), tasks: tCnt, tokens: tokSum });
+    }
+
+    // Department ranking
+    const deptRows = appDb.db
+      .prepare(
+        `SELECT d.id AS dept_id, d.name AS dept_name,
+                (SELECT COUNT(*) FROM campus_tasks t WHERE t.tenant_id = d.tenant_id AND t.dept_id = d.id) AS task_count,
+                (SELECT COALESCE(SUM(l.total_tokens), 0) FROM token_usage_ledger l WHERE l.tenant_id = d.tenant_id AND l.dept_id = d.id AND l.created_at >= ?) AS total_tokens,
+                (SELECT COUNT(DISTINCT gm.user_id) FROM org_group_members gm WHERE gm.tenant_id = d.tenant_id AND gm.dept_id = d.id) AS active_users
+         FROM org_departments d
+         WHERE d.tenant_id = ?
+         ORDER BY total_tokens DESC, task_count DESC
+         LIMIT 10`
+      )
+      .all(d30, tenantId) as Array<{
+      dept_id: string;
+      dept_name: string;
+      task_count: number;
+      total_tokens: number;
+      active_users: number;
+    }>;
+
+    // Model metrics from both ledger & agent_runs/campus_tasks
+    const modelRows = appDb.db
+      .prepare(
+        `SELECT COALESCE(NULLIF(model_used, ''), 'default') AS model,
+                COUNT(*) AS run_count,
+                COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,
+                COALESCE(AVG(elapsed_ms), 0) AS avg_duration_ms,
+                SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS ok_count
+         FROM campus_tasks
+         WHERE tenant_id = ?
+         GROUP BY COALESCE(NULLIF(model_used, ''), 'default')
+         ORDER BY run_count DESC
+         LIMIT 10`
+      )
+      .all(tenantId) as Array<{
+      model: string;
+      run_count: number;
+      total_tokens: number;
+      avg_duration_ms: number;
+      ok_count: number;
+    }>;
+
+    const payload: CampusAdminOverviewResponse = {
+      dbDriver: appDb.dbDriver,
+      mysqlReady: Boolean(appDb.mysqlPool?.ready),
+      kpis: {
+        totalDepartments,
+        totalMajors,
+        activeTeachers,
+        totalTasks,
+        completedTasks,
+        taskSuccessRate,
+        totalTokens30d: Number(ledger30?.tokens ?? 0),
+        estimatedCostCny30d: Math.round(Number(ledger30?.cost ?? 0) * 100) / 100,
+        quotaAlertCount
+      },
+      dailyTrend,
+      deptRanking: deptRows.map((r) => ({
+        deptId: r.dept_id,
+        deptName: r.dept_name,
+        taskCount: Number(r.task_count ?? 0),
+        totalTokens: Number(r.total_tokens ?? 0),
+        activeUsers: Number(r.active_users ?? 0)
+      })),
+      modelMetrics: modelRows.map((m) => ({
+        model: m.model,
+        runCount: Number(m.run_count ?? 0),
+        totalTokens: Number(m.total_tokens ?? 0),
+        avgDurationMs: Math.round(Number(m.avg_duration_ms ?? 0)),
+        successRate:
+          Number(m.run_count ?? 0) > 0
+            ? Math.round((Number(m.ok_count ?? 0) / Number(m.run_count)) * 1000) / 10
+            : 100
+      })),
+      recentAudits: listAiAuditLogs(appDb, tenantId, { limit: 25 })
+    };
+
+    res.json(payload);
+  });
+
+  // Org hierarchy management
+  router.get('/admin/campus/org/departments', (req: AuthedRequest, res) => {
+    res.json({ departments: listDepartments(appDb, req.authUser!.tenantId) });
+  });
+
+  router.post('/admin/campus/org/departments', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    try {
+      const dept = upsertDepartment(
+        appDb,
+        admin.tenantId,
+        (req.body || {}) as { code: string; name: string; sortOrder?: number }
+      );
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        actorName: admin.displayName,
+        action: 'org_dept_upsert',
+        targetType: 'org_department',
+        targetId: dept.id,
+        summary: `新增/更新院系：${dept.name}（${dept.code}）`
+      });
+      res.status(201).json({ department: dept });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存院系失败' });
+    }
+  });
+
+  router.delete('/admin/campus/org/departments/:id', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    appDb.db
+      .prepare('DELETE FROM org_departments WHERE id = ? AND tenant_id = ?')
+      .run(req.params.id, admin.tenantId);
+    res.json({ ok: true });
+  });
+
+  router.get('/admin/campus/org/majors', (req: AuthedRequest, res) => {
+    const deptId = typeof req.query.deptId === 'string' ? req.query.deptId : undefined;
+    res.json({ majors: listMajors(appDb, req.authUser!.tenantId, deptId) });
+  });
+
+  router.post('/admin/campus/org/majors', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    try {
+      const major = upsertMajor(
+        appDb,
+        admin.tenantId,
+        (req.body || {}) as { deptId: string; code: string; name: string; degreeLevel?: string }
+      );
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        deptId: major.deptId,
+        majorId: major.id,
+        actorName: admin.displayName,
+        action: 'org_major_upsert',
+        targetType: 'org_major',
+        targetId: major.id,
+        summary: `新增/更新专业：${major.name}（${major.code} · ${major.degreeLevel}）`
+      });
+      res.status(201).json({ major });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存专业失败' });
+    }
+  });
+
+  router.delete('/admin/campus/org/majors/:id', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    appDb.db
+      .prepare('DELETE FROM org_majors WHERE id = ? AND tenant_id = ?')
+      .run(req.params.id, admin.tenantId);
+    res.json({ ok: true });
+  });
+
+  router.get('/admin/campus/org/members', (req: AuthedRequest, res) => {
+    res.json({
+      members: listOrgMembers(appDb, req.authUser!.tenantId, {
+        deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+        majorId: typeof req.query.majorId === 'string' ? req.query.majorId : undefined
+      })
+    });
+  });
+
+  router.post('/admin/campus/org/members', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    try {
+      const member = upsertOrgMember(
+        appDb,
+        admin.tenantId,
+        (req.body || {}) as { userId: string; deptId?: string | null; majorId?: string | null; orgRole?: string }
+      );
+      res.status(201).json({ member });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存成员归属失败' });
+    }
+  });
+
+  // Token quota policies & consumption ledger
+  router.get('/admin/campus/quotas', (req: AuthedRequest, res) => {
+    res.json({ policies: listTokenQuotaPolicies(appDb, req.authUser!.tenantId) });
+  });
+
+  router.put('/admin/campus/quotas', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    try {
+      const policy = upsertTokenQuotaPolicy(
+        appDb,
+        admin.tenantId,
+        admin.displayName,
+        (req.body || {}) as UpsertTokenQuotaPolicyRequest
+      );
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        actorName: admin.displayName,
+        action: 'quota_policy_upsert',
+        targetType: 'token_quota',
+        targetId: policy.id,
+        summary: `配置额度策略：${policy.scopeType}/${policy.scopeId}（${policy.period} 上限 ${policy.tokenLimit.toLocaleString()} Tokens）`
+      });
+      res.json({ policy });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存额度策略失败' });
+    }
+  });
+
+  router.delete('/admin/campus/quotas/:id', (req: AuthedRequest, res) => {
+    appDb.db
+      .prepare('DELETE FROM token_quota_policies WHERE id = ? AND tenant_id = ?')
+      .run(req.params.id, req.authUser!.tenantId);
+    res.json({ ok: true });
+  });
+
+  router.get('/admin/campus/ledger', (req: AuthedRequest, res) => {
+    const items = listTokenUsageLedger(appDb, req.authUser!.tenantId, {
+      deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+      userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
+      limit: Number(req.query.limit || 80)
+    });
+    res.json({ ledger: items });
+  });
+
+  // Unified campus resource distribution
+  router.get('/admin/campus/resources/distribute', (req: AuthedRequest, res) => {
+    const rt = typeof req.query.resourceType === 'string' ? (req.query.resourceType as CampusResourceType) : undefined;
+    res.json({ grants: listCampusResourceGrants(appDb, req.authUser!.tenantId, rt) });
+  });
+
+  router.post('/admin/campus/resources/distribute', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    try {
+      const grant = upsertCampusResourceGrant(
+        appDb,
+        admin.tenantId,
+        admin.displayName,
+        (req.body || {}) as UpsertCampusResourceGrantRequest
+      );
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        actorName: admin.displayName,
+        action: 'resource_distribute',
+        targetType: grant.resourceType,
+        targetId: grant.resourceId,
+        summary: `分发${grant.resourceType}「${grant.resourceName}」至 ${grant.scopeType}/${grant.scopeId}`
+      });
+      res.status(201).json({ grant });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '保存资源分发配置失败' });
+    }
+  });
+
+  router.delete('/admin/campus/resources/distribute/:id', (req: AuthedRequest, res) => {
+    appDb.db
+      .prepare('DELETE FROM campus_resource_grants WHERE id = ? AND tenant_id = ?')
+      .run(req.params.id, req.authUser!.tenantId);
+    res.json({ ok: true });
+  });
+
+  // AI audit & campus-wide task monitoring
+  router.get('/admin/campus/audit', (req: AuthedRequest, res) => {
+    const audits = listAiAuditLogs(appDb, req.authUser!.tenantId, {
+      action: typeof req.query.action === 'string' ? req.query.action : undefined,
+      deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+      limit: Number(req.query.limit || 100)
+    });
+    res.json({ audits });
+  });
+
+  router.get('/admin/campus/tasks', (req: AuthedRequest, res) => {
+    const tasks = taskService.listTasks(req.authUser!, {
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+      majorId: typeof req.query.majorId === 'string' ? req.query.majorId : undefined,
+      limit: Number(req.query.limit || 80),
+      allTenant: true
+    });
+    res.json({ tasks });
+  });
+
+  return router;
+}

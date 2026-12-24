@@ -1,0 +1,943 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  AdminUserDTO,
+  CampusAdminOverviewResponse,
+  CampusResourceGrantDTO,
+  CampusResourceType,
+  CampusTaskDTO,
+  OrgDepartmentDTO,
+  OrgMajorDTO,
+  OrgMemberDTO,
+  SkillDTO,
+  TokenQuotaPeriod,
+  TokenQuotaPolicyDTO,
+  TokenQuotaScope,
+  TokenUsageLedgerItemDTO
+} from '@teachcub/shared';
+import {
+  Activity,
+  Building2,
+  Coins,
+  Database,
+  Layers,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Share2,
+  Square,
+  Trash2
+} from 'lucide-react';
+import { api, ApiError } from '../api/client';
+
+interface CampusAdminConsoleProps {
+  users: AdminUserDTO[];
+  skills: SkillDTO[];
+  onNotify: (msg: string, type?: 'info' | 'error') => void;
+}
+
+type CampusSubTab = 'overview' | 'org' | 'distribute' | 'quotas' | 'tasks';
+
+const RESOURCE_TYPE_LABELS: Record<CampusResourceType, string> = {
+  model: '模型服务',
+  skill: '专业技能',
+  bot: '数字助手',
+  connector: '本体/MCP连接器',
+  kb: '校级知识库'
+};
+
+const SCOPE_LABELS: Record<TokenQuotaScope, string> = {
+  campus: '全校',
+  dept: '院系',
+  major: '专业',
+  user: '个人'
+};
+
+const PERIOD_LABELS: Record<TokenQuotaPeriod, string> = {
+  daily: '每日刷新',
+  weekly: '每周刷新',
+  monthly: '每月刷新'
+};
+
+const TASK_STATUS_LABELS: Record<string, { label: string; tone: string }> = {
+  queued: { label: '排队中', tone: 'neutral' },
+  thinking: { label: '推理中', tone: 'info' },
+  tool_running: { label: '调用工具', tone: 'info' },
+  waiting_clarification: { label: '待确认口径', tone: 'warn' },
+  waiting_approval: { label: '待审批', tone: 'warn' },
+  completed: { label: '已完成', tone: 'ok' },
+  failed: { label: '失败', tone: 'err' },
+  timed_out: { label: '已超时', tone: 'err' },
+  cancelled: { label: '已取消', tone: 'neutral' }
+};
+
+function fmtNum(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toLocaleString();
+}
+
+export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, skills, onNotify }) => {
+  const [subTab, setSubTab] = useState<CampusSubTab>('overview');
+  const [loading, setLoading] = useState(true);
+  const [overview, setOverview] = useState<CampusAdminOverviewResponse | null>(null);
+  const [departments, setDepartments] = useState<OrgDepartmentDTO[]>([]);
+  const [majors, setMajors] = useState<OrgMajorDTO[]>([]);
+  const [members, setMembers] = useState<OrgMemberDTO[]>([]);
+  const [policies, setPolicies] = useState<TokenQuotaPolicyDTO[]>([]);
+  const [ledger, setLedger] = useState<TokenUsageLedgerItemDTO[]>([]);
+  const [grants, setGrants] = useState<CampusResourceGrantDTO[]>([]);
+  const [tasks, setTasks] = useState<CampusTaskDTO[]>([]);
+
+  // Org forms
+  const [deptCode, setDeptCode] = useState('');
+  const [deptName, setDeptName] = useState('');
+  const [majorDeptId, setMajorDeptId] = useState('');
+  const [majorCode, setMajorCode] = useState('');
+  const [majorName, setMajorName] = useState('');
+  const [majorLevel, setMajorLevel] = useState('职业本科');
+  const [memberUserId, setMemberUserId] = useState('');
+  const [memberDeptId, setMemberDeptId] = useState('');
+  const [memberMajorId, setMemberMajorId] = useState('');
+  const [memberRole, setMemberRole] = useState('teacher');
+
+  // Quota form
+  const [qScope, setQScope] = useState<TokenQuotaScope>('campus');
+  const [qScopeId, setQScopeId] = useState('all');
+  const [qPeriod, setQPeriod] = useState<TokenQuotaPeriod>('monthly');
+  const [qLimit, setQLimit] = useState('50000000');
+
+  // Distribution form
+  const [distType, setDistType] = useState<CampusResourceType>('skill');
+  const [distResId, setDistResId] = useState('campus-bk-research');
+  const [distResName, setDistResName] = useState('职业本科分步调研与附件生成');
+  const [distScope, setDistScope] = useState<TokenQuotaScope>('campus');
+  const [distScopeId, setDistScopeId] = useState('all');
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [ov, dRes, mRes, memRes, qRes, lRes, gRes, tRes] = await Promise.all([
+        api.getCampusAdminOverview(),
+        api.listCampusDepartments(),
+        api.listCampusMajors(),
+        api.listCampusOrgMembers(),
+        api.listCampusQuotas(),
+        api.listCampusLedger(40),
+        api.listCampusResourceGrants(),
+        api.listCampusTasks(50)
+      ]);
+      setOverview(ov);
+      setDepartments(dRes.departments);
+      setMajors(mRes.majors);
+      setMembers(memRes.members);
+      setPolicies(qRes.policies);
+      setLedger(lRes.ledger);
+      setGrants(gRes.grants);
+      setTasks(tRes.tasks);
+      if (!majorDeptId && dRes.departments[0]) setMajorDeptId(dRes.departments[0].id);
+      if (!memberUserId && users[0]) setMemberUserId(users[0].id);
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '加载校级治理数据失败', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [majorDeptId, memberUserId, onNotify, users]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const maxTrendTokens = useMemo(
+    () => Math.max(1, ...(overview?.dailyTrend || []).map((d) => d.tokens)),
+    [overview]
+  );
+
+  const handleAddDept = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deptCode.trim() || !deptName.trim()) return;
+    try {
+      await api.upsertCampusDepartment({ code: deptCode.trim(), name: deptName.trim() });
+      setDeptCode('');
+      setDeptName('');
+      await loadData();
+      onNotify('已保存院系信息');
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '保存院系失败', 'error');
+    }
+  };
+
+  const handleAddMajor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!majorDeptId || !majorCode.trim() || !majorName.trim()) return;
+    try {
+      await api.upsertCampusMajor({
+        deptId: majorDeptId,
+        code: majorCode.trim(),
+        name: majorName.trim(),
+        degreeLevel: majorLevel
+      });
+      setMajorCode('');
+      setMajorName('');
+      await loadData();
+      onNotify('已保存专业信息');
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '保存专业失败', 'error');
+    }
+  };
+
+  const handleBindMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memberUserId) return;
+    try {
+      await api.upsertCampusOrgMember({
+        userId: memberUserId,
+        deptId: memberDeptId || null,
+        majorId: memberMajorId || null,
+        orgRole: memberRole
+      });
+      await loadData();
+      onNotify('已更新成员院系与专业归属');
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '更新成员归属失败', 'error');
+    }
+  };
+
+  const handleSaveQuota = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const limitNum = Number(qLimit);
+    if (!Number.isFinite(limitNum) || limitNum < 0) return;
+    try {
+      await api.upsertCampusQuota({
+        scopeType: qScope,
+        scopeId: qScope === 'campus' ? 'all' : qScopeId,
+        period: qPeriod,
+        tokenLimit: limitNum,
+        warnRatio: 0.8,
+        enabled: true
+      });
+      await loadData();
+      onNotify('已保存 Token 额度池策略');
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '保存额度策略失败', 'error');
+    }
+  };
+
+  const handleSaveDistribute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!distResId.trim() || !distResName.trim()) return;
+    try {
+      await api.upsertCampusResourceGrant({
+        resourceType: distType,
+        resourceId: distResId.trim(),
+        resourceName: distResName.trim(),
+        scopeType: distScope,
+        scopeId: distScope === 'campus' ? 'all' : distScopeId,
+        enabled: true
+      });
+      await loadData();
+      onNotify('已下发校级资产授权');
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '下发资产授权失败', 'error');
+    }
+  };
+
+  if (loading && !overview) {
+    return (
+      <div className="empty-panel">
+        <Loader2 size={20} className="spin" color="var(--brand)" />
+        <p className="empty-panel-desc">正在加载高校治理中心数据...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="admin-section">
+      {/* Sub-navigation bar */}
+      <div className="campus-subtabs">
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`wb-kind-tab ${subTab === 'overview' ? 'active' : ''}`}
+            onClick={() => setSubTab('overview')}
+          >
+            <Activity size={13} />
+            <span>数据总览与审计</span>
+          </button>
+          <button
+            type="button"
+            className={`wb-kind-tab ${subTab === 'org' ? 'active' : ''}`}
+            onClick={() => setSubTab('org')}
+          >
+            <Building2 size={13} />
+            <span>院系与专业组织</span>
+          </button>
+          <button
+            type="button"
+            className={`wb-kind-tab ${subTab === 'distribute' ? 'active' : ''}`}
+            onClick={() => setSubTab('distribute')}
+          >
+            <Share2 size={13} />
+            <span>资产统一分发</span>
+          </button>
+          <button
+            type="button"
+            className={`wb-kind-tab ${subTab === 'quotas' ? 'active' : ''}`}
+            onClick={() => setSubTab('quotas')}
+          >
+            <Coins size={13} />
+            <span>额度池与消费账本</span>
+          </button>
+          <button
+            type="button"
+            className={`wb-kind-tab ${subTab === 'tasks' ? 'active' : ''}`}
+            onClick={() => setSubTab('tasks')}
+          >
+            <Layers size={13} />
+            <span>开放任务监控</span>
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="campus-db-pill" title="当前校级服务端数据库引擎">
+            <Database size={12} />
+            <span>
+              {overview?.dbDriver === 'mysql'
+                ? overview.mysqlReady
+                  ? 'MySQL 已连接'
+                  : 'MySQL 待连通'
+                : 'SQLite 本地开发模式'}
+            </span>
+          </span>
+          <button type="button" className="icon-btn" onClick={() => void loadData()} title="刷新治理数据">
+            <RefreshCw size={13} className={loading ? 'spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {/* 1. Overview & AI Audit */}
+      {subTab === 'overview' && overview && (
+        <>
+          <div className="admin-kpi-grid">
+            <div className="admin-kpi-card">
+              <span className="admin-kpi-label">院系 / 专业覆盖</span>
+              <strong className="admin-kpi-val">
+                {overview.kpis.totalDepartments}
+                <small> 院系 · {overview.kpis.totalMajors} 专业</small>
+              </strong>
+            </div>
+            <div className="admin-kpi-card">
+              <span className="admin-kpi-label">开放任务总数 / 成功率</span>
+              <strong className="admin-kpi-val">
+                {overview.kpis.totalTasks}
+                <small> · {overview.kpis.taskSuccessRate}%</small>
+              </strong>
+            </div>
+            <div className="admin-kpi-card">
+              <span className="admin-kpi-label">近 30 天 Token 消耗</span>
+              <strong className="admin-kpi-val">
+                {fmtNum(overview.kpis.totalTokens30d)}
+                <small> ≈ ¥{overview.kpis.estimatedCostCny30d.toFixed(2)}</small>
+              </strong>
+            </div>
+            <div className="admin-kpi-card">
+              <span className="admin-kpi-label">活跃教师 / 额度预警</span>
+              <strong className="admin-kpi-val">
+                {overview.kpis.activeTeachers}
+                <small> 人 · {overview.kpis.quotaAlertCount} 项预警</small>
+              </strong>
+            </div>
+          </div>
+
+          <div className="campus-two-col">
+            <div className="campus-panel">
+              <div className="campus-panel-title">近 7 日 Token 消耗与任务趋势</div>
+              <div className="campus-bar-chart">
+                {overview.dailyTrend.map((d) => {
+                  const pct = Math.max(6, Math.round((d.tokens / maxTrendTokens) * 100));
+                  return (
+                    <div key={d.date} className="campus-bar-col" title={`${d.date}：${d.tasks} 次任务，${fmtNum(d.tokens)} Tokens`}>
+                      <span className="campus-bar-val">{d.tasks > 0 ? `${d.tasks}次` : ''}</span>
+                      <div className="campus-bar-track">
+                        <div className="campus-bar-fill" style={{ height: `${pct}%` }} />
+                      </div>
+                      <span className="campus-bar-label">{d.date}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="campus-panel">
+              <div className="campus-panel-title">院系 AI 算力与任务排行</div>
+              {overview.deptRanking.length === 0 ? (
+                <div className="campus-empty-hint">暂无院系数据，请先在「院系与专业组织」中添加院系或通过若依 SSO 自动同步。</div>
+              ) : (
+                <div className="kb-table-wrap">
+                  <table className="kb-table">
+                    <thead>
+                      <tr>
+                        <th>院系名称</th>
+                        <th>成员数</th>
+                        <th>任务数</th>
+                        <th>近30天 Tokens</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {overview.deptRanking.map((r) => (
+                        <tr key={r.deptId}>
+                          <td>{r.deptName}</td>
+                          <td>{r.activeUsers}</td>
+                          <td>{r.taskCount}</td>
+                          <td>{fmtNum(r.totalTokens)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="campus-panel">
+            <div className="campus-panel-title">近期 AI 治理与任务审计流水</div>
+            {overview.recentAudits.length === 0 ? (
+              <div className="campus-empty-hint">暂无审计流水记录。</div>
+            ) : (
+              <div className="kb-table-wrap">
+                <table className="kb-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>操作人</th>
+                      <th>动作</th>
+                      <th>状态</th>
+                      <th>摘要说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overview.recentAudits.slice(0, 12).map((a) => (
+                      <tr key={a.id}>
+                        <td style={{ whiteSpace: 'nowrap' }}>{a.createdAt.replace('T', ' ').slice(0, 16)}</td>
+                        <td>{a.actorName || a.userId}</td>
+                        <td><code>{a.action}</code></td>
+                        <td>
+                          <span className={`campus-status-pill ${a.status === 'ok' ? 'ok' : 'warn'}`}>
+                            {a.status}
+                          </span>
+                        </td>
+                        <td>{a.summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* 2. Organization Hierarchy */}
+      {subTab === 'org' && (
+        <div className="campus-stack">
+          <div className="campus-two-col">
+            <div className="campus-panel">
+              <div className="campus-panel-title">院系管理（共 {departments.length} 个）</div>
+              <form className="campus-inline-form" onSubmit={handleAddDept}>
+                <input
+                  className="text-input"
+                  placeholder="院系代码（如 D01）"
+                  value={deptCode}
+                  onChange={(e) => setDeptCode(e.target.value)}
+                  required
+                />
+                <input
+                  className="text-input"
+                  placeholder="院系名称（如 服装与纺织学院）"
+                  value={deptName}
+                  onChange={(e) => setDeptName(e.target.value)}
+                  required
+                />
+                <button type="submit" className="btn primary sm">
+                  <Plus size={13} />
+                  保存院系
+                </button>
+              </form>
+              <div className="kb-table-wrap">
+                <table className="kb-table">
+                  <thead>
+                    <tr>
+                      <th>代码</th>
+                      <th>院系名称</th>
+                      <th>专业数</th>
+                      <th>成员</th>
+                      <th style={{ textAlign: 'right' }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {departments.map((d) => (
+                      <tr key={d.id}>
+                        <td><code>{d.code}</code></td>
+                        <td>{d.name}</td>
+                        <td>{d.majorCount ?? 0}</td>
+                        <td>{d.memberCount ?? 0}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="删除院系"
+                            onClick={() => void api.deleteCampusDepartment(d.id).then(loadData)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="campus-panel">
+              <div className="campus-panel-title">专业教研室（共 {majors.length} 个）</div>
+              <form className="campus-inline-form" onSubmit={handleAddMajor}>
+                <select
+                  className="text-input"
+                  value={majorDeptId}
+                  onChange={(e) => setMajorDeptId(e.target.value)}
+                  required
+                >
+                  <option value="">选择所属院系</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  className="text-input"
+                  placeholder="专业代码（如 280402）"
+                  value={majorCode}
+                  onChange={(e) => setMajorCode(e.target.value)}
+                  required
+                />
+                <input
+                  className="text-input"
+                  placeholder="专业名称（如 服装工程技术）"
+                  value={majorName}
+                  onChange={(e) => setMajorName(e.target.value)}
+                  required
+                />
+                <select className="text-input" value={majorLevel} onChange={(e) => setMajorLevel(e.target.value)}>
+                  <option value="职业本科">职业本科</option>
+                  <option value="高职专科">高职专科</option>
+                  <option value="应用本科">应用本科</option>
+                </select>
+                <button type="submit" className="btn primary sm">
+                  <Plus size={13} />
+                  保存专业
+                </button>
+              </form>
+              <div className="kb-table-wrap">
+                <table className="kb-table">
+                  <thead>
+                    <tr>
+                      <th>代码</th>
+                      <th>专业名称</th>
+                      <th>院系</th>
+                      <th>层次</th>
+                      <th style={{ textAlign: 'right' }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {majors.map((m) => (
+                      <tr key={m.id}>
+                        <td><code>{m.code}</code></td>
+                        <td>{m.name}</td>
+                        <td>{m.deptName || m.deptId}</td>
+                        <td>{m.degreeLevel}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="删除专业"
+                            onClick={() => void api.deleteCampusMajor(m.id).then(loadData)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div className="campus-panel">
+            <div className="campus-panel-title">教师归属与共享空间权限绑定</div>
+            <form className="campus-inline-form" onSubmit={handleBindMember}>
+              <select className="text-input" value={memberUserId} onChange={(e) => setMemberUserId(e.target.value)}>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.displayName} ({u.username})
+                  </option>
+                ))}
+              </select>
+              <select className="text-input" value={memberDeptId} onChange={(e) => setMemberDeptId(e.target.value)}>
+                <option value="">不限院系</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+              <select className="text-input" value={memberMajorId} onChange={(e) => setMemberMajorId(e.target.value)}>
+                <option value="">不限专业</option>
+                {majors.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name} ({m.code})</option>
+                ))}
+              </select>
+              <select className="text-input" value={memberRole} onChange={(e) => setMemberRole(e.target.value)}>
+                <option value="teacher">普通教师</option>
+                <option value="major_lead">专业带头人</option>
+                <option value="dept_admin">院系管理员</option>
+                <option value="campus_admin">校级管理员</option>
+              </select>
+              <button type="submit" className="btn primary sm">绑定归属</button>
+            </form>
+            <div className="kb-table-wrap">
+              <table className="kb-table">
+                <thead>
+                  <tr>
+                    <th>成员</th>
+                    <th>所属院系</th>
+                    <th>所属专业</th>
+                    <th>组织角色</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {members.map((mem) => (
+                    <tr key={mem.id}>
+                      <td>{mem.displayName || mem.username || mem.userId}</td>
+                      <td>{mem.deptName || '—'}</td>
+                      <td>{mem.majorName || '—'}</td>
+                      <td><code>{mem.orgRole}</code></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Unified Asset Distribution */}
+      {subTab === 'distribute' && (
+        <div className="campus-panel">
+          <div className="campus-panel-title">资产统一分发（模型 / 技能 / 助手 / 本体连接器 / 知识库）</div>
+          <p className="campus-panel-desc">
+            参照校级平台集中治理模式，一次将校本技能包、产教融合本体连接器或模型额度下发给全校、指定院系或专业教研室。
+          </p>
+          <form className="campus-inline-form" onSubmit={handleSaveDistribute}>
+            <select
+              className="text-input"
+              value={distType}
+              onChange={(e) => setDistType(e.target.value as CampusResourceType)}
+            >
+              {Object.entries(RESOURCE_TYPE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+            <input
+              className="text-input"
+              placeholder="资源标识（如 campus-bk-research / deepseek-flash）"
+              value={distResId}
+              list="campus-skill-suggestions"
+              onChange={(e) => {
+                const val = e.target.value;
+                setDistResId(val);
+                const hit = skills.find((s) => s.slug === val);
+                if (hit) setDistResName(hit.label);
+              }}
+              required
+            />
+            <datalist id="campus-skill-suggestions">
+              {skills.slice(0, 30).map((s) => (
+                <option key={s.slug} value={s.slug}>{s.label}</option>
+              ))}
+            </datalist>
+            <input
+              className="text-input"
+              placeholder="显示名称"
+              value={distResName}
+              onChange={(e) => setDistResName(e.target.value)}
+              required
+            />
+            <select
+              className="text-input"
+              value={distScope}
+              onChange={(e) => {
+                const next = e.target.value as TokenQuotaScope;
+                setDistScope(next);
+                setDistScopeId(next === 'campus' ? 'all' : departments[0]?.id || '');
+              }}
+            >
+              <option value="campus">全校共享</option>
+              <option value="dept">指定院系</option>
+              <option value="major">指定专业</option>
+            </select>
+            {distScope !== 'campus' && (
+              <select className="text-input" value={distScopeId} onChange={(e) => setDistScopeId(e.target.value)}>
+                {distScope === 'dept'
+                  ? departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)
+                  : majors.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.code})</option>)}
+              </select>
+            )}
+            <button type="submit" className="btn primary sm">
+              <Plus size={13} />
+              下发授权
+            </button>
+          </form>
+
+          <div className="kb-table-wrap">
+            <table className="kb-table">
+              <thead>
+                <tr>
+                  <th>资产类型</th>
+                  <th>名称 / 标识</th>
+                  <th>分发范围</th>
+                  <th>更新人</th>
+                  <th style={{ textAlign: 'right' }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {grants.map((g) => (
+                  <tr key={g.id}>
+                    <td>{RESOURCE_TYPE_LABELS[g.resourceType]}</td>
+                    <td>
+                      <strong>{g.resourceName}</strong> <code style={{ fontSize: 11 }}>{g.resourceId}</code>
+                    </td>
+                    <td>{SCOPE_LABELS[g.scopeType]} · {g.scopeLabel || g.scopeId}</td>
+                    <td>{g.updatedBy || '管理员'}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="撤销分发"
+                        onClick={() => void api.deleteCampusResourceGrant(g.id).then(loadData)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 4. Token Quota Pool & Consumption Ledger */}
+      {subTab === 'quotas' && (
+        <div className="campus-stack">
+          <div className="campus-panel">
+            <div className="campus-panel-title">共享 Token 额度池策略（周期自动刷新 · 超限自动拦截）</div>
+            <form className="campus-inline-form" onSubmit={handleSaveQuota}>
+              <select
+                className="text-input"
+                value={qScope}
+                onChange={(e) => {
+                  const next = e.target.value as TokenQuotaScope;
+                  setQScope(next);
+                  if (next === 'campus') setQScopeId('all');
+                  else if (next === 'dept') setQScopeId(departments[0]?.id || '');
+                  else if (next === 'major') setQScopeId(majors[0]?.id || '');
+                  else setQScopeId(users[0]?.id || '');
+                }}
+              >
+                <option value="campus">全校公共池</option>
+                <option value="dept">院系额度池</option>
+                <option value="major">专业额度池</option>
+                <option value="user">教师个人额度</option>
+              </select>
+              {qScope !== 'campus' && (
+                <select className="text-input" value={qScopeId} onChange={(e) => setQScopeId(e.target.value)}>
+                  {qScope === 'dept' && departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                  {qScope === 'major' && majors.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  {qScope === 'user' && users.map((u) => <option key={u.id} value={u.id}>{u.displayName}</option>)}
+                </select>
+              )}
+              <select className="text-input" value={qPeriod} onChange={(e) => setQPeriod(e.target.value as TokenQuotaPeriod)}>
+                <option value="daily">每日刷新</option>
+                <option value="weekly">每周刷新</option>
+                <option value="monthly">每月刷新</option>
+              </select>
+              <input
+                type="number"
+                className="text-input"
+                min={0}
+                step={10000}
+                value={qLimit}
+                onChange={(e) => setQLimit(e.target.value)}
+                placeholder="Token 上限"
+                required
+              />
+              <button type="submit" className="btn primary sm">保存策略</button>
+            </form>
+
+            <div className="kb-table-wrap">
+              <table className="kb-table">
+                <thead>
+                  <tr>
+                    <th>范围</th>
+                    <th>周期</th>
+                    <th>已用 / 上限</th>
+                    <th>使用率</th>
+                    <th style={{ textAlign: 'right' }}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {policies.map((p) => {
+                    const ratio = p.tokenLimit > 0 ? Math.min(100, Math.round(((p.usedTokens || 0) / p.tokenLimit) * 100)) : 0;
+                    return (
+                      <tr key={p.id}>
+                        <td>{SCOPE_LABELS[p.scopeType]} · {p.scopeLabel || p.scopeId}</td>
+                        <td>{PERIOD_LABELS[p.period]}</td>
+                        <td>{fmtNum(p.usedTokens || 0)} / {fmtNum(p.tokenLimit)}</td>
+                        <td style={{ minWidth: 140 }}>
+                          <div className="campus-progress-bar">
+                            <div
+                              className={`campus-progress-fill ${ratio >= 80 ? 'warn' : ''}`}
+                              style={{ width: `${ratio}%` }}
+                            />
+                          </div>
+                          <span style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>{ratio}%</span>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="删除策略"
+                            onClick={() => void api.deleteCampusQuota(p.id).then(loadData)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="campus-panel">
+            <div className="campus-panel-title">Token 消费明细账本（最近 {ledger.length} 笔）</div>
+            <div className="kb-table-wrap">
+              <table className="kb-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>用户 / 院系</th>
+                    <th>来源</th>
+                    <th>模型</th>
+                    <th>Tokens（入/出）</th>
+                    <th>估算费用</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ledger.map((item) => (
+                    <tr key={item.id}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{item.createdAt.replace('T', ' ').slice(0, 16)}</td>
+                      <td>{item.displayName || item.username || item.userId}{item.deptName ? ` · ${item.deptName}` : ''}</td>
+                      <td><code>{item.source}</code></td>
+                      <td><code>{item.model || '—'}</code></td>
+                      <td>{fmtNum(item.totalTokens)} ({fmtNum(item.promptTokens)}/{fmtNum(item.completionTokens)})</td>
+                      <td>¥{item.estimatedCostCny.toFixed(4)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Open Tasks Monitor */}
+      {subTab === 'tasks' && (
+        <div className="campus-panel">
+          <div className="campus-panel-title">开放 API 任务监控（/api/v1/tasks · 共 {tasks.length} 条）</div>
+          <p className="campus-panel-desc">
+            展示若依等校内业务系统通过任务级开放接口提交的智能体任务进度、产物文件与 Token 消耗。
+          </p>
+          {tasks.length === 0 ? (
+            <div className="campus-empty-hint">暂无开放任务记录。外部系统向 POST /api/v1/tasks 提交任务后将实时呈现。</div>
+          ) : (
+            <div className="kb-table-wrap">
+              <table className="kb-table">
+                <thead>
+                  <tr>
+                    <th>任务标题</th>
+                    <th>助手 / 技能</th>
+                    <th>状态与阶段</th>
+                    <th>Tokens / 耗时</th>
+                    <th>产物</th>
+                    <th style={{ textAlign: 'right' }}>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tasks.map((t) => {
+                    const st = TASK_STATUS_LABELS[t.status] || { label: t.status, tone: 'neutral' };
+                    const active = !['completed', 'failed', 'timed_out', 'cancelled'].includes(t.status);
+                    return (
+                      <tr key={t.taskId}>
+                        <td>
+                          <div><strong>{t.title}</strong></div>
+                          <div style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>
+                            {t.taskId} · {t.createdAt.replace('T', ' ').slice(0, 16)}
+                          </div>
+                        </td>
+                        <td>
+                          <code>{t.botSlug}</code>
+                          {t.skillSlug && <div style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>{t.skillSlug}</div>}
+                        </td>
+                        <td>
+                          <span className={`campus-status-pill ${st.tone}`}>{st.label}</span>
+                          <div style={{ fontSize: 11.5, color: 'var(--ds-text-muted)', marginTop: 2 }}>{t.currentPhase}</div>
+                        </td>
+                        <td>
+                          {fmtNum(t.tokenStats.totalTokens)} · {(t.elapsedMs / 1000).toFixed(1)}s
+                        </td>
+                        <td>{t.artifacts.length} 份</td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {active ? (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="取消任务"
+                              onClick={() => void api.cancelCampusTask(t.taskId).then(loadData)}
+                            >
+                              <Square size={12} />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="重新执行"
+                              onClick={() => void api.retryCampusTask(t.taskId).then(loadData)}
+                            >
+                              <RotateCcw size={13} />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

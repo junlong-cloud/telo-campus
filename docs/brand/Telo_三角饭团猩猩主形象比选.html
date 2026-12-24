@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telo「三角饭团小猩猩」主形象比选（M1–M6）</title>
+  <style>
+    :root {
+      --bg: #F5F5F2;
+      --surface: #FFFFFF;
+      --subtle: #ECECE7;
+      --border: rgba(18, 20, 24, 0.09);
+      --border-strong: rgba(18, 20, 24, 0.17);
+      --text: #15171C;
+      --text-2: #525763;
+      --text-3: #7D8390;
+      --shadow: 0 1px 2px rgba(0,0,0,0.04), 0 8px 24px rgba(0,0,0,0.045);
+      --font-sans: "Plus Jakarta Sans", "DM Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    button { border: none; background: none; cursor: pointer; font: inherit; color: inherit; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(245, 245, 242, 0.9);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand-title { display: flex; align-items: center; gap: 10px; }
+    .brand-title strong { font-size: 15.5px; font-weight: 700; }
+    .brand-title span { font-size: 12.5px; color: var(--text-3); }
+
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .seg {
+      display: inline-flex;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg-btn {
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-2);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: all 140ms ease;
+    }
+    .seg-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(0,0,0,0.09);
+    }
+    .dot { width: 10px; height: 10px; border-radius: 99px; flex-shrink: 0; }
+
+    .main {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 26px 24px 56px;
+    }
+    .intro { margin-bottom: 22px; }
+    .intro h1 { margin: 0 0 6px; font-size: 23px; font-weight: 700; letter-spacing: -0.02em; }
+    .intro p { margin: 0; color: var(--text-2); max-width: 780px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 20px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: var(--shadow);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease;
+    }
+    .card:hover { transform: translateY(-3px); border-color: var(--border-strong); }
+
+    .stage {
+      position: relative;
+      padding: 24px 20px 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      min-height: 244px;
+      overflow: hidden;
+    }
+    .code-pill {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      padding: 3px 9px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      background: rgba(21, 23, 28, 0.85);
+      color: #FFFFFF;
+    }
+
+    .body {
+      padding: 18px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      flex: 1;
+    }
+    .title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .title-row h2 { margin: 0; font-size: 16px; font-weight: 700; }
+    .tag {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-2);
+      background: var(--subtle);
+      padding: 3px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .desc { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.55; }
+
+    .icon-preview-strip {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mini-icons { display: flex; align-items: flex-end; gap: 10px; }
+    .mini-item { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+    .mini-item span { font-size: 10.5px; font-family: var(--font-mono); color: var(--text-3); }
+    .mini-box { overflow: hidden; box-shadow: 0 2px 7px rgba(0,0,0,0.12); }
+
+    .btn-dl {
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .btn-dl:hover { background: var(--border); }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(14px);
+      background: #15171C;
+      color: #FFFFFF;
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 180ms ease;
+      z-index: 90;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 1040px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 680px) {
+      .grid { grid-template-columns: 1fr; }
+      .brand-title span { display: none; }
+      .main { padding: 18px 14px 40px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-title">
+        <strong>Telo「三角饭团小猩猩」主形象初选</strong>
+        <span>先定胖圆饭团体型与饱满白脸，选定后再延展整套 Bot 家族与全站主题</span>
+      </div>
+      <div class="controls">
+        <div class="seg" id="bg-bar" role="tablist" aria-label="背景底色">
+          <button type="button" class="seg-btn active" data-bg="lime"><span class="dot" style="background:#C2D422"></span>芥末青柠</button>
+          <button type="button" class="seg-btn" data-bg="banana"><span class="dot" style="background:#F8CE46"></span>奶油香蕉</button>
+          <button type="button" class="seg-btn" data-bg="coral"><span class="dot" style="background:#F26A3D"></span>暖柿橘</button>
+          <button type="button" class="seg-btn" data-bg="teal"><span class="dot" style="background:#18B394"></span>松青绿</button>
+        </div>
+        <div class="seg" id="eye-bar" role="group" aria-label="眼神切换">
+          <button type="button" class="seg-btn active" data-eye="default">各款默认</button>
+          <button type="button" class="seg-btn" data-eye="wink">俏皮眨眼</button>
+          <button type="button" class="seg-btn" data-eye="dots">双豆眼</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="intro">
+      <h1>按「三角饭团胖圆体型 + 饱满柔和白脸」重做的 6 款主形象（M1–M6）</h1>
+      <p>彻底去掉生硬尖瘦的具象 T 轮廓和多余嘴部线条，回到你截图里最讨喜的<strong>宽下摆三角饭团轮廓 + 饱满蓬松的白脸留白</strong>，只在部分款式里用极圆润的宽眉圆腮柔和带出一点点 T 的神韵。每张下方都附带 48px / 24px 缩略图标实效。</p>
+    </div>
+
+    <div class="grid" id="grid"></div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const BGS = {
+      lime:   { a: '#C3D320', b: '#AEBF15', dark: '#0E1013', soft: '#292E36', mid: '#1B1E24' },
+      banana: { a: '#FDE066', b: '#F2BE32', dark: '#141211', soft: '#3A342F', mid: '#24201D' },
+      coral:  { a: '#FA794B', b: '#E24E24', dark: '#141213', soft: '#373032', mid: '#231E20' },
+      teal:   { a: '#24C7A3', b: '#0F947B', dark: '#0E1816', soft: '#283D39', mid: '#192926' }
+    };
+
+    const MODELS = [
+      {
+        id: 'M1',
+        title: '经典饭团 · 饱满双瓣脸',
+        tag: '最忠实参考图魂',
+        defaultEye: 'wink',
+        desc: '纯正宽下摆三角饭团身形，无突兀耳朵，脸部是非常饱满圆润的“眼罩 + 胖腮”白区，一眼就是你截图里的憨萌高级感。'
+      },
+      {
+        id: 'M2',
+        title: '圆润胖 T · 含蓄软萌脸',
+        tag: '柔润藏 T · 绝不尖瘦',
+        defaultEye: 'wink',
+        desc: '同样是饱满三角饭团，把白脸微微调成“上眉稍宽、下腮依然超胖圆”的软萌云团感——第一眼是胖猩猩，细看有圆润的 T 韵味。'
+      },
+      {
+        id: 'M3',
+        title: '糯米饭团 · 贴耳乖萌版',
+        tag: '软糯亲和度最高',
+        defaultEye: 'dots',
+        desc: '三角饭团轮廓更矮胖圆润，两侧紧贴一对极克制的小半圆耳，配干净极简双豆眼和大面积纯白圆脸留白，像 Jellycat 极简矢量版。'
+      },
+      {
+        id: 'M4',
+        title: '微斜好奇 · 动态饭团',
+        tag: '做 App 图标最灵动',
+        defaultEye: 'pills',
+        desc: '整个三角饭团轻轻歪头 7° 探出，饱满圆润的白脸配两颗略偏右上的竖胶囊眼，不画手脚也自带“探头听你说话”的陪伴感。'
+      },
+      {
+        id: 'M5',
+        title: '折臂酷潮 · 极简插画饭团',
+        tag: '参考图同款一笔折臂',
+        defaultEye: 'wink',
+        desc: '保留你参考图胸前那笔神来之笔的白色折臂轮廓线，搭配更饱满圆润的饭团肩线与丰满白脸，潮酷又极简。'
+      },
+      {
+        id: 'M6',
+        title: '柔光微立体 · 旗舰圆饭团',
+        tag: '苹果原生软件质感',
+        defaultEye: 'dots',
+        desc: '同样的极简三角饭团与饱满白脸，用深邃暖炭灰柔光渐层取代纯黑，配温润奶油白面颊与极细头顶柔光，放进桌面高级感拉满。'
+      }
+    ];
+
+    // Plump Onigiri / Rice-Ball Ape Body Silhouettes on 160x160 canvas (generous wide triangular base + cozy dome top)
+    const ONIGIRI_CLASSIC = 'M 80 26 C 105 26 121 44 132 74 C 143 104 154 130 154 156 V 170 H 6 V 156 C 6 130 17 104 28 74 C 39 44 55 26 80 26 Z';
+    // Extra plump wide onigiri rice-ball for M3 / M6
+    const ONIGIRI_CHUBBY = 'M 80 32 C 108 32 125 50 137 80 C 148 108 156 132 156 156 V 170 H 4 V 156 C 4 132 12 108 23 80 C 35 50 52 32 80 32 Z';
+
+    // === PLUMP FULL WHITE FACES — ALL SNUGLY FRAMED INSIDE THE BLACK RICE-BALL HOOD (ZERO OVERHANG!) ===
+    // 1. Reference-faithful plump double-puff gorilla face (narrower brow pill + BIG FULL chubby round cheeks below)
+    const FACE_PEAR_FULL = 'M 59 56 H 101 C 110 56 115 62.5 115 70.5 C 115 75.5 112.5 79.5 108.5 82 C 116.5 87.5 120.5 96 119.5 106.5 C 118 120 106 127 80 127 C 54 127 42 120 40.5 106.5 C 39.5 96 43.5 87.5 51.5 82 C 47.5 79.5 45 75.5 45 70.5 C 45 62.5 50 56 59 56 Z';
+
+    // 2. Plump Soft Pillow-T face (generous dark fur margin all around! Brow w=64, plump lower muzzle w=52 — soft subtle T hint, super cute & full!)
+    const FACE_SOFT_T = 'M 57 58 H 103 C 111.5 58 116 64 116 72 C 116 80 111.5 85.5 104 86.8 C 106 91 107 96.5 106 104 C 104.5 117.5 95.5 125 80 125 C 64.5 125 55.5 117.5 54 104 C 53 96.5 54 91 56 86.8 C 48.5 85.5 44 80 44 72 C 44 64 48.5 58 57 58 Z';
+
+    // 3. Super lush rounded bean-cloud face (extra soft unified chubby curve for M3)
+    const FACE_BEAN_FULL = 'M 58 59 H 102 C 112 59 117 65.5 117 74 C 117 80.5 114 85 110.5 87.5 C 114.5 92.5 116 99 114.5 107.5 C 112 119.5 101 126 80 126 C 59 126 48 119.5 45.5 107.5 C 44 99 45.5 92.5 49.5 87.5 C 46 85 43 80.5 43 74 C 43 65.5 48 59 58 59 Z';
+
+    let uid = 1;
+
+    function renderEyes(mode, ink, y = 71, shiftX = 0) {
+      if (mode === 'wink') {
+        return `
+          <ellipse cx="${64 + shiftX}" cy="${y}" rx="5.6" ry="7.4" fill="${ink}" />
+          <path d="M ${101 + shiftX} ${y - 4.8} L ${92 + shiftX} ${y} L ${101 + shiftX} ${y + 4.8}" stroke="${ink}" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+        `;
+      }
+      if (mode === 'pills') {
+        return `
+          <rect x="${61 + shiftX}" y="${y - 7.8}" width="9.2" height="15.4" rx="4.6" fill="${ink}" />
+          <rect x="${92 + shiftX}" y="${y - 7.8}" width="9.2" height="15.4" rx="4.6" fill="${ink}" />
+        `;
+      }
+      // dots (ultra-clean minimal Jellycat-editorial bead eyes, NO mouth!)
+      return `
+        <circle cx="${64 + shiftX}" cy="${y}" r="6.2" fill="${ink}" />
+        <circle cx="${96 + shiftX}" cy="${y}" r="6.2" fill="${ink}" />
+      `;
+    }
+
+    function renderModelSvg(modelId, bgId, eyeOverride, size = 216, isIconCrop = false) {
+      const pal = BGS[bgId] || BGS.lime;
+      const model = MODELS.find(m => m.id === modelId) || MODELS[0];
+      const eyeMode = eyeOverride === 'default' ? model.defaultEye : eyeOverride;
+      const u = 'og' + (uid++);
+      const dark = pal.dark;
+      const white = '#FFFFFF';
+      const cream = '#FCFBF7';
+
+      const bgFill = `<defs>
+        <linearGradient id="${u}_bg" x1="12" y1="8" x2="148" y2="156" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="${pal.a}"/><stop offset="100%" stop-color="${pal.b}"/>
+        </linearGradient>
+        <radialGradient id="${u}_fur" cx="42%" cy="22%" r="76%">
+          <stop offset="0%" stop-color="${pal.soft}"/>
+          <stop offset="52%" stop-color="${pal.mid}"/>
+          <stop offset="100%" stop-color="${dark}"/>
+        </radialGradient>
+        <linearGradient id="${u}_face" x1="0" y1="54" x2="0" y2="128" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#FFFFFF"/>
+          <stop offset="100%" stop-color="#F2EFE7"/>
+        </linearGradient>
+      </defs>`;
+
+      let charSvg = '';
+
+      if (modelId === 'M1') {
+        // Pure Reference-Soul Onigiri Gorilla (plump triangular rice-ball, full double-puff white face, zero ears, zero mouth!)
+        charSvg = `
+          <g transform="translate(0, 6)">
+            <path d="${ONIGIRI_CLASSIC}" fill="${dark}" />
+            <path d="${FACE_PEAR_FULL}" fill="${white}" />
+            ${renderEyes(eyeMode, dark, 71, 0)}
+          </g>
+        `;
+      } else if (modelId === 'M2') {
+        // Plump Onigiri + Soft Fat Cloud-T White Face (subtle, lush, never skinny!)
+        charSvg = `
+          <g transform="translate(0, 6)">
+            <path d="${ONIGIRI_CLASSIC}" fill="${dark}" />
+            <path d="${FACE_SOFT_T}" fill="${white}" />
+            ${renderEyes(eyeMode, dark, 72, 0)}
+          </g>
+        `;
+      } else if (modelId === 'M3') {
+        // Extra Chubby Rice-Ball + Subtle Tucked Rounded Mini Ears + Lush Bean-Cloud Face
+        charSvg = `
+          <g transform="translate(0, 5)">
+            <circle cx="37" cy="74" r="13.5" fill="${dark}" />
+            <circle cx="123" cy="74" r="13.5" fill="${dark}" />
+            <path d="${ONIGIRI_CHUBBY}" fill="${dark}" />
+            <path d="${FACE_BEAN_FULL}" fill="${cream}" />
+            ${renderEyes(eyeMode, dark, 73, 0)}
+          </g>
+        `;
+      } else if (modelId === 'M4') {
+        // Playful Tilted Peeking Onigiri + Soft Plump Face (snugly framed inside dark head, zero overhang!)
+        charSvg = `
+          <g transform="translate(76, 94) rotate(7) translate(-80, -88)">
+            <path d="${ONIGIRI_CLASSIC}" fill="${dark}" />
+            <path d="${FACE_SOFT_T}" fill="${white}" />
+            ${renderEyes(eyeMode, dark, 72, 3)}
+          </g>
+        `;
+      } else if (modelId === 'M5') {
+        // Reference-Homage Onigiri + Crisp Single-Stroke Folded Arm Line + Full Plump White Face
+        charSvg = `
+          <g transform="translate(0, 4)">
+            <path d="${ONIGIRI_CLASSIC}" fill="${dark}" />
+            <path d="${FACE_PEAR_FULL}" fill="${white}" />
+            ${renderEyes(eyeMode, dark, 71, 0)}
+            <path d="M 60 156 L 69 135 L 82 141 L 91 131 L 106 144 C 114 146 123 145 130 143" stroke="${white}" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+          </g>
+        `;
+      } else {
+        // M6: Soft Dimensional Flagship Charcoal Onigiri + Warm Cream Lush Face (smooth radial fur glow, no harsh cap line)
+        charSvg = `
+          <g transform="translate(0, 5)">
+            <path d="${ONIGIRI_CHUBBY}" transform="translate(3, 6)" fill="#000000" opacity="0.14" />
+            <circle cx="35" cy="75" r="12.5" fill="url(#${u}_fur)" />
+            <circle cx="125" cy="75" r="12.5" fill="url(#${u}_fur)" />
+            <path d="${ONIGIRI_CHUBBY}" fill="url(#${u}_fur)" />
+            <path d="${FACE_SOFT_T}" transform="translate(0, 2.2)" fill="#000000" opacity="0.15" />
+            <path d="${FACE_SOFT_T}" fill="url(#${u}_face)" />
+            ${renderEyes(eyeMode, dark, 73, 0)}
+            ${eyeMode === 'dots' ? '<circle cx="62" cy="70.5" r="2" fill="#FFFFFF"/><circle cx="94" cy="70.5" r="2" fill="#FFFFFF"/>' : ''}
+          </g>
+        `;
+      }
+
+      const bgRect = isIconCrop ? `<rect width="160" height="160" fill="url(#${u}_bg)" />` : '';
+      return `<svg width="${size}" height="${size}" viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;width:${size}px;height:${size}px">${bgFill}${bgRect}${charSvg}</svg>`;
+    }
+
+    const state = { bg: 'lime', eye: 'default' };
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(window.__tt);
+      window.__tt = setTimeout(() => t.classList.remove('show'), 1800);
+    }
+
+    function downloadSvg(id) {
+      const raw = renderModelSvg(id, state.bg, state.eye, 512, true);
+      const blob = new Blob([raw], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `telo-onigiri-ape-${id}-${state.bg}.svg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${id} 矢量文件`);
+    }
+
+    function render() {
+      const pal = BGS[state.bg];
+      document.querySelectorAll('#bg-bar .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.bg === state.bg));
+      document.querySelectorAll('#eye-bar .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.eye === state.eye));
+
+      const grid = document.getElementById('grid');
+      grid.innerHTML = MODELS.map(m => `
+        <article class="card">
+          <div class="stage" style="background:linear-gradient(145deg, ${pal.a}, ${pal.b})">
+            <span class="code-pill">${m.id}</span>
+            ${renderModelSvg(m.id, state.bg, state.eye, 218, false)}
+          </div>
+          <div class="body">
+            <div class="title-row">
+              <h2>${m.title}</h2>
+              <span class="tag">${m.tag}</span>
+            </div>
+            <p class="desc">${m.desc}</p>
+            <div class="icon-preview-strip">
+              <div class="mini-icons">
+                <div class="mini-item">
+                  <div class="mini-box" style="width:48px;height:48px;border-radius:12px">${renderModelSvg(m.id, state.bg, state.eye, 48, true)}</div>
+                  <span>48px</span>
+                </div>
+                <div class="mini-item">
+                  <div class="mini-box" style="width:28px;height:28px;border-radius:7px">${renderModelSvg(m.id, state.bg, state.eye, 28, true)}</div>
+                  <span>28px</span>
+                </div>
+                <div class="mini-item">
+                  <div class="mini-box" style="width:18px;height:18px;border-radius:4px">${renderModelSvg(m.id, state.bg, state.eye, 18, true)}</div>
+                  <span>18px</span>
+                </div>
+              </div>
+              <button type="button" class="btn-dl" data-dl="${m.id}">导出 SVG</button>
+            </div>
+          </div>
+        </article>
+      `).join('');
+
+      grid.querySelectorAll('[data-dl]').forEach(btn => {
+        btn.addEventListener('click', () => downloadSvg(btn.dataset.dl));
+      });
+    }
+
+    document.querySelectorAll('#bg-bar .seg-btn').forEach(b => b.addEventListener('click', () => { state.bg = b.dataset.bg; render(); }));
+    document.querySelectorAll('#eye-bar .seg-btn').forEach(b => b.addEventListener('click', () => { state.eye = b.dataset.eye; render(); }));
+
+    render();
+  </script>
+</body>
+</html>
