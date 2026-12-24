@@ -26,6 +26,8 @@ export interface StartManagedRunOptions {
   execute: (ctx: ManagedRunContext) => Promise<void>;
   /** Triggered only on explicit user abort (never on HTTP disconnect). */
   onAbort?: () => void;
+  /** Idempotent lifecycle cleanup triggered once on finalize (done/error/aborted including queued abort) or closeAll. */
+  onCleanup?: () => void;
 }
 
 interface ManagedRunRecord {
@@ -46,7 +48,9 @@ interface ManagedRunRecord {
   events: BufferedSseEvent[];
   subscribers: Set<Response>;
   aborted: boolean;
+  cleanedUp: boolean;
   onAbort?: () => void;
+  onCleanup?: () => void;
   execute: (ctx: ManagedRunContext) => Promise<void>;
   cleanupTimer?: NodeJS.Timeout;
 }
@@ -164,13 +168,25 @@ export class BackgroundRunManager {
     }
   }
 
+  private invokeCleanupOnce(run: ManagedRunRecord): void {
+    if (run.cleanedUp) return;
+    run.cleanedUp = true;
+    try {
+      run.onCleanup?.();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
   private finalizeRun(run: ManagedRunRecord, finalStatus: 'done' | 'error' | 'aborted'): void {
     if (run.status === 'done' || run.status === 'error' || run.status === 'aborted') {
+      this.invokeCleanupOnce(run);
       return;
     }
     run.status = finalStatus;
     run.queuePosition = 0;
     run.finishedAt = Date.now();
+    this.invokeCleanupOnce(run);
 
     const activeSet = this.activeRunIdsByUser.get(run.userKey);
     if (activeSet) {
@@ -288,7 +304,9 @@ export class BackgroundRunManager {
       events: [],
       subscribers: new Set<Response>(),
       aborted: false,
+      cleanedUp: false,
       onAbort: opts.onAbort,
+      onCleanup: opts.onCleanup,
       execute: opts.execute
     };
 
@@ -437,6 +455,7 @@ export class BackgroundRunManager {
           // ignore
         }
       }
+      this.invokeCleanupOnce(run);
       for (const sub of run.subscribers) {
         if (!sub.writableEnded) {
           try {

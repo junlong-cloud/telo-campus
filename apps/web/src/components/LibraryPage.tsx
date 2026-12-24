@@ -99,31 +99,40 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
   const [loadingDocRead, setLoadingDocRead] = useState(false);
   const [readingDocTitle, setReadingDocTitle] = useState('');
   const [readingDocKbId, setReadingDocKbId] = useState<string | null>(null);
+  const [kbFilesError, setKbFilesError] = useState<string | null>(null);
+  const [kbFilesReloadTick, setKbFilesReloadTick] = useState(0);
 
+  const docReadSeqRef = useRef(0);
   const pendingReadTargetRef = useRef<{ kbId: string | null; docName: string } | null>(null);
   const autoRebuiltOfficialRef = useRef<Set<string>>(new Set());
 
   const openKbDocReader = useCallback(
     async (kbId: string, file: KbFileDTO) => {
+      const reqSeq = ++docReadSeqRef.current;
       setReadingDocKbId(kbId);
       setReadingDocTitle(file.name);
       setReadingDoc(null);
       setLoadingDocRead(true);
       try {
         const res = await api.getKbFileContent(kbId, file.id);
+        if (reqSeq !== docReadSeqRef.current) return;
         setReadingDoc(res);
       } catch (err) {
+        if (reqSeq !== docReadSeqRef.current) return;
         onNotify(err instanceof ApiError ? err.message : '读取知识库文档失败', 'error');
         setReadingDocTitle('');
         setReadingDocKbId(null);
       } finally {
-        setLoadingDocRead(false);
+        if (reqSeq === docReadSeqRef.current) {
+          setLoadingDocRead(false);
+        }
       }
     },
     [onNotify]
   );
 
   const closeKbDocReader = useCallback(() => {
+    docReadSeqRef.current += 1;
     setReadingDoc(null);
     setLoadingDocRead(false);
     setReadingDocTitle('');
@@ -198,11 +207,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     if (!activeKbId || !activeKbExists) return;
     let cancelled = false;
     setLoadingKbFiles(true);
+    setKbFilesError(null);
     api
       .listKbFiles(activeKbId)
       .then((res) => {
         if (cancelled) return;
         setKbFiles(res.files || []);
+        setKbFilesError(null);
         if (res.knowledgeBase) {
           setActiveKbFresh(res.knowledgeBase);
         }
@@ -225,8 +236,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
           consumeInitialTargetRef.current?.();
         }
       })
-      .catch(() => {
-        if (!cancelled) setKbFiles([]);
+      .catch((err) => {
+        if (!cancelled) {
+          setKbFilesError(err instanceof ApiError ? err.message : '加载知识库文档列表失败，请稍后重试');
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingKbFiles(false);
@@ -234,7 +247,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeKbId, activeKbExists, initialReadDocName]);
+  }, [activeKbId, activeKbExists, initialReadDocName, kbFilesReloadTick]);
 
   const baseActiveKb = activeKbId ? knowledgeBases.find((k) => k.id === activeKbId) || null : null;
   const activeKb =
@@ -702,6 +715,21 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 <Loader2 size={15} className="spin" />
                 <span>正在加载知识文档…</span>
               </div>
+            ) : kbFilesError ? (
+              <div className="telo-empty-card" role="alert" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ds-error)' }}>
+                  <AlertTriangle size={15} />
+                  <span>{kbFilesError}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setKbFilesReloadTick((n) => n + 1)}
+                >
+                  <RefreshCw size={13} />
+                  重新加载
+                </button>
+              </div>
             ) : filteredKbFiles.length === 0 ? (
               <div className="telo-empty-card">
                 {fileSearch.trim()
@@ -779,10 +807,17 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                                 className="icon-btn sm danger"
                                 title="删除文件"
                                 onClick={async () => {
-                                  await api.deleteKbFile(activeKb.id, f.id);
-                                  setKbFiles((prev) => prev.filter((x) => x.id !== f.id));
-                                  await onRefreshKbs();
-                                  onNotify(`已从知识库移除「${f.name}」`);
+                                  if (!window.confirm(`确定要从知识库「${activeKb.name}」中删除文档「${f.name}」吗？此操作不可恢复。`)) {
+                                    return;
+                                  }
+                                  try {
+                                    await api.deleteKbFile(activeKb.id, f.id);
+                                    setKbFiles((prev) => prev.filter((x) => x.id !== f.id));
+                                    await onRefreshKbs();
+                                    onNotify(`已从知识库移除「${f.name}」`);
+                                  } catch (err) {
+                                    onNotify(err instanceof ApiError ? err.message : '删除知识库文档失败', 'error');
+                                  }
                                 }}
                               >
                                 <Trash2 size={13} />

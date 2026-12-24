@@ -31,7 +31,13 @@ import {
 } from './bots.js';
 import { listAccessibleKbIdsForUser } from './kb.js';
 import { getUserSettings } from './settings.js';
-import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
+import {
+  recordAiAuditLog,
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
+} from './campus-org.js';
 import {
   computeNextRunHint,
   computeNextRunHintFromConfig,
@@ -44,7 +50,7 @@ import {
 } from './scheduled.js';
 import { makeSummary, makeWikiSlug, saveWikiRevision, stripMarkdownToPlain } from './library.js';
 import type { HarnessGuard } from './harness.js';
-import type { PiRuntimeManager } from './pi-runtime.js';
+import { getPartialTokenStatsFromError, type PiRuntimeManager } from './pi-runtime.js';
 
 export const TELO_CHIEF_TOOL_NAMES = [
   'list_workspace_resources',
@@ -2023,8 +2029,13 @@ export async function executeRetryDelegationStep(opts: {
     };
   }
 
-  // Enforce campus Token quota pool before retrying
-  const tokenQuota = checkTokenQuotaForUser(appDb, user);
+  // Enforce campus Token quota pool atomically before retrying
+  const retrySource = scopeType === 'channel' ? 'web_channel_retry' : 'web_session_retry';
+  const tokenQuota = reserveTokenQuotaForUser(appDb, user, {
+    deptId: user.deptId ?? null,
+    majorId: user.majorId ?? null,
+    source: retrySource
+  });
   if (!tokenQuota.allowed) {
     recordAiAuditLog(appDb, {
       tenantId: user.tenantId,
@@ -2033,7 +2044,7 @@ export async function executeRetryDelegationStep(opts: {
       majorId: user.majorId ?? null,
       actorName: user.displayName,
       action: 'quota_blocked',
-      targetType: scopeType === 'channel' ? 'web_channel_retry' : 'web_session_retry',
+      targetType: retrySource,
       targetId: scopeId,
       status: 'blocked',
       summary: tokenQuota.reason || 'Token 配额超限拦截'
@@ -2043,12 +2054,21 @@ export async function executeRetryDelegationStep(opts: {
       body: { ok: false, step: existing, error: tokenQuota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' }
     };
   }
+  let pendingReservationId = tokenQuota.reservationId;
+  const releasePendingReservation = () => {
+    if (!pendingReservationId) return;
+    const id = pendingReservationId;
+    pendingReservationId = undefined;
+    releaseTokenQuotaReservation(appDb, id);
+  };
 
+  try {
   ensureTenantDefaultBots(appDb, user.tenantId);
   const targetBot =
     getBotByIdOrSlug(appDb, user.tenantId, existing.targetBotId) ||
     getBotByIdOrSlug(appDb, user.tenantId, existing.targetBot);
   if (!targetBot) {
+    releasePendingReservation();
     return {
       httpStatus: 404,
       body: { ok: false, step: existing, error: `未找到目标专家「${existing.targetBotName}」` }
@@ -2162,17 +2182,18 @@ export async function executeRetryDelegationStep(opts: {
 
     const durationMs = Date.now() - startedAtMs;
     if ((subOutcome.tokenStats?.promptTokens || 0) + (subOutcome.tokenStats?.completionTokens || 0) > 0) {
-      recordTokenUsageLedger(appDb, {
+      settleTokenQuotaReservation(appDb, pendingReservationId, {
         tenantId: user.tenantId,
         userId: user.id,
         deptId: user.deptId ?? null,
         majorId: user.majorId ?? null,
         runId: subOutcome.runId || null,
-        source: scopeType === 'channel' ? 'web_channel' : 'web_session',
+        source: retrySource,
         model: subOutcome.model || resolvedModel,
         promptTokens: Number(subOutcome.tokenStats?.promptTokens ?? 0),
         completionTokens: Number(subOutcome.tokenStats?.completionTokens ?? 0)
       });
+      pendingReservationId = undefined;
     }
 
     const cleanContent = String(subOutcome.content || '').trim();
@@ -2341,6 +2362,35 @@ export async function executeRetryDelegationStep(opts: {
       }
     };
   } catch (err) {
+    const partial = getPartialTokenStatsFromError(err);
+    if (partial && partial.promptTokens + partial.completionTokens > 0) {
+      if (pendingReservationId) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          runId: partial.runId || null,
+          source: retrySource,
+          model: partial.model || resolvedModel,
+          promptTokens: partial.promptTokens,
+          completionTokens: partial.completionTokens
+        });
+        pendingReservationId = undefined;
+      } else {
+        recordTokenUsageLedger(appDb, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          runId: partial.runId || null,
+          source: retrySource,
+          model: partial.model || resolvedModel,
+          promptTokens: partial.promptTokens,
+          completionTokens: partial.completionTokens
+        });
+      }
+    }
     const durationMs = Date.now() - startedAtMs;
     const errMsg = err instanceof Error ? err.message : String(err);
     const failedStep = finishDelegationStep(appDb, stepId, {
@@ -2365,5 +2415,8 @@ export async function executeRetryDelegationStep(opts: {
         error: `单步重试失败：${errMsg}`
       }
     };
+  }
+  } finally {
+    releasePendingReservation();
   }
 }

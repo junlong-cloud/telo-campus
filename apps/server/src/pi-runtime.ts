@@ -107,7 +107,7 @@ import {
   type HarnessBudgetConfig
 } from './harness.js';
 import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser, mirrorBotRowById } from './bots.js';
-import { isCampusResourceAuthorizedForUser } from './campus-org.js';
+import { isCampusResourceAuthorizedForUser, recordTokenUsageLedger } from './campus-org.js';
 import {
   buildTeloChiefTools,
   ensureBotDmChannel,
@@ -330,6 +330,31 @@ function resolveLiveModelTokenUsage(
     completionTokens,
     totalTokens: promptTokens + completionTokens,
     model
+  };
+}
+
+export interface PartialTokenStatsAttachment {
+  promptTokens: number;
+  completionTokens: number;
+  model?: string;
+  runId?: string;
+}
+
+export function getPartialTokenStatsFromError(err: unknown): PartialTokenStatsAttachment | null {
+  if (!err || typeof err !== 'object') return null;
+  const raw = err as {
+    partialTokenStats?: TokenStatsDTO;
+    partialModel?: string;
+    partialRunId?: string;
+  };
+  const promptTokens = Math.max(0, Math.floor(Number(raw.partialTokenStats?.promptTokens || 0)));
+  const completionTokens = Math.max(0, Math.floor(Number(raw.partialTokenStats?.completionTokens || 0)));
+  if (promptTokens + completionTokens <= 0) return null;
+  return {
+    promptTokens,
+    completionTokens,
+    model: typeof raw.partialModel === 'string' && raw.partialModel ? raw.partialModel : undefined,
+    runId: typeof raw.partialRunId === 'string' && raw.partialRunId ? raw.partialRunId : undefined
   };
 }
 
@@ -3530,6 +3555,7 @@ export class PiRuntimeManager {
               );
             }
 
+            let subTokensBooked = false;
             try {
               const subOutcome = await this.runSessionTurn({
                 user,
@@ -3685,6 +3711,22 @@ export class PiRuntimeManager {
               });
 
               const finalSubOutcome = subOutcome;
+              const subPromptTokens = Math.max(0, Math.floor(Number(finalSubOutcome.tokenStats?.promptTokens || 0)));
+              const subCompletionTokens = Math.max(0, Math.floor(Number(finalSubOutcome.tokenStats?.completionTokens || 0)));
+              if (subPromptTokens + subCompletionTokens > 0) {
+                recordTokenUsageLedger(this.appDb, {
+                  tenantId: user.tenantId,
+                  userId: user.id,
+                  deptId: user.deptId ?? null,
+                  majorId: user.majorId ?? null,
+                  runId: finalSubOutcome.runId || null,
+                  source: 'delegate_subrun',
+                  model: finalSubOutcome.model || targetModel,
+                  promptTokens: subPromptTokens,
+                  completionTokens: subCompletionTokens
+                });
+                subTokensBooked = true;
+              }
               if (finalSubOutcome.errorCode || finalSubOutcome.errorMessage) {
                 throw new Error(finalSubOutcome.errorMessage || `委派执行未完成（${finalSubOutcome.errorCode}）`);
               }
@@ -3850,6 +3892,23 @@ export class PiRuntimeManager {
                 }
               };
             } catch (err) {
+              if (!subTokensBooked) {
+                const partial = getPartialTokenStatsFromError(err);
+                if (partial && partial.promptTokens + partial.completionTokens > 0) {
+                  recordTokenUsageLedger(this.appDb, {
+                    tenantId: user.tenantId,
+                    userId: user.id,
+                    deptId: user.deptId ?? null,
+                    majorId: user.majorId ?? null,
+                    runId: partial.runId || null,
+                    source: 'delegate_subrun',
+                    model: partial.model || targetModel,
+                    promptTokens: partial.promptTokens,
+                    completionTokens: partial.completionTokens
+                  });
+                  subTokensBooked = true;
+                }
+              }
               const durationMs = Date.now() - subStart;
               const errMsg = err instanceof Error ? err.message : String(err);
               if (targetChannelId && !isSameParentChannel) {
@@ -6961,6 +7020,20 @@ export class PiRuntimeManager {
     } catch (err) {
       finalStatus = agent.signal?.aborted ? 'aborted' : 'error';
       runError = err instanceof Error ? err.message : String(err);
+      if (
+        err &&
+        typeof err === 'object' &&
+        (tokenStats.promptTokens || 0) + (tokenStats.completionTokens || 0) > 0
+      ) {
+        const enriched = err as {
+          partialTokenStats?: TokenStatsDTO;
+          partialModel?: string;
+          partialRunId?: string;
+        };
+        enriched.partialTokenStats = { ...tokenStats };
+        enriched.partialModel = effectiveModelId;
+        enriched.partialRunId = runId;
+      }
       throw err;
     } finally {
       if (parentSignal) {
@@ -7217,6 +7290,13 @@ export class PiRuntimeManager {
       model: actualModel
     });
 
+    const returnEmptyWithUsage = (): { text: string; usedModel: string; tokenUsage: MiniTaskTokenUsage } | null => {
+      if (totalPromptTokens + totalCompletionTokens > 0) {
+        return { text: '', usedModel: actualModel, tokenUsage: buildUsage() };
+      }
+      return null;
+    };
+
     try {
       if (this.forcedThinkingMiniModels.has(modelCacheKey)) {
         const direct = await sendOnce(false, forcedThinkingTokens, forcedThinkingTimeout);
@@ -7224,7 +7304,7 @@ export class PiRuntimeManager {
         if (direct.ok && direct.text) {
           return { text: direct.text, usedModel: actualModel, tokenUsage: buildUsage() };
         }
-        return null;
+        return returnEmptyWithUsage();
       }
 
       const first = await sendOnce(true, opts.maxTokens, opts.timeoutMs);
@@ -7248,9 +7328,9 @@ export class PiRuntimeManager {
           return { text: retry.text, usedModel: actualModel, tokenUsage: buildUsage() };
         }
       }
-      return null;
+      return returnEmptyWithUsage();
     } catch {
-      return null;
+      return returnEmptyWithUsage();
     }
   }
 
@@ -7287,7 +7367,7 @@ export class PiRuntimeManager {
     return {
       enhanced,
       usedModel: `${fallbackModel} (structured-fallback)`,
-      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+      tokenUsage: live?.tokenUsage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
     };
   }
 
@@ -7335,6 +7415,18 @@ export class PiRuntimeManager {
       maxTokens: 64,
       timeoutMs: 8000
     });
+    if (live?.tokenUsage && live.tokenUsage.promptTokens + live.tokenUsage.completionTokens > 0) {
+      recordTokenUsageLedger(this.appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        source: 'auto_title',
+        model: live.tokenUsage.model || live.usedModel,
+        promptTokens: live.tokenUsage.promptTokens,
+        completionTokens: live.tokenUsage.completionTokens
+      });
+    }
     if (live?.text) {
       const firstLine =
         live.text
@@ -7427,7 +7519,7 @@ export class PiRuntimeManager {
       return { prediction: '', usedModel: 'unavailable', tokenUsage: live.tokenUsage };
     }
 
-    return { prediction: '', usedModel: 'unavailable', tokenUsage: zeroUsage };
+    return { prediction: '', usedModel: 'unavailable', tokenUsage: live?.tokenUsage ?? zeroUsage };
   }
 
   /**
@@ -7671,6 +7763,18 @@ export class PiRuntimeManager {
         maxTokens: 450,
         timeoutMs: 7500
       });
+      if (live?.tokenUsage && live.tokenUsage.promptTokens + live.tokenUsage.completionTokens > 0) {
+        recordTokenUsageLedger(this.appDb, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          source: 'memory_extract',
+          model: live.tokenUsage.model || live.usedModel,
+          promptTokens: live.tokenUsage.promptTokens,
+          completionTokens: live.tokenUsage.completionTokens
+        });
+      }
       const rawText = live?.text || '';
 
       if (!rawText) return null;

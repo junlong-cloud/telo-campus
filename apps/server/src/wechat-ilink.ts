@@ -20,7 +20,7 @@ import {
   reserveTokenQuotaForUser,
   settleTokenQuotaReservation
 } from './campus-org.js';
-import type { PiRuntimeManager } from './pi-runtime.js';
+import { getPartialTokenStatsFromError, type PiRuntimeManager } from './pi-runtime.js';
 
 const DEFAULT_ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com';
 const ILINK_CHANNEL_VERSION = '1.0.3';
@@ -756,9 +756,10 @@ export class WeChatILinkManager {
     let pendingReservationId = quota.reservationId;
 
     let sessionId: string | undefined;
+    let modelId = (botRow.model || '').trim();
     try {
       const settings = getUserSettings(this.appDb, ownerUser.id);
-      const modelId = (botRow.model || '').trim() || settings.defaultModel || '';
+      modelId = modelId || settings.defaultModel || '';
       const selectedKbIds = parseJsonStringArray(botRow.selected_kb_ids_json);
       const now = new Date().toISOString();
 
@@ -927,6 +928,21 @@ export class WeChatILinkManager {
         sessionId
       });
     } catch (err) {
+      const partial = getPartialTokenStatsFromError(err);
+      if (partial && partial.promptTokens + partial.completionTokens > 0) {
+        settleTokenQuotaReservation(this.appDb, pendingReservationId, {
+          tenantId: ownerUser.tenantId,
+          userId: ownerUser.id,
+          deptId: ownerUser.deptId ?? null,
+          majorId: ownerUser.majorId ?? null,
+          runId: partial.runId || null,
+          source: 'wechat_ilink',
+          model: partial.model || modelId,
+          promptTokens: partial.promptTokens,
+          completionTokens: partial.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
       const errMsg = err instanceof Error ? err.message : '微信回复处理失败';
       this.recordLog({
         tenantId: botRow.tenant_id,

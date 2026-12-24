@@ -138,6 +138,7 @@ export interface WorkingStatusBarProps {
   steps?: CollabProgressStepDTO[];
   placement?: 'inline' | 'top';
   compact?: boolean;
+  startedAt?: number;
 }
 
 const StepStatusIcon: React.FC<{ status: CollabProgressStepDTO['status'] }> = ({ status }) => {
@@ -161,20 +162,25 @@ export const WorkingStatusBar: React.FC<WorkingStatusBarProps> = ({
   activeActionLabel = null,
   steps = [],
   placement = 'inline',
-  compact = false
+  compact = false,
+  startedAt
 }) => {
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const computeInitialElapsed = () =>
+    startedAt && Number.isFinite(startedAt) ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
+  const [elapsedSec, setElapsedSec] = useState(computeInitialElapsed);
   const [phraseIdx, setPhraseIdx] = useState(0);
 
-  // Reset elapsed counter & pick a fresh starting phrase whenever a new run becomes active
+  // Sync elapsed counter from startedAt (or reset to 0) whenever a run becomes active or switches
   useEffect(() => {
     if (!active) {
       setElapsedSec(0);
       return;
     }
-    setElapsedSec(0);
+    setElapsedSec(
+      startedAt && Number.isFinite(startedAt) ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+    );
     setPhraseIdx(0);
-  }, [active]);
+  }, [active, startedAt]);
 
   // Live 1-second timer (pauses cleanly when waiting for user confirmation/approval)
   useEffect(() => {

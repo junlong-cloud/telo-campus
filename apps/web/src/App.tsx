@@ -199,7 +199,71 @@ export const App: React.FC = () => {
     }
   }, []);
   const [embedAuthExpiredReason, setEmbedAuthExpiredReason] = useState<string | null>(null);
+  const [embedRefreshing, setEmbedRefreshing] = useState(false);
   const embedAuthNotifiedRef = useRef(false);
+  const embedFrameAncestorsRef = useRef<string[]>([]);
+  const embedRefreshTimerRef = useRef<number | null>(null);
+  const lastUnauthorizedToastAtRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (embedRefreshTimerRef.current) {
+        window.clearTimeout(embedRefreshTimerRef.current);
+        embedRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const resolveEmbedTargetOrigin = useCallback((): string => {
+    const ancestors = embedFrameAncestorsRef.current;
+    const matchesPattern = (origin: string, pattern: string): boolean => {
+      const normOrigin = origin.toLowerCase();
+      const normPat = pattern.trim().replace(/\/+$/, '').toLowerCase();
+      if (!normPat) return false;
+      if (normOrigin === normPat) return true;
+      const wildcard = /^(https?:)\/\/\*\.([a-z0-9-]+(?:\.[a-z0-9-]+)+)(:\d+)?$/i.exec(normPat);
+      if (!wildcard) return false;
+      try {
+        const parsed = new URL(normOrigin);
+        const expectedPort = (wildcard[3] || '').replace(/^:/, '');
+        const actualPort = parsed.port || '';
+        return (
+          parsed.protocol === wildcard[1]!.toLowerCase() &&
+          actualPort === expectedPort &&
+          parsed.hostname.toLowerCase().endsWith(`.${wildcard[2]!.toLowerCase()}`)
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    try {
+      const ref = (document.referrer || '').trim();
+      if (ref) {
+        const parsed = new URL(ref);
+        if (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.origin !== window.location.origin
+        ) {
+          if (ancestors.length === 0 || ancestors.some((p) => matchesPattern(parsed.origin, p))) {
+            return parsed.origin;
+          }
+        }
+      }
+    } catch {
+      // ignore invalid referrer
+    }
+
+    const firstConcrete = ancestors.find((p) => !p.includes('*'));
+    if (firstConcrete) {
+      try {
+        return new URL(firstConcrete).origin;
+      } catch {
+        // fall through
+      }
+    }
+    return '*';
+  }, []);
 
   const notifyEmbedAuthExpired = useCallback(
     (reason: string, force = false) => {
@@ -209,18 +273,7 @@ export const App: React.FC = () => {
       embedAuthNotifiedRef.current = true;
       try {
         if (window.parent && window.parent !== window) {
-          let targetOrigin = '*';
-          try {
-            const ref = (document.referrer || '').trim();
-            if (ref) {
-              const parsed = new URL(ref);
-              if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-                targetOrigin = parsed.origin;
-              }
-            }
-          } catch {
-            targetOrigin = '*';
-          }
+          const targetOrigin = resolveEmbedTargetOrigin();
           window.parent.postMessage(
             {
               type: 'telo:auth-expired',
@@ -234,7 +287,7 @@ export const App: React.FC = () => {
         // Ignore cross-origin postMessage restrictions
       }
     },
-    [embedCampusAdmin]
+    [embedCampusAdmin, resolveEmbedTargetOrigin]
   );
 
   // Navigation & layout (default to Mira-style Messages view, or Admin when embedded in RuoYi)
@@ -357,7 +410,14 @@ export const App: React.FC = () => {
   const [streamingDraft, setStreamingDraft] = useState<StreamingDraft | null>(null);
   const [retryingSessionStepIds, setRetryingSessionStepIds] = useState<Record<string, boolean>>({});
   const [streamingSessionIds, setStreamingSessionIds] = useState<string[]>([]);
+  const [streamingStartedAt, setStreamingStartedAt] = useState<number | undefined>(undefined);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [streamErrorIsQuota, setStreamErrorIsQuota] = useState(false);
+  const [failedSessionDraft, setFailedSessionDraft] = useState<{
+    sessionId: string | null;
+    text: string;
+    attachments: ChatAttachmentItem[];
+  } | null>(null);
   const isStreaming = Boolean(activeSessionId && streamingSessionIds.includes(activeSessionId));
   const primaryStreamingSessionId = streamingSessionIds[0] ?? null;
 
@@ -516,7 +576,11 @@ export const App: React.FC = () => {
       if (err instanceof ApiError && err.status === 401) {
         setUser(null);
         notifyEmbedAuthExpired('session_expired');
-        notify('登录状态已失效，请重新登录', 'error');
+        const now = Date.now();
+        if (now - lastUnauthorizedToastAtRef.current > 2500) {
+          lastUnauthorizedToastAtRef.current = now;
+          notify('登录状态已失效，请重新登录', 'error');
+        }
         return;
       }
       const msg = err instanceof ApiError ? err.message : fallbackMsg;
@@ -916,6 +980,12 @@ export const App: React.FC = () => {
 
   const loadWorkspaceData = useCallback(async () => {
     try {
+      if (embedCampusAdmin) {
+        const settingsRes = await api.getSettings();
+        setSettings(settingsRes.settings);
+        return;
+      }
+
       const [settingsRes, providersRes, projectsRes, sessionsRes] = await Promise.all([
         api.getSettings(),
         api.listProviders(),
@@ -958,7 +1028,7 @@ export const App: React.FC = () => {
     } catch (err) {
       handleApiFailure(err, '加载工作台数据失败');
     }
-  }, [handleApiFailure, loadSessionDetail, refreshBotsAndTeams, refreshChannels, refreshExperts, refreshKnowledgeBases, refreshWiki, resolveDefaultModel]);
+  }, [embedCampusAdmin, handleApiFailure, loadSessionDetail, refreshBotsAndTeams, refreshChannels, refreshExperts, refreshKnowledgeBases, refreshWiki, resolveDefaultModel]);
 
   // Initial auth check (synchronously strip campusToken from URL BEFORE network exchange to prevent Referer/history leakage)
   useEffect(() => {
@@ -993,10 +1063,15 @@ export const App: React.FC = () => {
     bootAuth
       .then((res) => {
         if (cancelled) return;
-        setAuthModes(res.authModes);
-        setUser(res.user);
-        if (res.user) {
+        const meRes = res as AuthMeResponse & { frameAncestors?: string[] };
+        if (Array.isArray(meRes.frameAncestors)) {
+          embedFrameAncestorsRef.current = meRes.frameAncestors;
+        }
+        setAuthModes(meRes.authModes);
+        setUser(meRes.user);
+        if (meRes.user) {
           embedAuthNotifiedRef.current = false;
+          lastUnauthorizedToastAtRef.current = 0;
           setEmbedAuthExpiredReason(null);
         } else if (!exchangeFailed) {
           notifyEmbedAuthExpired(campusToken ? 'cookie_blocked_or_unauthenticated' : 'unauthenticated');
@@ -1047,6 +1122,7 @@ export const App: React.FC = () => {
         const controller = new AbortController();
         abortControllersRef.current.set(targetSid, controller);
         setStreamingSessionIds((prev) => (prev.includes(targetSid) ? prev : [...prev, targetSid]));
+        setStreamingStartedAt(activeRun.startedAt);
         setStreamingDraft({
           content: '',
           thinking: '',
@@ -1269,9 +1345,9 @@ export const App: React.FC = () => {
     };
   }, [user, activeSessionId]);
 
-  // Global keyboard shortcuts: Ctrl+B, Ctrl+K, Ctrl+\
+  // Global keyboard shortcuts: Ctrl+B, Ctrl+K, Ctrl+\ (disabled in embedCampusAdmin to prevent escaping admin shell)
   useEffect(() => {
-    if (!user) return;
+    if (!user || embedCampusAdmin) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
@@ -1289,7 +1365,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user]);
+  }, [user, embedCampusAdmin]);
 
   // Auto-collapse right panel when viewport narrows below 1180px so chat area is never crushed
   useEffect(() => {
@@ -1648,6 +1724,7 @@ export const App: React.FC = () => {
       notify(`已创建分组「${group.name}」`);
     } catch (err) {
       handleApiFailure(err, '创建项目分组失败');
+      throw err;
     }
   };
 
@@ -1693,6 +1770,7 @@ export const App: React.FC = () => {
       await handleSelectProject(project);
     } catch (err) {
       handleApiFailure(err, '创建项目失败');
+      throw err;
     }
   };
 
@@ -2000,13 +2078,13 @@ export const App: React.FC = () => {
     text: string,
     overrideAttachments?: ChatAttachmentItem[],
     options?: { regenerate?: boolean }
-  ) => {
-    if (isStreaming) return;
+  ): Promise<boolean> => {
+    if (isStreaming) return false;
     const isRegenerate = Boolean(options?.regenerate);
     const isFromQueue = overrideAttachments !== undefined;
     const stagedAttachments = isRegenerate ? [] : (overrideAttachments ?? pendingChatAttachments);
     const rawTrimmed = text.trim();
-    if (!isRegenerate && !rawTrimmed && stagedAttachments.length === 0) return;
+    if (!isRegenerate && !rawTrimmed && stagedAttachments.length === 0) return false;
 
     // Upload staged attachments & auto-sync into bound project / workspace so specialist scripts can use them directly
     const uploadedAttachments: ChatAttachmentItem[] = [];
@@ -2039,7 +2117,7 @@ export const App: React.FC = () => {
           });
         } catch (err) {
           handleApiFailure(err, `上传附件「${item.name}」失败`);
-          return;
+          return false;
         }
       } else {
         uploadedAttachments.push(item);
@@ -2063,6 +2141,9 @@ export const App: React.FC = () => {
     }
     setToast(null);
     setStreamError(null);
+    setStreamErrorIsQuota(false);
+    setFailedSessionDraft(null);
+    const draftSnapshot = !isRegenerate ? { text, attachments: uploadedAttachments } : null;
     if (!isFromQueue && !isRegenerate) {
       setEnhanceUndoText(null);
       setComposerText('');
@@ -2076,7 +2157,7 @@ export const App: React.FC = () => {
     let targetSessionModel = activeSession?.model || draftModel;
 
     if (!targetSessionId) {
-      if (isRegenerate) return;
+      if (isRegenerate) return false;
       try {
         const previewTitle = stripAttachmentMarkerForPreview(outgoingContent);
         const defaultTitle = previewTitle.length > 26 ? `${previewTitle.slice(0, 26)}…` : previewTitle || '新建任务';
@@ -2105,7 +2186,7 @@ export const App: React.FC = () => {
         setComposerText(text);
         setPendingChatAttachments(uploadedAttachments);
         handleApiFailure(err, '创建新会话失败');
-        return;
+        return false;
       }
     }
 
@@ -2126,11 +2207,13 @@ export const App: React.FC = () => {
       toolEvents: [],
       model: targetSessionModel
     });
+    setStreamingStartedAt(Date.now());
     setStreamingSessionIds((prev) => (prev.includes(targetSessionId) ? prev : [...prev, targetSessionId]));
 
     const controller = new AbortController();
     abortControllersRef.current.set(targetSessionId, controller);
     let completedNormally = false;
+    let userMessagePersisted = isRegenerate;
 
     try {
       await api.streamSessionMessage(
@@ -2145,6 +2228,7 @@ export const App: React.FC = () => {
             }
           },
           onUserMessage: (realMsg) => {
+            userMessagePersisted = true;
             if (activeSessionIdRef.current !== targetSessionId) return;
             setMessages((prev) => {
               const hasTemp = prev.some((m) => m.id === tempUserId);
@@ -2381,7 +2465,9 @@ export const App: React.FC = () => {
           },
           onError: ({ message }) => {
             if (activeSessionIdRef.current !== targetSessionId) return;
-            setStreamError(message || '模型响应出错，请检查模型服务商配置');
+            const errMsg = message || '模型响应出错，请检查模型服务商配置';
+            setStreamError(errMsg);
+            setStreamErrorIsQuota(/(?:额度|配额|上限|429)/.test(errMsg));
           }
         },
         controller.signal,
@@ -2393,11 +2479,29 @@ export const App: React.FC = () => {
       } else if (err instanceof ApiError && err.status === 401) {
         setUser(null);
         notifyEmbedAuthExpired('session_expired');
-        notify('登录状态已过期，请重新登录', 'error');
+        const now = Date.now();
+        if (now - lastUnauthorizedToastAtRef.current > 2500) {
+          lastUnauthorizedToastAtRef.current = now;
+          notify('登录状态已过期，请重新登录', 'error');
+        }
       } else {
         const msg = err instanceof ApiError ? err.message : '流式连接中断，请稍后重试';
+        const isQuota = (err instanceof ApiError && err.status === 429) || /(?:额度|配额|上限|429)/.test(msg);
         if (activeSessionIdRef.current === targetSessionId) {
+          if (!userMessagePersisted && !isRegenerate && draftSnapshot) {
+            setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+            setComposerText((cur) => (cur.trim() ? cur : draftSnapshot.text));
+            if (draftSnapshot.attachments.length > 0) {
+              setPendingChatAttachments((cur) => (cur.length > 0 ? cur : draftSnapshot.attachments));
+            }
+            setFailedSessionDraft({
+              sessionId: targetSessionId,
+              text: draftSnapshot.text,
+              attachments: draftSnapshot.attachments
+            });
+          }
           setStreamError(msg);
+          setStreamErrorIsQuota(isQuota);
         }
       }
     } finally {
@@ -2407,7 +2511,9 @@ export const App: React.FC = () => {
       setStreamingSessionIds((prev) => prev.filter((id) => id !== targetSessionId));
       if (!completedNormally && activeSessionIdRef.current === targetSessionId) {
         setStreamingDraft(null);
-        void loadSessionDetail(targetSessionId, true);
+        if (userMessagePersisted) {
+          void loadSessionDetail(targetSessionId, true);
+        }
       }
       if (completedNormally && activeSessionIdRef.current === targetSessionId) {
         const pendingList = queuedPromptsRef.current[targetSessionId] || [];
@@ -2420,6 +2526,7 @@ export const App: React.FC = () => {
         }
       }
     }
+    return userMessagePersisted || completedNormally;
   };
 
   const handleAbortStream = async () => {
@@ -2679,6 +2786,57 @@ export const App: React.FC = () => {
     void handleSendMessage(lastUser.content, [], { regenerate: true });
   };
 
+  const handleRetrySessionError = () => {
+    if (isStreaming) return;
+    if (
+      failedSessionDraft &&
+      (!failedSessionDraft.sessionId || failedSessionDraft.sessionId === activeSessionId)
+    ) {
+      const draft = failedSessionDraft;
+      setFailedSessionDraft(null);
+      setStreamError(null);
+      setStreamErrorIsQuota(false);
+      void handleSendMessage(draft.text, draft.attachments);
+      return;
+    }
+    handleRegenerateLast();
+  };
+
+  const handleEmbedRefreshCheck = () => {
+    if (embedRefreshing) return;
+    setEmbedRefreshing(true);
+    notifyEmbedAuthExpired(embedAuthExpiredReason || 'manual_refresh', true);
+    if (embedRefreshTimerRef.current) {
+      window.clearTimeout(embedRefreshTimerRef.current);
+    }
+    embedRefreshTimerRef.current = window.setTimeout(() => {
+      embedRefreshTimerRef.current = null;
+      void api
+        .authMe()
+        .then((res) => {
+          if (Array.isArray(res.frameAncestors)) {
+            embedFrameAncestorsRef.current = res.frameAncestors;
+          }
+          setAuthModes(res.authModes);
+          if (res.user) {
+            embedAuthNotifiedRef.current = false;
+            lastUnauthorizedToastAtRef.current = 0;
+            setEmbedAuthExpiredReason(null);
+            setUser(res.user);
+            notify('登录态已恢复');
+          } else {
+            notify('尚未检测到新票据，请在若依主系统刷新页面或重新进入', 'error');
+          }
+        })
+        .catch(() => {
+          notify('登录态检测失败，请在若依主系统重新进入治理台', 'error');
+        })
+        .finally(() => {
+          setEmbedRefreshing(false);
+        });
+    }, 1500);
+  };
+
   const handleExportSession = () => {
     if (!activeSessionId) return;
     window.open(api.getSessionExportUrl(activeSessionId), '_blank', 'noopener,noreferrer');
@@ -2710,6 +2868,7 @@ export const App: React.FC = () => {
         >
           <AuthPage
             authModes={authModes}
+            embedMode={embedCampusAdmin}
             embedBanner={
               embedCampusAdmin ? (
                 <div className="embed-auth-expired-card" role="alert" data-testid="embed-auth-expired-card">
@@ -2726,13 +2885,11 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="btn primary"
-                      onClick={() => {
-                        notifyEmbedAuthExpired(embedAuthExpiredReason || 'manual_refresh', true);
-                        window.location.reload();
-                      }}
+                      disabled={embedRefreshing}
+                      onClick={handleEmbedRefreshCheck}
                     >
-                      <RefreshCw size={14} />
-                      重新检测并刷新
+                      {embedRefreshing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                      {embedRefreshing ? '已通知主系统刷新票据…' : '重新检测并刷新'}
                     </button>
                   </div>
                 </div>
@@ -2740,6 +2897,7 @@ export const App: React.FC = () => {
             }
             onAuthenticated={(authedUser) => {
               embedAuthNotifiedRef.current = false;
+              lastUnauthorizedToastAtRef.current = 0;
               setEmbedAuthExpiredReason(null);
               setUser(authedUser);
               notify(`欢迎回来，${authedUser.displayName || authedUser.username}`);
@@ -3136,7 +3294,14 @@ export const App: React.FC = () => {
           loadingMessages={loadingMessages}
           streamingDraft={streamingDraft}
           isStreaming={isStreaming}
+          streamingStartedAt={streamingStartedAt}
           streamError={streamError}
+          streamErrorIsQuota={streamErrorIsQuota}
+          hasFailedDraft={Boolean(
+            failedSessionDraft &&
+              (!failedSessionDraft.sessionId || failedSessionDraft.sessionId === activeSessionId)
+          )}
+          onRetryError={handleRetrySessionError}
           approvals={approvals}
           resolvingApprovalIds={resolvingApprovalIds}
           clarities={clarities}
@@ -3164,7 +3329,7 @@ export const App: React.FC = () => {
             if (next) setPredictedNextInput('');
             if (!next) setEnhanceUndoText(null);
           }}
-          onSendMessage={(text) => void handleSendMessage(text)}
+          onSendMessage={(text) => handleSendMessage(text)}
           onQueueMessage={handleQueueSessionMessage}
           queuedPrompts={activeSessionId ? queuedPromptsBySession[activeSessionId] || [] : []}
           steeringQueueId={steeringQueueId}
@@ -3173,7 +3338,11 @@ export const App: React.FC = () => {
           onSendQueuedPrompt={handleSendQueuedPrompt}
           onSteerMessage={(text) => void handleSteerSession(text)}
           onAbortStream={() => void handleAbortStream()}
-          onDismissError={() => setStreamError(null)}
+          onDismissError={() => {
+            setStreamError(null);
+            setStreamErrorIsQuota(false);
+            setFailedSessionDraft(null);
+          }}
           onResolveApproval={handleResolveApproval}
           onResolveClarity={handleResolveClarity}
           onOpenWikiPage={handleOpenWikiPage}
@@ -3474,6 +3643,9 @@ export const App: React.FC = () => {
             open={settingsOpen}
             initialTab={settingsTab}
             userRole={user.role}
+            canPublishCampusShared={Boolean(
+              user.role === 'admin' || user.orgRoles?.includes('campus_admin')
+            )}
             settings={settings}
             sidebarCollapsed={sidebarCollapsed}
             providers={providers}
@@ -3511,41 +3683,43 @@ export const App: React.FC = () => {
         </Suspense>
       )}
 
-      <SearchModal
-        open={searchOpen}
-        channels={channels}
-        bots={installedBots}
-        sessions={sessions}
-        projects={projects}
-        groups={groups}
-        experts={experts}
-        knowledgeBases={knowledgeBases}
-        wikiPages={wikiPages}
-        onClose={() => setSearchOpen(false)}
-        onSelectChannel={(ch) => {
-          setActiveChannelId(ch.id);
-          setRoute('messages');
-        }}
-        onOpenBotDm={(bot) => void handleOpenBotDm(bot)}
-        onSelectSession={handleSelectSession}
-        onSelectProject={(p) => void handleSelectProject(p)}
-        onUseExpert={(expert) => void handleUseExpert(expert)}
-        onOpenKb={(kb) => {
-          setFocusKbId(kb.id);
-          setRoute('kb');
-        }}
-        onOpenWikiPage={(page) => handleOpenWikiPage(page.id)}
-        onOpenScheduledTasks={() => setRoute('scheduled')}
-        onNewTask={handleNewTask}
-        onOpenCreateProject={() => {
-          setCreateProjectGroupId(null);
-          setCreateProjectOpen(true);
-        }}
-        onOpenSettings={() => {
-          setSettingsTab('appearance');
-          setSettingsOpen(true);
-        }}
-      />
+      {!embedCampusAdmin && (
+        <SearchModal
+          open={searchOpen}
+          channels={channels}
+          bots={installedBots}
+          sessions={sessions}
+          projects={projects}
+          groups={groups}
+          experts={experts}
+          knowledgeBases={knowledgeBases}
+          wikiPages={wikiPages}
+          onClose={() => setSearchOpen(false)}
+          onSelectChannel={(ch) => {
+            setActiveChannelId(ch.id);
+            setRoute('messages');
+          }}
+          onOpenBotDm={(bot) => void handleOpenBotDm(bot)}
+          onSelectSession={handleSelectSession}
+          onSelectProject={(p) => void handleSelectProject(p)}
+          onUseExpert={(expert) => void handleUseExpert(expert)}
+          onOpenKb={(kb) => {
+            setFocusKbId(kb.id);
+            setRoute('kb');
+          }}
+          onOpenWikiPage={(page) => handleOpenWikiPage(page.id)}
+          onOpenScheduledTasks={() => setRoute('scheduled')}
+          onNewTask={handleNewTask}
+          onOpenCreateProject={() => {
+            setCreateProjectGroupId(null);
+            setCreateProjectOpen(true);
+          }}
+          onOpenSettings={() => {
+            setSettingsTab('appearance');
+            setSettingsOpen(true);
+          }}
+        />
+      )}
 
       <CreateKbDialog
         open={createKbOpen}
@@ -3591,6 +3765,9 @@ export const App: React.FC = () => {
         open={createProjectOpen}
         groups={groups}
         defaultGroupId={createProjectGroupId}
+        canPublishCampusShared={Boolean(
+          user.role === 'admin' || user.orgRoles?.includes('campus_admin')
+        )}
         onClose={() => setCreateProjectOpen(false)}
         onSubmit={handleCreateProject}
       />
@@ -3598,6 +3775,9 @@ export const App: React.FC = () => {
       <EditProjectDialog
         project={editingProject}
         groups={groups}
+        canPublishCampusShared={Boolean(
+          user.role === 'admin' || user.orgRoles?.includes('campus_admin')
+        )}
         onClose={() => setEditingProject(null)}
         onSubmit={handleEditProjectSubmit}
       />

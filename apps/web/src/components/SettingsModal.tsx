@@ -98,6 +98,7 @@ interface SettingsModalProps {
   open: boolean;
   initialTab: SettingsTab;
   userRole?: UserRole;
+  canPublishCampusShared?: boolean;
   settings: UserSettingsDTO;
   sidebarCollapsed: boolean;
   providers: ModelProviderDTO[];
@@ -160,6 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   initialTab,
   userRole,
+  canPublishCampusShared,
   settings,
   sidebarCollapsed,
   providers,
@@ -2726,7 +2728,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-page-head">
                 <h2>连接器</h2>
               </div>
-              <SettingsConnectorsPanel onNotify={onNotify} onChanged={onSkillsOrPluginsChanged} />
+              <SettingsConnectorsPanel
+                canPublishCampusShared={Boolean(canPublishCampusShared ?? isAdmin)}
+                onNotify={onNotify}
+                onChanged={onSkillsOrPluginsChanged}
+              />
             </>
           )}
 

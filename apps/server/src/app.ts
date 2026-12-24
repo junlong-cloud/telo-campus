@@ -7,7 +7,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import type { HealthResponse } from '@teachcub/shared';
 import { initDatabase, type AppDatabase } from './db.js';
-import { createAuthMiddleware, createAuthRouter } from './auth.js';
+import { createAuthMiddleware, createAuthRouter, parseFrameAncestorsEnv } from './auth.js';
 import { createSettingsRouter } from './settings.js';
 import { createProjectsRouter } from './files.js';
 import { createCatalogRouter } from './catalog.js';
@@ -53,26 +53,14 @@ export interface ServerBundle {
   closeAsync(timeoutMs?: number): Promise<void>;
 }
 
-const FRAME_ANCESTOR_RE =
-  /^https?:\/\/(?:\*\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+|\[[0-9a-fA-F:]+\]|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)(?::\d{1,5})?$/;
+export { parseFrameAncestorsEnv };
 
-export function parseFrameAncestorsEnv(raw: string): { allowed: string[]; invalid: string[] } {
-  const allowed: string[] = [];
-  const invalid: string[] = [];
-  const seen = new Set<string>();
-  for (const part of String(raw || '').split(/[\s,]+/)) {
-    const cleaned = part.trim().replace(/\/+$/, '');
-    if (!cleaned) continue;
-    if (FRAME_ANCESTOR_RE.test(cleaned)) {
-      if (!seen.has(cleaned)) {
-        seen.add(cleaned);
-        allowed.push(cleaned);
-      }
-    } else {
-      invalid.push(part.trim());
-    }
-  }
-  return { allowed, invalid };
+export function resolveTrustProxyConfig(raw: string | undefined): boolean | number | string | undefined {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed === '0' || trimmed.toLowerCase() === 'false') return undefined;
+  if (trimmed.toLowerCase() === 'true') return true;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return trimmed;
 }
 
 export function parseAllowedOriginsEnv(raw: string): { allowed: Set<string>; invalid: string[] } {
@@ -124,6 +112,10 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
 
   const app = express();
   app.disable('x-powered-by');
+  const trustProxy = resolveTrustProxyConfig(process.env.TELO_TRUST_PROXY);
+  if (trustProxy !== undefined) {
+    app.set('trust proxy', trustProxy);
+  }
   const warnedInvalidEnv = new Set<string>();
   const warnInvalidOnce = (envName: string, invalidEntries: string[]) => {
     for (const entry of invalidEntries) {

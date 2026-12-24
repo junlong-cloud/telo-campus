@@ -39,7 +39,11 @@ import {
   canUserAccessScopedResource,
   canUserManageScopedResource,
   isCampusResourceAuthorizedForUser,
-  resolveAuthorizedResourceScope
+  recordAiAuditLog,
+  releaseTokenQuotaReservation,
+  reserveTokenQuotaForUser,
+  resolveAuthorizedResourceScope,
+  settleTokenQuotaReservation
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
@@ -2055,13 +2059,59 @@ export function createBotsRouter(appDb: AppDatabase): Router {
       res.status(400).json({ error: '请用一句话描述你想新建的助手' });
       return;
     }
-    const fallbackSpec = synthesizeBotFromSentence(prompt);
-    const { spec, source: draftSource } = await draftBotFromSentenceWithModel({
-      appDb,
-      user,
-      sentence: prompt,
-      fallback: fallbackSpec
+    const quota = reserveTokenQuotaForUser(appDb, user, {
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      source: 'bot_quick_create'
     });
+    if (!quota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'bot_quick_create',
+        targetId: '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（/bots/quick-create）'
+      });
+      res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' });
+      return;
+    }
+    let pendingReservationId = quota.reservationId;
+    const fallbackSpec = synthesizeBotFromSentence(prompt);
+    let spec: CreateBotRequest = fallbackSpec;
+    let draftSource: 'model' | 'rule' = 'rule';
+    try {
+      const drafted = await draftBotFromSentenceWithModel({
+        appDb,
+        user,
+        sentence: prompt,
+        fallback: fallbackSpec
+      });
+      spec = drafted.spec;
+      draftSource = drafted.source;
+      if (drafted.tokenUsage && drafted.tokenUsage.promptTokens + drafted.tokenUsage.completionTokens > 0) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          source: 'bot_quick_create',
+          model: drafted.tokenUsage.model,
+          promptTokens: drafted.tokenUsage.promptTokens,
+          completionTokens: drafted.tokenUsage.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
+    } finally {
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(appDb, pendingReservationId);
+        pendingReservationId = undefined;
+      }
+    }
     const customConfig = normalizeBotAvatarConfig(reqBody.avatarConfig);
     const finalAvatarConfig = customConfig || spec.avatarConfig || resolveBotAvatarConfig(spec.avatarStyle);
     const finalAvatarStyle = customConfig ? paletteToAvatarStyle(customConfig.palette) : spec.avatarStyle || 'pen-coral';

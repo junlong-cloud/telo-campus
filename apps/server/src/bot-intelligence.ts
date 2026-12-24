@@ -802,12 +802,27 @@ export function assessDelegationQuality(opts: {
 // 5. Mira-Style Model-Drafted Quick Bot Creation (chatStaffDraft equivalent)
 // ============================================================================
 
+export interface DraftBotTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  model: string;
+}
+
+function estimateDraftTokens(text: string): number {
+  const s = (text || '').trim();
+  if (!s) return 0;
+  const cjk = (s.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+  const nonCjk = Math.max(0, s.length - cjk);
+  return Math.max(1, Math.ceil(cjk * 1.2 + nonCjk / 4));
+}
+
 export async function draftBotFromSentenceWithModel(opts: {
   appDb: AppDatabase;
   user: UserDTO;
   sentence: string;
   fallback: CreateBotRequest;
-}): Promise<{ spec: CreateBotRequest; source: 'model' | 'rule' }> {
+}): Promise<{ spec: CreateBotRequest; source: 'model' | 'rule'; tokenUsage?: DraftBotTokenUsage }> {
   const { appDb, user, sentence, fallback } = opts;
   const trimmed = String(sentence || '').trim();
   if (!trimmed) return { spec: fallback, source: 'rule' };
@@ -865,13 +880,37 @@ export async function draftBotFromSentenceWithModel(opts: {
     });
     if (!resp.ok) return { spec: fallback, source: 'rule' };
     const data = (await resp.json().catch(() => null)) as
-      | { choices?: Array<{ message?: { content?: string } }> }
+      | {
+          choices?: Array<{ message?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+        }
       | null;
     const raw = String(data?.choices?.[0]?.message?.content || '').trim();
-    if (!raw) return { spec: fallback, source: 'rule' };
+    const rawPrompt = Number(data?.usage?.prompt_tokens ?? 0);
+    const rawCompletion = Number(data?.usage?.completion_tokens ?? 0);
+    const promptTokens =
+      Number.isFinite(rawPrompt) && rawPrompt > 0
+        ? Math.floor(rawPrompt)
+        : estimateDraftTokens(`${systemPrompt}\n${trimmed}`);
+    const completionTokens =
+      Number.isFinite(rawCompletion) && rawCompletion > 0
+        ? Math.floor(rawCompletion)
+        : estimateDraftTokens(raw);
+    const tokenUsage: DraftBotTokenUsage = {
+      promptTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+      model: modelId
+    };
+    if (!raw) return { spec: fallback, source: 'rule', tokenUsage };
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return { spec: fallback, source: 'rule' };
-    const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    if (!jsonMatch) return { spec: fallback, source: 'rule', tokenUsage };
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    } catch {
+      return { spec: fallback, source: 'rule', tokenUsage };
+    }
 
     const validSkillSlugs = new Set(enabledSkills.map((s) => s.slug));
     const pickedSkills = Array.isArray(parsed.skillSlugs)
@@ -909,7 +948,7 @@ export async function draftBotFromSentenceWithModel(opts: {
       skillIds: Array.from(new Set([...(fallback.skillIds || []), ...pickedSkills])),
       toolIds: Array.from(mergedToolIds)
     };
-    return { spec: draftedSpec, source: 'model' };
+    return { spec: draftedSpec, source: 'model', tokenUsage };
   } catch {
     return { spec: fallback, source: 'rule' };
   } finally {
