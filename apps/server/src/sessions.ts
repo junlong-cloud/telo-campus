@@ -24,7 +24,12 @@ import { syncMessageAttachmentsToProject } from './files.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
 import { getTenantGovernance, getUserTodayMessageCount } from './admin.js';
-import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
+import {
+  recordAiAuditLog,
+  releaseTokenQuotaReservation,
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
+} from './campus-org.js';
 import { getBotByIdOrSlug, listBotsForUser } from './bots.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
 
@@ -531,8 +536,12 @@ export function createSessionsRouter(
       }
     }
 
-    // Enforce Campus shared Token quota pool across direct Web sessions
-    const tokenQuota = checkTokenQuotaForUser(appDb, user);
+    // Enforce Campus shared Token quota pool across direct Web sessions (atomic reservation)
+    const tokenQuota = reserveTokenQuotaForUser(appDb, user, {
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      source: 'web_session'
+    });
     if (!tokenQuota.allowed) {
       recordAiAuditLog(appDb, {
         tenantId: user.tenantId,
@@ -549,6 +558,7 @@ export function createSessionsRouter(
       res.status(429).json({ error: tokenQuota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' });
       return;
     }
+    let pendingReservationId = tokenQuota.reservationId;
 
     // Load previous history BEFORE appending new user message (or strip trailing assistant reply on in-place regenerate)
     const prevRows = appDb.db
@@ -571,6 +581,10 @@ export function createSessionsRouter(
         }
       }
       if (lastUserIdx === -1) {
+        if (pendingReservationId) {
+          releaseTokenQuotaReservation(appDb, pendingReservationId);
+          pendingReservationId = undefined;
+        }
         res.status(400).json({ error: '暂无可重新生成的上一条提问' });
         return;
       }
@@ -716,7 +730,7 @@ export function createSessionsRouter(
         }
 
         if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
-          recordTokenUsageLedger(appDb, {
+          settleTokenQuotaReservation(appDb, pendingReservationId, {
             tenantId: user.tenantId,
             userId: user.id,
             deptId: user.deptId ?? null,
@@ -727,6 +741,7 @@ export function createSessionsRouter(
             promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
             completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
           });
+          pendingReservationId = undefined;
         }
 
         let wikiNotices: WikiNoticeDTO[] = [];
@@ -815,6 +830,10 @@ export function createSessionsRouter(
         }
         } finally {
           runEnded = true;
+          if (pendingReservationId) {
+            releaseTokenQuotaReservation(appDb, pendingReservationId);
+            pendingReservationId = undefined;
+          }
         }
       }
     });

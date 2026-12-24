@@ -17,7 +17,7 @@ import type {
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
-import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
 const VALID_VISIBILITIES = new Set<ResourceVisibility>([
   'private',
@@ -543,6 +543,80 @@ export interface TokenQuotaCheckResult {
   period?: TokenQuotaPeriod;
 }
 
+export interface TokenQuotaReservationResult extends TokenQuotaCheckResult {
+  reservationId?: string;
+  reservedTokens?: number;
+}
+
+const DEFAULT_QUOTA_RESERVE_TOKENS = Math.max(
+  0,
+  Number(process.env.TELO_QUOTA_RESERVE_TOKENS || '256') || 256
+);
+
+function runSqliteImmediateTx<T>(db: AppDatabase['db'], fn: () => T): T {
+  let started = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    started = true;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/within a transaction/i.test(msg)) throw err;
+  }
+  try {
+    const result = fn();
+    if (started) db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    if (started) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback error
+      }
+    }
+    throw err;
+  }
+}
+
+export function getPeriodActiveReservedTokens(
+  appDb: AppDatabase,
+  tenantId: string,
+  scopeType: TokenQuotaScope,
+  scopeId: string,
+  nowIso = new Date().toISOString()
+): number {
+  if (scopeType === 'campus') {
+    const row = appDb.db
+      .prepare(
+        "SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM token_quota_reservations WHERE tenant_id = ? AND status = 'active' AND expires_at >= ?"
+      )
+      .get(tenantId, nowIso) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+  if (scopeType === 'dept') {
+    const row = appDb.db
+      .prepare(
+        "SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM token_quota_reservations WHERE tenant_id = ? AND dept_id = ? AND status = 'active' AND expires_at >= ?"
+      )
+      .get(tenantId, scopeId, nowIso) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+  if (scopeType === 'major') {
+    const row = appDb.db
+      .prepare(
+        "SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM token_quota_reservations WHERE tenant_id = ? AND major_id = ? AND status = 'active' AND expires_at >= ?"
+      )
+      .get(tenantId, scopeId, nowIso) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+  const row = appDb.db
+    .prepare(
+      "SELECT COALESCE(SUM(reserved_tokens), 0) AS total FROM token_quota_reservations WHERE tenant_id = ? AND user_id = ? AND status = 'active' AND expires_at >= ?"
+    )
+    .get(tenantId, scopeId, nowIso) as { total?: number } | undefined;
+  return Number(row?.total ?? 0);
+}
+
 export function checkTokenQuotaForUser(
   appDb: AppDatabase,
   user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>
@@ -563,6 +637,7 @@ export function checkTokenQuotaForUser(
   if (policies.length === 0) return { allowed: true };
 
   const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  const nowIso = new Date().toISOString();
   const scopeLabelMap: Record<TokenQuotaScope, string> = {
     campus: '全校公共额度池',
     dept: '所属院系额度池',
@@ -583,7 +658,9 @@ export function checkTokenQuotaForUser(
       (p.scope_type === 'major' && org.majorIds.has(p.scope_id));
     if (!matches) continue;
 
-    const used = getPeriodUsedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, p.period);
+    const settled = getPeriodUsedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, p.period);
+    const activeReserved = getPeriodActiveReservedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, nowIso);
+    const used = settled + activeReserved;
     if (used >= Number(p.token_limit)) {
       return {
         allowed: false,
@@ -596,6 +673,398 @@ export function checkTokenQuotaForUser(
     }
   }
   return { allowed: true };
+}
+
+/**
+ * Concurrency-safe atomic quota check & reservation (SQLite `BEGIN IMMEDIATE`).
+ * Prevents burst concurrent requests from all passing the quota check before any
+ * request finishes and books its actual token usage.
+ */
+export function reserveTokenQuotaForUser(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
+  opts?: {
+    estimatedTokens?: number;
+    deptId?: string | null;
+    majorId?: string | null;
+    taskId?: string | null;
+    source?: string;
+    ttlMs?: number;
+  }
+): TokenQuotaReservationResult {
+  const ttlMs = Math.max(5_000, Math.min(3_600_000, opts?.ttlMs ?? 300_000));
+  const scopeLabelMap: Record<TokenQuotaScope, string> = {
+    campus: '全校公共额度池',
+    dept: '所属院系额度池',
+    major: '所属专业额度池',
+    user: '个人 Token 额度'
+  };
+  const periodLabelMap: Record<TokenQuotaPeriod, string> = {
+    daily: '今日',
+    weekly: '本周',
+    monthly: '本月'
+  };
+
+  let createdMirrorRow: Record<string, string | number | null> | null = null;
+  const result = runSqliteImmediateTx<TokenQuotaReservationResult>(appDb.db, () => {
+    const policies = appDb.db
+      .prepare(
+        `SELECT id, scope_type, scope_id, period, token_limit
+         FROM token_quota_policies
+         WHERE tenant_id = ? AND enabled = 1 AND token_limit > 0
+         ORDER BY id ASC`
+      )
+      .all(user.tenantId) as Array<{
+      id: string;
+      scope_type: TokenQuotaScope;
+      scope_id: string;
+      period: TokenQuotaPeriod;
+      token_limit: number;
+    }>;
+
+    if (policies.length === 0) {
+      return { allowed: true, reservedTokens: 0 };
+    }
+
+    const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+    if (opts?.deptId) org.deptIds.add(opts.deptId);
+    if (opts?.majorId) org.majorIds.add(opts.majorId);
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const expiresAtIso = new Date(now.getTime() + ttlMs).toISOString();
+
+    appDb.db
+      .prepare(
+        `UPDATE token_quota_reservations
+         SET status = 'expired'
+         WHERE tenant_id = ? AND status = 'active' AND expires_at < ?`
+      )
+      .run(user.tenantId, nowIso);
+
+    const matched = policies.filter(
+      (p) =>
+        p.scope_type === 'campus' ||
+        (p.scope_type === 'user' && p.scope_id === user.id) ||
+        (p.scope_type === 'dept' && org.deptIds.has(p.scope_id)) ||
+        (p.scope_type === 'major' && org.majorIds.has(p.scope_id))
+    );
+
+    if (matched.length === 0) {
+      return { allowed: true, reservedTokens: 0 };
+    }
+
+    const explicitEstimate =
+      opts?.estimatedTokens !== undefined ? Math.max(0, Math.floor(opts.estimatedTokens)) : null;
+    let minRemaining = Number.POSITIVE_INFINITY;
+
+    for (const p of matched) {
+      const limit = Number(p.token_limit);
+      const settled = getPeriodUsedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, p.period);
+      const activeReserved = getPeriodActiveReservedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, nowIso);
+      const effectiveUsed = settled + activeReserved;
+      const remaining = limit - effectiveUsed;
+      if (remaining < minRemaining) minRemaining = remaining;
+
+      const exceeds =
+        effectiveUsed >= limit ||
+        (explicitEstimate !== null && explicitEstimate > 0 && effectiveUsed + explicitEstimate > limit);
+      if (exceeds) {
+        return {
+          allowed: false,
+          violatedScope: p.scope_type,
+          usedTokens: effectiveUsed,
+          limitTokens: limit,
+          period: p.period,
+          reason: `${scopeLabelMap[p.scope_type]}${periodLabelMap[p.period]}额度已用尽（已用/预占 ${effectiveUsed.toLocaleString()} / 上限 ${limit.toLocaleString()} Tokens），请联系管理员扩容或等待下周期自动刷新。`
+        };
+      }
+    }
+
+    const reserveTokens =
+      explicitEstimate !== null
+        ? explicitEstimate
+        : DEFAULT_QUOTA_RESERVE_TOKENS > 0
+          ? Math.min(DEFAULT_QUOTA_RESERVE_TOKENS, Math.max(1, Math.floor(minRemaining)))
+          : 0;
+
+    const reservationId = newId('qres');
+    const deptId = opts?.deptId ?? org.primaryDeptId;
+    const majorId = opts?.majorId ?? org.primaryMajorId;
+    const source = opts?.source || 'api_task';
+
+    appDb.db
+      .prepare(
+        `INSERT INTO token_quota_reservations (
+          id, tenant_id, user_id, dept_id, major_id, task_id, source,
+          reserved_tokens, status, created_at, expires_at, settled_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, NULL)`
+      )
+      .run(
+        reservationId,
+        user.tenantId,
+        user.id,
+        deptId,
+        majorId,
+        opts?.taskId ?? null,
+        source,
+        reserveTokens,
+        nowIso,
+        expiresAtIso
+      );
+
+    createdMirrorRow = {
+      id: reservationId,
+      tenant_id: user.tenantId,
+      user_id: user.id,
+      dept_id: deptId,
+      major_id: majorId,
+      task_id: opts?.taskId ?? null,
+      source,
+      reserved_tokens: reserveTokens,
+      status: 'active',
+      created_at: nowIso,
+      expires_at: expiresAtIso,
+      settled_at: null
+    };
+
+    return {
+      allowed: true,
+      reservationId,
+      reservedTokens: reserveTokens
+    };
+  });
+
+  if (createdMirrorRow) {
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', createdMirrorRow);
+  }
+  return result;
+}
+
+/**
+ * Atomically settles a quota reservation and books actual token usage into `token_usage_ledger`.
+ * Idempotent: calling twice with the same `reservationId` will NOT double-charge.
+ */
+export function settleTokenQuotaReservation(
+  appDb: AppDatabase,
+  reservationId: string | null | undefined,
+  input: {
+    tenantId: string;
+    userId: string;
+    deptId?: string | null;
+    majorId?: string | null;
+    taskId?: string | null;
+    runId?: string | null;
+    source: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+  }
+): TokenUsageLedgerItemDTO {
+  if (!reservationId) {
+    return recordTokenUsageLedger(appDb, input);
+  }
+
+  const promptTokens = Math.max(0, Math.floor(Number(input.promptTokens) || 0));
+  const completionTokens = Math.max(0, Math.floor(Number(input.completionTokens) || 0));
+  const totalTokens = promptTokens + completionTokens;
+  const estimatedCostCny = estimateTokenCostCny(input.model, promptTokens, completionTokens);
+  const now = new Date().toISOString();
+
+  let resvMirrorRow: Record<string, string | number | null> | null = null;
+  let ledgerMirrorRow: Record<string, string | number | null> | null = null;
+
+  const ledger = runSqliteImmediateTx<TokenUsageLedgerItemDTO>(appDb.db, () => {
+    const resv = appDb.db
+      .prepare('SELECT * FROM token_quota_reservations WHERE id = ?')
+      .get(reservationId) as
+      | {
+          id: string;
+          tenant_id: string;
+          user_id: string;
+          dept_id: string | null;
+          major_id: string | null;
+          task_id: string | null;
+          source: string;
+          reserved_tokens: number;
+          status: string;
+          created_at: string;
+          expires_at: string;
+          settled_at: string | null;
+        }
+      | undefined;
+
+    const deterministicLedgerId = `led_${reservationId}`;
+    if (resv && resv.status === 'settled') {
+      const existing = appDb.db
+        .prepare('SELECT * FROM token_usage_ledger WHERE id = ? LIMIT 1')
+        .get(deterministicLedgerId) as
+        | {
+            id: string;
+            user_id: string;
+            dept_id: string | null;
+            major_id: string | null;
+            task_id: string | null;
+            run_id: string | null;
+            source: string;
+            model: string;
+            prompt_tokens: number;
+            completion_tokens: number;
+            total_tokens: number;
+            estimated_cost_cny: number;
+            created_at: string;
+          }
+        | undefined;
+      if (existing) {
+        return {
+          id: existing.id,
+          userId: existing.user_id,
+          deptId: existing.dept_id,
+          majorId: existing.major_id,
+          taskId: existing.task_id,
+          runId: existing.run_id,
+          source: existing.source,
+          model: existing.model,
+          promptTokens: Number(existing.prompt_tokens),
+          completionTokens: Number(existing.completion_tokens),
+          totalTokens: Number(existing.total_tokens),
+          estimatedCostCny: Number(existing.estimated_cost_cny),
+          createdAt: existing.created_at
+        };
+      }
+    }
+
+    if (resv) {
+      appDb.db
+        .prepare("UPDATE token_quota_reservations SET status = 'settled', settled_at = ? WHERE id = ?")
+        .run(now, reservationId);
+      resvMirrorRow = {
+        id: resv.id,
+        tenant_id: resv.tenant_id,
+        user_id: resv.user_id,
+        dept_id: resv.dept_id,
+        major_id: resv.major_id,
+        task_id: resv.task_id,
+        source: resv.source,
+        reserved_tokens: resv.reserved_tokens,
+        status: 'settled',
+        created_at: resv.created_at,
+        expires_at: resv.expires_at,
+        settled_at: now
+      };
+    }
+
+    const org = getUserOrgContext(appDb, input.tenantId, input.userId);
+    const deptId = input.deptId ?? resv?.dept_id ?? org.primaryDeptId;
+    const majorId = input.majorId ?? resv?.major_id ?? org.primaryMajorId;
+    const id = resv ? deterministicLedgerId : newId('led');
+
+    appDb.db
+      .prepare(
+        `INSERT OR IGNORE INTO token_usage_ledger (
+          id, tenant_id, user_id, dept_id, major_id, task_id, run_id,
+          source, model, prompt_tokens, completion_tokens, total_tokens, estimated_cost_cny, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.tenantId,
+        input.userId,
+        deptId,
+        majorId,
+        input.taskId ?? resv?.task_id ?? null,
+        input.runId ?? null,
+        input.source || 'api_task',
+        input.model || '',
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        estimatedCostCny,
+        now
+      );
+
+    ledgerMirrorRow = {
+      id,
+      tenant_id: input.tenantId,
+      user_id: input.userId,
+      dept_id: deptId,
+      major_id: majorId,
+      task_id: input.taskId ?? resv?.task_id ?? null,
+      run_id: input.runId ?? null,
+      source: input.source || 'api_task',
+      model: input.model || '',
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: totalTokens,
+      estimated_cost_cny: estimatedCostCny,
+      created_at: now
+    };
+
+    return {
+      id,
+      userId: input.userId,
+      deptId,
+      majorId,
+      taskId: input.taskId ?? resv?.task_id ?? null,
+      runId: input.runId ?? null,
+      source: input.source || 'api_task',
+      model: input.model || '',
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      estimatedCostCny,
+      createdAt: now
+    };
+  });
+
+  if (resvMirrorRow) {
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', resvMirrorRow);
+  }
+  if (ledgerMirrorRow) {
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'token_usage_ledger', ledgerMirrorRow);
+  }
+  return ledger;
+}
+
+export function releaseTokenQuotaReservation(
+  appDb: AppDatabase,
+  reservationId: string | null | undefined
+): boolean {
+  if (!reservationId) return false;
+  const now = new Date().toISOString();
+  const row = appDb.db
+    .prepare("SELECT * FROM token_quota_reservations WHERE id = ? AND status = 'active'")
+    .get(reservationId) as Record<string, string | number | null> | undefined;
+  if (!row) return false;
+  appDb.db
+    .prepare("UPDATE token_quota_reservations SET status = 'released', settled_at = ? WHERE id = ? AND status = 'active'")
+    .run(now, reservationId);
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', {
+    ...row,
+    status: 'released',
+    settled_at: now
+  });
+  return true;
+}
+
+export function deleteDepartmentRecord(appDb: AppDatabase, tenantId: string, id: string): void {
+  appDb.db.prepare('DELETE FROM org_departments WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  mirrorCampusDeleteToMysql(appDb.mysqlPool, 'org_departments', id, tenantId);
+}
+
+export function deleteMajorRecord(appDb: AppDatabase, tenantId: string, id: string): void {
+  appDb.db.prepare('DELETE FROM org_majors WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  mirrorCampusDeleteToMysql(appDb.mysqlPool, 'org_majors', id, tenantId);
+}
+
+export function deleteTokenQuotaPolicyRecord(appDb: AppDatabase, tenantId: string, id: string): void {
+  appDb.db.prepare('DELETE FROM token_quota_policies WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  mirrorCampusDeleteToMysql(appDb.mysqlPool, 'token_quota_policies', id, tenantId);
+}
+
+export function deleteCampusResourceGrantRecord(appDb: AppDatabase, tenantId: string, id: string): void {
+  appDb.db.prepare('DELETE FROM campus_resource_grants WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  mirrorCampusDeleteToMysql(appDb.mysqlPool, 'campus_resource_grants', id, tenantId);
 }
 
 export function listTokenQuotaPolicies(appDb: AppDatabase, tenantId: string): TokenQuotaPolicyDTO[] {

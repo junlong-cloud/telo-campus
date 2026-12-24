@@ -1,7 +1,20 @@
 -- ============================================================================
 -- Telo-Campus v0.19 Production Schema (MySQL 8.0+ / Dameng Compatible)
 -- Engine: InnoDB | Charset: utf8mb4_unicode_ci
+-- Idempotent: every statement is CREATE TABLE IF NOT EXISTS; column/index drift on
+-- existing tables is reconciled by mysql-adapter.ts ensureSchema() (ADD COLUMN / ADD INDEX).
+-- Integer columns avoid display width (MySQL 8.0.17+ deprecation warning 1681).
 -- ============================================================================
+
+SET NAMES utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tenants (
+  id VARCHAR(64) PRIMARY KEY,
+  name VARCHAR(191) NOT NULL,
+  sso_enabled TINYINT NOT NULL DEFAULT 0,
+  sso_config_json MEDIUMTEXT NULL,
+  created_at VARCHAR(40) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS users (
   id VARCHAR(64) PRIMARY KEY,
@@ -11,7 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role VARCHAR(32) NOT NULL DEFAULT 'teacher',
   auth_source VARCHAR(32) NOT NULL DEFAULT 'local',
-  disabled TINYINT(1) NOT NULL DEFAULT 0,
+  disabled TINYINT NOT NULL DEFAULT 0,
   allowed_expert_ids_json MEDIUMTEXT NULL,
   dept_id VARCHAR(64) NULL,
   major_id VARCHAR(64) NULL,
@@ -49,7 +62,7 @@ CREATE TABLE IF NOT EXISTS model_providers (
   api_key_enc TEXT NOT NULL,
   models_json MEDIUMTEXT NOT NULL,
   model_meta_json MEDIUMTEXT NULL,
-  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  is_default TINYINT NOT NULL DEFAULT 0,
   status VARCHAR(32) NOT NULL DEFAULT '待配置',
   auth_type VARCHAR(32) NOT NULL DEFAULT 'api-key',
   category VARCHAR(32) NOT NULL DEFAULT 'llm',
@@ -106,7 +119,7 @@ CREATE TABLE IF NOT EXISTS project_groups (
   tenant_id VARCHAR(64) NOT NULL,
   user_id VARCHAR(64) NOT NULL,
   name VARCHAR(128) NOT NULL,
-  collapsed TINYINT(1) NOT NULL DEFAULT 0,
+  collapsed TINYINT NOT NULL DEFAULT 0,
   sort_order INT NOT NULL DEFAULT 0,
   created_at VARCHAR(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -118,10 +131,10 @@ CREATE TABLE IF NOT EXISTS projects (
   group_id VARCHAR(64) NULL,
   name VARCHAR(191) NOT NULL,
   description TEXT NOT NULL,
-  is_bot_workspace TINYINT(1) NOT NULL DEFAULT 0,
+  is_bot_workspace TINYINT NOT NULL DEFAULT 0,
   owner_bot_id VARCHAR(64) NULL,
   local_path VARCHAR(512) NULL,
-  pinned TINYINT(1) NOT NULL DEFAULT 0,
+  pinned TINYINT NOT NULL DEFAULT 0,
   visibility VARCHAR(32) NOT NULL DEFAULT 'private',
   dept_id VARCHAR(64) NULL,
   major_id VARCHAR(64) NULL,
@@ -190,8 +203,8 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   thinking_level VARCHAR(32) NOT NULL DEFAULT 'default',
   selected_kb_ids_json TEXT NOT NULL,
   selected_expert_id VARCHAR(64) NULL,
-  pinned TINYINT(1) NOT NULL DEFAULT 0,
-  archived TINYINT(1) NOT NULL DEFAULT 0,
+  pinned TINYINT NOT NULL DEFAULT 0,
+  archived TINYINT NOT NULL DEFAULT 0,
   created_at VARCHAR(40) NOT NULL,
   updated_at VARCHAR(40) NOT NULL,
   KEY idx_chat_sessions_user (tenant_id, user_id, updated_at)
@@ -242,10 +255,10 @@ CREATE TABLE IF NOT EXISTS bots (
   validator_name VARCHAR(64) NULL,
   role_asset_slug VARCHAR(128) NULL,
   max_turns INT NOT NULL DEFAULT 12,
-  enabled TINYINT(1) NOT NULL DEFAULT 1,
-  installed TINYINT(1) NOT NULL DEFAULT 0,
-  is_builtin TINYINT(1) NOT NULL DEFAULT 0,
-  deprecated TINYINT(1) NOT NULL DEFAULT 0,
+  enabled TINYINT NOT NULL DEFAULT 1,
+  installed TINYINT NOT NULL DEFAULT 0,
+  is_builtin TINYINT NOT NULL DEFAULT 0,
+  deprecated TINYINT NOT NULL DEFAULT 0,
   required_premises TEXT NULL,
   done_means TEXT NULL,
   prompt_version INT NOT NULL DEFAULT 0,
@@ -272,7 +285,7 @@ CREATE TABLE IF NOT EXISTS chat_channels (
   group_summary TEXT NOT NULL,
   last_message_preview VARCHAR(255) NOT NULL DEFAULT '',
   last_message_at VARCHAR(40) NOT NULL,
-  pinned TINYINT(1) NOT NULL DEFAULT 0,
+  pinned TINYINT NOT NULL DEFAULT 0,
   pinned_at VARCHAR(40) NULL,
   unread_count INT NOT NULL DEFAULT 0,
   created_at VARCHAR(40) NOT NULL,
@@ -340,7 +353,7 @@ CREATE TABLE IF NOT EXISTS user_skills (
   tenant_id VARCHAR(64) NOT NULL,
   user_id VARCHAR(64) NOT NULL,
   skill_id VARCHAR(128) NOT NULL,
-  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  enabled TINYINT NOT NULL DEFAULT 1,
   updated_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (tenant_id, user_id, skill_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -407,7 +420,7 @@ CREATE TABLE IF NOT EXISTS mcp_connectors (
   visibility VARCHAR(32) NOT NULL DEFAULT 'private',
   dept_id VARCHAR(64) NULL,
   major_id VARCHAR(64) NULL,
-  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  enabled TINYINT NOT NULL DEFAULT 1,
   status VARCHAR(32) NOT NULL DEFAULT 'idle',
   tools_json MEDIUMTEXT NOT NULL,
   last_error TEXT NOT NULL,
@@ -439,7 +452,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   result_summary TEXT NULL,
   channel_id VARCHAR(64) NULL,
   task_session_id VARCHAR(64) NULL,
-  hidden_in_notes TINYINT(1) NOT NULL DEFAULT 0,
+  hidden_in_notes TINYINT NOT NULL DEFAULT 0,
   error_message TEXT NOT NULL,
   started_at VARCHAR(40) NOT NULL,
   finished_at VARCHAR(40) NULL,
@@ -538,7 +551,7 @@ CREATE TABLE IF NOT EXISTS campus_task_logs (
   message TEXT NOT NULL,
   payload_json MEDIUMTEXT NULL,
   created_at VARCHAR(40) NOT NULL,
-  KEY idx_campus_task_logs_task (task_id, seq)
+  UNIQUE KEY uq_campus_task_logs_seq (task_id, seq)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS token_quota_policies (
@@ -549,7 +562,7 @@ CREATE TABLE IF NOT EXISTS token_quota_policies (
   period VARCHAR(32) NOT NULL DEFAULT 'monthly',
   token_limit BIGINT NOT NULL DEFAULT 0,
   warn_ratio DOUBLE NOT NULL DEFAULT 0.8,
-  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  enabled TINYINT NOT NULL DEFAULT 1,
   updated_by VARCHAR(64) NOT NULL DEFAULT '',
   updated_at VARCHAR(40) NOT NULL,
   UNIQUE KEY uq_token_quota_scope (tenant_id, scope_type, scope_id, period)
@@ -572,7 +585,29 @@ CREATE TABLE IF NOT EXISTS token_usage_ledger (
   created_at VARCHAR(40) NOT NULL,
   KEY idx_token_ledger_tenant_time (tenant_id, created_at),
   KEY idx_token_ledger_dept_time (tenant_id, dept_id, created_at),
-  KEY idx_token_ledger_user_time (tenant_id, user_id, created_at)
+  KEY idx_token_ledger_major_time (tenant_id, major_id, created_at),
+  KEY idx_token_ledger_user_time (tenant_id, user_id, created_at),
+  KEY idx_token_ledger_task (task_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- In-flight quota holds for multi-instance deployments: a task/session reserves an
+-- estimated amount under a policy row lock (SELECT ... FOR UPDATE) and settles it
+-- atomically together with the ledger insert, so concurrent requests cannot all
+-- pass the "quota not yet exhausted" check before any of them has been booked.
+CREATE TABLE IF NOT EXISTS token_quota_reservations (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  user_id VARCHAR(64) NOT NULL,
+  dept_id VARCHAR(64) NULL,
+  major_id VARCHAR(64) NULL,
+  task_id VARCHAR(64) NULL,
+  source VARCHAR(32) NOT NULL DEFAULT 'api_task',
+  reserved_tokens BIGINT NOT NULL DEFAULT 0,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  created_at VARCHAR(40) NOT NULL,
+  expires_at VARCHAR(40) NOT NULL,
+  settled_at VARCHAR(40) NULL,
+  KEY idx_quota_resv_active (tenant_id, status, expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS campus_resource_grants (
@@ -583,7 +618,7 @@ CREATE TABLE IF NOT EXISTS campus_resource_grants (
   resource_name VARCHAR(191) NOT NULL,
   scope_type VARCHAR(32) NOT NULL,
   scope_id VARCHAR(64) NOT NULL,
-  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  enabled TINYINT NOT NULL DEFAULT 1,
   config_json MEDIUMTEXT NULL,
   updated_by VARCHAR(64) NOT NULL DEFAULT '',
   updated_at VARCHAR(40) NOT NULL,
@@ -605,5 +640,6 @@ CREATE TABLE IF NOT EXISTS ai_audit_logs (
   meta_json MEDIUMTEXT NULL,
   created_at VARCHAR(40) NOT NULL,
   KEY idx_ai_audit_tenant_time (tenant_id, created_at),
-  KEY idx_ai_audit_dept_time (tenant_id, dept_id, created_at)
+  KEY idx_ai_audit_dept_time (tenant_id, dept_id, created_at),
+  KEY idx_ai_audit_user_time (tenant_id, user_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

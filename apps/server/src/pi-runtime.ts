@@ -57,11 +57,18 @@ import {
 } from './pptx-studio.js';
 import {
   buildProDocxBuffer,
+  buildProDocxWithQa,
   buildProXlsxBuffer,
   patchDocxSectionBuffer,
   patchXlsxCellsBuffer,
   type ProXlsxSheetInput
 } from './office-engine.js';
+import {
+  formatDeliverableQaNotice,
+  inspectAndAutoRepairDeliverable,
+  inspectDeliverableBuffer,
+  type DeliverableQaReport
+} from './deliverable-visual-qa.js';
 import { getUserSettings, resolveProviderForModel, type ResolvedProvider } from './settings.js';
 import {
   getSkillDetailForUser,
@@ -2205,6 +2212,14 @@ export class PiRuntimeManager {
         if (bot.roleType === 'coordinator') return false;
         return bot.toolMode === 'all' || bot.toolIds.includes('export_office_document') || bot.toolIds.includes('patch_docx_section');
       }
+      if (toolName === 'inspect_office_deliverable') {
+        return (
+          bot.toolMode === 'all' ||
+          bot.toolIds.includes('export_office_document') ||
+          bot.toolIds.includes('create_pptx_deck') ||
+          bot.toolIds.includes('inspect_office_deliverable')
+        );
+      }
       if (toolName === 'patch_xlsx_cells') {
         if (bot.roleType === 'coordinator') return false;
         return (
@@ -4078,6 +4093,7 @@ export class PiRuntimeManager {
               : `${params.fileName}.${isXlsx ? 'xlsx' : 'docx'}`;
 
             let templateNotice = '';
+            let qaReport: DeliverableQaReport | undefined;
             let buf: Buffer;
             if (isXlsx) {
               const sheetList: ProXlsxSheetInput[] =
@@ -4116,7 +4132,7 @@ export class PiRuntimeManager {
                 templateNotice = `（已套用模板「${foundTpl.file.name}」并保留原红头与页眉页脚）`;
               }
               const projectDir = projectId ? getProjectWorkspaceDir(this.appDb, user.tenantId, projectId) : undefined;
-              buf = await buildProDocxBuffer({
+              const built = await buildProDocxWithQa({
                 title: params.title || safeFile.replace(/\.docx$/i, ''),
                 markdownBody: params.content || '',
                 subtitle: params.subtitle,
@@ -4126,8 +4142,13 @@ export class PiRuntimeManager {
                 includeCover: params.includeCover,
                 includeToc: params.includeToc,
                 projectDir: projectDir || undefined,
-                templateBuffer
+                templateBuffer,
+                fileName: safeFile,
+                autoRepair: !templateBuffer,
+                enableVisualRender: false
               });
+              buf = built.buffer;
+              qaReport = built.qaReport;
             }
 
             const saved = upsertProjectFileForUser(
@@ -4143,14 +4164,15 @@ export class PiRuntimeManager {
             );
             upsertAttachment({ fileId: saved.id, projectId, name: saved.name, ext: saved.ext, sizeBytes: saved.sizeBytes });
             emit('project_files_changed', { projectId });
+            const qaNotice = qaReport ? formatDeliverableQaNotice(qaReport) : '';
             return {
               content: [
                 {
                   type: 'text',
-                  text: `已导出专业成品文件「${saved.name}」${templateNotice}（${saved.sizeBytes} 字节），点击下方附件卡片或右上角项目文件按钮即可预览与下载。`
+                  text: `已导出专业成品文件「${saved.name}」${templateNotice}（${saved.sizeBytes} 字节），点击下方附件卡片或右上角项目文件按钮即可预览与下载。${qaNotice ? `\n\n${qaNotice}` : ''}`
                 }
               ],
-              details: { file: saved }
+              details: { file: saved, ...(qaReport ? { qaReport } : {}) }
             };
           } catch (err) {
             return {
@@ -4313,7 +4335,15 @@ export class PiRuntimeManager {
               slides: params.slides || []
             };
             const layoutWarnings = auditPptxDeckLayout(deckInput);
-            const buf = buildPptxBuffer(deckInput);
+            const rawBuf = buildPptxBuffer(deckInput);
+            const checkedPptx = await inspectAndAutoRepairDeliverable(rawBuf, {
+              format: 'pptx',
+              fileName: safeFile,
+              autoRepair: true,
+              enableVisualRender: false
+            });
+            const buf = checkedPptx.buffer;
+            const qaReport = checkedPptx.report;
             const saved = upsertProjectFileForUser(
               this.appDb,
               user.tenantId,
@@ -4338,14 +4368,15 @@ export class PiRuntimeManager {
               layoutWarnings.length > 0
                 ? `\n\n【版式密度自检提醒（建议按需用 edit_pptx_deck 精简或调整版式）】\n${layoutWarnings.map((w) => `- ${w}`).join('\n')}`
                 : '';
+            const qaNotice = formatDeliverableQaNotice(qaReport);
             return {
               content: [
                 {
                   type: 'text',
-                  text: `已制作可编辑演示文稿「${saved.name}」（共 ${slideCount} 页，主题：${palette.label}，${saved.sizeBytes} 字节）。点击右侧文件栏或「文件」页即可 16:9 逐页可视化预览，也可直接下载并在 PowerPoint / WPS / Keynote 中原生编辑每页文字、图表、表格与演讲者备注。${warnText}`
+                  text: `已制作可编辑演示文稿「${saved.name}」（共 ${slideCount} 页，主题：${palette.label}，${saved.sizeBytes} 字节）。点击右侧文件栏或「文件」页即可 16:9 逐页可视化预览，也可直接下载并在 PowerPoint / WPS / Keynote 中原生编辑每页文字、图表、表格与演讲者备注。${warnText}${qaNotice ? `\n\n${qaNotice}` : ''}`
                 }
               ],
-              details: { file: saved, slideCount, theme: themeKey, layoutWarnings }
+              details: { file: saved, slideCount, theme: themeKey, layoutWarnings, qaReport }
             };
           } catch (err) {
             return {
@@ -4589,6 +4620,11 @@ export class PiRuntimeManager {
               theme: afterDeck.theme,
               slides: afterDeck.slides
             });
+            const qaReport = await inspectDeliverableBuffer(nextBuf, {
+              format: 'pptx',
+              fileName: safeFile,
+              enableVisualRender: false
+            });
             upsertAttachment({
               fileId: saved.id,
               projectId,
@@ -4601,14 +4637,15 @@ export class PiRuntimeManager {
               layoutWarnings.length > 0
                 ? `\n\n【版式密度自检提醒】\n${layoutWarnings.map((w) => `- ${w}`).join('\n')}`
                 : '';
+            const qaNotice = formatDeliverableQaNotice(qaReport);
             return {
               content: [
                 {
                   type: 'text',
-                  text: `已完成「${saved.name}」的局部修改（共执行 ${(params.operations || []).length} 项操作，当前共 ${afterDeck.slideCount} 页，主题：${afterDeck.palette.label}，未改动页面保持原样并已自动留存改前快照）。右侧 16:9 预览已同步更新。${warnText}`
+                  text: `已完成「${saved.name}」的局部修改（共执行 ${(params.operations || []).length} 项操作，当前共 ${afterDeck.slideCount} 页，主题：${afterDeck.palette.label}，未改动页面保持原样并已自动留存改前快照）。右侧 16:9 预览已同步更新。${warnText}${qaNotice ? `\n\n${qaNotice}` : ''}`
                 }
               ],
-              details: { file: saved, slideCount: afterDeck.slideCount, theme: afterDeck.theme, layoutWarnings }
+              details: { file: saved, slideCount: afterDeck.slideCount, theme: afterDeck.theme, layoutWarnings, qaReport }
             };
           } catch (err) {
             return {
@@ -4698,6 +4735,11 @@ export class PiRuntimeManager {
               `${bot?.name || 'Telo'} 局部修改 Word（${patched.summary}）`,
               artifactSourceMeta
             );
+            const qaReport = await inspectDeliverableBuffer(patched.buffer, {
+              format: 'docx',
+              fileName: safeFile,
+              enableVisualRender: false
+            });
             upsertAttachment({
               fileId: saved.id,
               projectId,
@@ -4706,14 +4748,15 @@ export class PiRuntimeManager {
               sizeBytes: saved.sizeBytes
             });
             emit('project_files_changed', { projectId });
+            const qaNotice = formatDeliverableQaNotice(qaReport);
             return {
               content: [
                 {
                   type: 'text',
-                  text: `已完成「${saved.name}」的局部无损修改：${patched.summary}。改前版本已自动保存快照，右侧预览已同步更新。`
+                  text: `已完成「${saved.name}」的局部无损修改：${patched.summary}。改前版本已自动保存快照，右侧预览已同步更新。${qaNotice ? `\n\n${qaNotice}` : ''}`
                 }
               ],
-              details: { file: saved, matchedBlockIndex: patched.matchedBlockIndex }
+              details: { file: saved, matchedBlockIndex: patched.matchedBlockIndex, qaReport }
             };
           } catch (err) {
             return {
@@ -4723,6 +4766,92 @@ export class PiRuntimeManager {
                   text: err instanceof Error ? `局部修改 Word 失败：${err.message}` : '局部修改 Word 失败'
                 }
               ],
+              details: {},
+              isError: true
+            };
+          }
+        }
+      });
+    }
+
+    if (projectId && allowTool('inspect_office_deliverable')) {
+      tools.push({
+        name: 'inspect_office_deliverable',
+        label: '交付物视觉与版式质检 (.docx/.pptx)',
+        description:
+          '对项目内 .docx / .pptx 成品执行双层交付前质检：(1) 零依赖结构巡检（空页、表格列宽溢出、图片断链/0字节、中文字体缺失、Markdown 原文符号残留、页眉页脚与异常截断）；(2) 若本机安装 LibreOffice/WPS 则自动渲染导出逐页图像复检；支持 autoRepair=true 自动修复并写回。',
+        parameters: {
+          type: 'object',
+          properties: {
+            fileName: { type: 'string', description: '项目内 .docx 或 .pptx 文件名' },
+            autoRepair: { type: 'boolean', description: '是否自动修复可安全修复的版式缺陷并覆写项目文件（默认 false）' },
+            enableVisualRender: { type: 'boolean', description: '是否尝试调用本机 LibreOffice/WPS 渲染逐页画面（默认 true）' }
+          },
+          required: ['fileName'],
+          additionalProperties: false
+        },
+        execute: async (
+          _id,
+          params: { fileName: string; autoRepair?: boolean; enableVisualRender?: boolean }
+        ) => {
+          try {
+            const targetName = String(params.fileName || '').trim();
+            const found = readProjectFileBufferByNameForUser(
+              this.appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              targetName
+            );
+            if (!found) {
+              return {
+                content: [{ type: 'text', text: `当前项目中未找到文件「${targetName}」，请先用 list_project_files 核对文件名。` }],
+                details: {},
+                isError: true
+              };
+            }
+            const lowerName = found.file.name.toLowerCase();
+            if (!lowerName.endsWith('.docx') && !lowerName.endsWith('.pptx')) {
+              return {
+                content: [{ type: 'text', text: `暂仅支持对 .docx / .pptx 文件执行交付前视觉版式质检（当前文件：${found.file.name}）。` }],
+                details: {},
+                isError: true
+              };
+            }
+            const format = lowerName.endsWith('.pptx') ? 'pptx' : 'docx';
+            const checked = await inspectAndAutoRepairDeliverable(found.buffer, {
+              format,
+              fileName: found.file.name,
+              autoRepair: Boolean(params.autoRepair),
+              enableVisualRender: params.enableVisualRender !== false
+            });
+            if (checked.report.autoRepair?.applied) {
+              upsertProjectFileForUser(
+                this.appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                found.file.name,
+                checked.buffer,
+                undefined,
+                `${bot?.name || 'Telo'} 交付质检自动修复`,
+                artifactSourceMeta
+              );
+              emit('project_files_changed', { projectId });
+            }
+            const notice = formatDeliverableQaNotice(checked.report);
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${checked.report.summary}${notice ? `\n\n${notice}` : ''}`
+                }
+              ],
+              details: { file: found.file, qaReport: checked.report }
+            };
+          } catch (err) {
+            return {
+              content: [{ type: 'text', text: err instanceof Error ? `交付物质检失败：${err.message}` : '交付物质检失败' }],
               details: {},
               isError: true
             };
@@ -5411,6 +5540,7 @@ export class PiRuntimeManager {
       edit_pptx_deck: `局部修改 PPT${fileLabel}`,
       patch_docx_section: `局部修改 Word${fileLabel}`,
       patch_xlsx_cells: `局部修改 Excel${fileLabel}`,
+      inspect_office_deliverable: `质检成品文档${fileLabel}`,
       run_local_command:
         typeof argObj.purpose === 'string' && argObj.purpose.trim()
           ? `本机终端：${argObj.purpose.trim().slice(0, 64)}`
@@ -6234,6 +6364,7 @@ export class PiRuntimeManager {
           edit_pptx_deck: `局部修改 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           patch_docx_section: `局部修改 Word ${String(argObj.fileName || '文档.docx')}`,
           patch_xlsx_cells: `局部修改表格 ${String(argObj.fileName || '表格.xlsx')}`,
+          inspect_office_deliverable: `交付前质检 ${String(argObj.fileName || '成品文档')}`,
           manage_task_checklist: '更新任务进度清单',
           ask_clarification: `${String(argObj.title || '确认关键前提').slice(0, 32)}`,
           load_skill_guide: `读取「${String(argObj.skillId || '')}」操作规范`,

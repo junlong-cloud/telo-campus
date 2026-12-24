@@ -10,6 +10,10 @@ import {
   type CampusDbDriver,
   type CampusMysqlPool
 } from './db/mysql-adapter.js';
+import {
+  createCampusMysqlRepository,
+  type CampusMysqlRepository
+} from './db/campus-mysql-repo.js';
 
 export const DEFAULT_TENANT_ID = 'tenant-default';
 
@@ -44,6 +48,7 @@ export interface AppDatabase {
   db: DatabaseSync;
   dbDriver: CampusDbDriver;
   mysqlPool: CampusMysqlPool | null;
+  mysqlRepo: CampusMysqlRepository | null;
   repoRoot: string;
   dataDir: string;
   uploadsDir: string;
@@ -1067,7 +1072,25 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     );
     CREATE INDEX IF NOT EXISTS idx_token_ledger_tenant_time ON token_usage_ledger(tenant_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_token_ledger_dept_time ON token_usage_ledger(tenant_id, dept_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_token_ledger_major_time ON token_usage_ledger(tenant_id, major_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_token_ledger_user_time ON token_usage_ledger(tenant_id, user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_token_ledger_task ON token_usage_ledger(task_id);
+
+    CREATE TABLE IF NOT EXISTS token_quota_reservations (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      dept_id TEXT,
+      major_id TEXT,
+      task_id TEXT,
+      source TEXT NOT NULL DEFAULT 'api_task',
+      reserved_tokens INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      settled_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_quota_resv_active ON token_quota_reservations(tenant_id, status, expires_at);
 
     CREATE TABLE IF NOT EXISTS campus_resource_grants (
       id TEXT PRIMARY KEY,
@@ -1483,16 +1506,25 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
 
   const dbDriver = resolveDbDriver();
   const mysqlPool = dbDriver === 'mysql' ? createMysqlAdapter(repoRoot) : null;
+  const mysqlRepo = mysqlPool ? createCampusMysqlRepository(mysqlPool) : null;
   if (mysqlPool) {
-    void mysqlPool.ensureSchema().catch(() => {
-      // Pool readiness stays false and lastError is reported in /api/health & admin overview
-    });
+    void mysqlPool
+      .ensureSchema()
+      .then(() => {
+        mysqlPool.startHealthMonitor();
+        void mysqlPool.flushMirrorQueue(3_000);
+      })
+      .catch(() => {
+        // Pool readiness stays false; background monitor will automatically reconnect & flush queued mirrors
+        mysqlPool.startHealthMonitor();
+      });
   }
 
   return {
     db,
     dbDriver,
     mysqlPool,
+    mysqlRepo,
     repoRoot,
     dataDir,
     uploadsDir,
@@ -1502,6 +1534,7 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     ensureUserDefaults,
     close() {
       if (mysqlPool) {
+        mysqlPool.stopHealthMonitor();
         void mysqlPool.close().catch(() => {});
       }
       db.close();

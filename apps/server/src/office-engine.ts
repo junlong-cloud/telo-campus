@@ -577,8 +577,8 @@ function parseMarkdownToDocxChildren(
       continue;
     }
 
-    // Headings
-    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    // Headings (support H1-H6 so deep headings never leak raw ### Markdown into Word)
+    const hMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       const level = hMatch[1]!.length;
       const headingText = hMatch[2]!.trim();
@@ -589,7 +589,11 @@ function parseMarkdownToDocxChildren(
             ? HeadingLevel.HEADING_2
             : level === 3
               ? HeadingLevel.HEADING_3
-              : HeadingLevel.HEADING_4;
+              : level === 4
+                ? HeadingLevel.HEADING_4
+                : level === 5
+                  ? HeadingLevel.HEADING_5
+                  : HeadingLevel.HEADING_6;
       const size = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
       children.push(
         new Paragraph({
@@ -811,6 +815,11 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
   const title = cleanText(opts.title || '未命名文档').trim() || '未命名文档';
   const markdownBody = cleanText(opts.markdownBody || '');
   const useTemplate = Boolean(opts.templateBuffer && opts.templateBuffer.length > 0);
+  const bodyBlocks = parseMarkdownToDocxChildren(markdownBody, {
+    projectDir: opts.projectDir,
+    allowImages: !useTemplate
+  });
+  const hasBodyBlocks = bodyBlocks.length > 0;
   const children: Array<Paragraph | Table> = [];
 
   if (!useTemplate) {
@@ -895,7 +904,9 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
           ]
         })
       );
-      children.push(new Paragraph({ children: [new PageBreak()] }));
+      if (hasBodyBlocks) {
+        children.push(new Paragraph({ children: [new PageBreak()] }));
+      }
     } else {
       // Clean inline document banner header
       children.push(
@@ -976,15 +987,13 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
           })
         );
       }
-      children.push(new Paragraph({ children: [new PageBreak()] }));
+      if (hasBodyBlocks) {
+        children.push(new Paragraph({ children: [new PageBreak()] }));
+      }
     }
   }
 
   // Body blocks
-  const bodyBlocks = parseMarkdownToDocxChildren(markdownBody, {
-    projectDir: opts.projectDir,
-    allowImages: !useTemplate
-  });
   children.push(...bodyBlocks);
 
   const headerLabel = cleanText(opts.headerText || title);
@@ -1048,6 +1057,20 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
     return injectIntoDocxTemplate(opts.templateBuffer, generatedBuf, opts);
   }
   return generatedBuf;
+}
+
+export async function buildProDocxWithQa(
+  opts: ProDocxOptions & { autoRepair?: boolean; enableVisualRender?: boolean; fileName?: string }
+): Promise<{ buffer: Buffer; qaReport: import('./deliverable-visual-qa.js').DeliverableQaReport }> {
+  const rawBuf = await buildProDocxBuffer(opts);
+  const { inspectAndAutoRepairDeliverable } = await import('./deliverable-visual-qa.js');
+  const checked = await inspectAndAutoRepairDeliverable(rawBuf, {
+    format: 'docx',
+    fileName: opts.fileName,
+    autoRepair: opts.autoRepair !== false,
+    enableVisualRender: opts.enableVisualRender ?? false
+  });
+  return { buffer: checked.buffer, qaReport: checked.report };
 }
 
 // ============================================================================

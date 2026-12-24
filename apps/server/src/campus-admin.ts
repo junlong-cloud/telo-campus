@@ -9,6 +9,10 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { requireAdmin } from './admin.js';
 import {
+  deleteCampusResourceGrantRecord,
+  deleteDepartmentRecord,
+  deleteMajorRecord,
+  deleteTokenQuotaPolicyRecord,
   listAiAuditLogs,
   listCampusResourceGrants,
   listDepartments,
@@ -203,9 +207,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
 
   router.delete('/admin/campus/org/departments/:id', (req: AuthedRequest, res) => {
     const admin = req.authUser!;
-    appDb.db
-      .prepare('DELETE FROM org_departments WHERE id = ? AND tenant_id = ?')
-      .run(req.params.id, admin.tenantId);
+    deleteDepartmentRecord(appDb, admin.tenantId, req.params.id);
     res.json({ ok: true });
   });
 
@@ -241,9 +243,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
 
   router.delete('/admin/campus/org/majors/:id', (req: AuthedRequest, res) => {
     const admin = req.authUser!;
-    appDb.db
-      .prepare('DELETE FROM org_majors WHERE id = ? AND tenant_id = ?')
-      .run(req.params.id, admin.tenantId);
+    deleteMajorRecord(appDb, admin.tenantId, req.params.id);
     res.json({ ok: true });
   });
 
@@ -300,9 +300,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   });
 
   router.delete('/admin/campus/quotas/:id', (req: AuthedRequest, res) => {
-    appDb.db
-      .prepare('DELETE FROM token_quota_policies WHERE id = ? AND tenant_id = ?')
-      .run(req.params.id, req.authUser!.tenantId);
+    deleteTokenQuotaPolicyRecord(appDb, req.authUser!.tenantId, req.params.id);
     res.json({ ok: true });
   });
 
@@ -346,10 +344,39 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   });
 
   router.delete('/admin/campus/resources/distribute/:id', (req: AuthedRequest, res) => {
-    appDb.db
-      .prepare('DELETE FROM campus_resource_grants WHERE id = ? AND tenant_id = ?')
-      .run(req.params.id, req.authUser!.tenantId);
+    deleteCampusResourceGrantRecord(appDb, req.authUser!.tenantId, req.params.id);
     res.json({ ok: true });
+  });
+
+  // MySQL pool health, mirror queue metrics & optional SQLite <-> MySQL reconciliation self-check
+  router.get('/admin/campus/db-health', async (req: AuthedRequest, res) => {
+    const doReconcile = req.query.reconcile === '1' || req.query.reconcile === 'true';
+    const doRepair = req.query.repair === '1' || req.query.repair === 'true';
+    const mysqlHealth = appDb.mysqlPool ? appDb.mysqlPool.getHealthSnapshot() : null;
+    if (!doReconcile || !appDb.mysqlRepo || !appDb.mysqlPool?.ready) {
+      res.json({
+        dbDriver: appDb.dbDriver,
+        mysql: mysqlHealth,
+        reconciliation: null
+      });
+      return;
+    }
+    try {
+      const reconciliation = await appDb.mysqlRepo.reconcileWithSqlite(appDb.db, {
+        repairMissingInMysql: doRepair
+      });
+      res.json({
+        dbDriver: appDb.dbDriver,
+        mysql: appDb.mysqlPool.getHealthSnapshot(),
+        reconciliation
+      });
+    } catch (err) {
+      res.status(500).json({
+        dbDriver: appDb.dbDriver,
+        mysql: appDb.mysqlPool.getHealthSnapshot(),
+        error: err instanceof Error ? err.message : '数据对账检查失败'
+      });
+    }
   });
 
   // AI audit & campus-wide task monitoring

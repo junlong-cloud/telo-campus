@@ -19,10 +19,11 @@ import { getBotByIdOrSlug, ensureTenantDefaultBots } from './bots.js';
 import { getUserSettings } from './settings.js';
 import {
   canUserAccessScopedResource,
-  checkTokenQuotaForUser,
   getUserOrgContext,
   recordAiAuditLog,
-  recordTokenUsageLedger
+  releaseTokenQuotaReservation,
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
 } from './campus-org.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { resolveDelegationModelId, type DelegationModelTier, type PiRuntimeManager } from './pi-runtime.js';
@@ -174,30 +175,51 @@ export class CampusTaskService {
   }
 
   private appendLog(taskId: string, eventType: string, message: string, payload?: unknown): CampusTaskLogDTO {
-    const seqRow = this.appDb.db
-      .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM campus_task_logs WHERE task_id = ?')
-      .get(taskId) as { max_seq?: number } | undefined;
-    const seq = Number(seqRow?.max_seq ?? 0) + 1;
     const id = newId('tlog');
     const now = new Date().toISOString();
+    const trimmedMsg = message.slice(0, 600);
     const payloadJson = payload !== undefined ? JSON.stringify(payload) : null;
-    this.appDb.db
-      .prepare(
-        `INSERT INTO campus_task_logs (id, task_id, seq, event_type, message, payload_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(id, taskId, seq, eventType, message.slice(0, 600), payloadJson, now);
+    let seq = 1;
+    let txStarted = false;
+    try {
+      this.appDb.db.exec('BEGIN IMMEDIATE');
+      txStarted = true;
+    } catch {
+      // Already in transaction
+    }
+    try {
+      const seqRow = this.appDb.db
+        .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM campus_task_logs WHERE task_id = ?')
+        .get(taskId) as { max_seq?: number } | undefined;
+      seq = Number(seqRow?.max_seq ?? 0) + 1;
+      this.appDb.db
+        .prepare(
+          `INSERT INTO campus_task_logs (id, task_id, seq, event_type, message, payload_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(id, taskId, seq, eventType, trimmedMsg, payloadJson, now);
+      if (txStarted) this.appDb.db.exec('COMMIT');
+    } catch (err) {
+      if (txStarted) {
+        try {
+          this.appDb.db.exec('ROLLBACK');
+        } catch {
+          // Ignore rollback failure
+        }
+      }
+      throw err;
+    }
     mirrorCampusRowToMysql(this.appDb.mysqlPool, 'campus_task_logs', {
       id,
       task_id: taskId,
       seq,
       event_type: eventType,
-      message: message.slice(0, 600),
+      message: trimmedMsg,
       payload_json: payloadJson,
       created_at: now
     });
 
-    const entry: CampusTaskLogDTO = { id, seq, eventType, message: message.slice(0, 600), createdAt: now };
+    const entry: CampusTaskLogDTO = { id, seq, eventType, message: trimmedMsg, createdAt: now };
     const subs = this.subscribers.get(taskId);
     if (subs) {
       for (const res of subs) {
@@ -284,7 +306,7 @@ export class CampusTaskService {
   }
 
   private mirrorTaskRow(taskId: string): void {
-    if (!this.appDb.mysqlPool?.ready) return;
+    if (!this.appDb.mysqlPool) return;
     const row = this.appDb.db
       .prepare('SELECT * FROM campus_tasks WHERE id = ?')
       .get(taskId) as Record<string, string | number | null> | undefined;
@@ -295,23 +317,6 @@ export class CampusTaskService {
     const prompt = String(reqBody.prompt || '').trim();
     if (!prompt) {
       return { error: '请提供任务执行指令 prompt', statusCode: 400 };
-    }
-
-    const quota = checkTokenQuotaForUser(this.appDb, user);
-    if (!quota.allowed) {
-      recordAiAuditLog(this.appDb, {
-        tenantId: user.tenantId,
-        userId: user.id,
-        deptId: user.deptId ?? null,
-        majorId: user.majorId ?? null,
-        actorName: user.displayName,
-        action: 'quota_blocked',
-        targetType: 'campus_task',
-        targetId: '',
-        status: 'blocked',
-        summary: quota.reason || 'Token 配额超限拦截'
-      });
-      return { error: quota.reason || 'Token 配额已达上限', statusCode: 429 };
     }
 
     const org = getUserOrgContext(this.appDb, user.tenantId, user.id, user.role);
@@ -346,6 +351,29 @@ export class CampusTaskService {
       }
     }
 
+    const taskId = newId('ctask');
+    const quota = reserveTokenQuotaForUser(this.appDb, user, {
+      deptId,
+      majorId,
+      taskId,
+      source: 'api_task'
+    });
+    if (!quota.allowed) {
+      recordAiAuditLog(this.appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId,
+        majorId,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'campus_task',
+        targetId: '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截'
+      });
+      return { error: quota.reason || 'Token 配额已达上限', statusCode: 429 };
+    }
+
     ensureTenantDefaultBots(this.appDb, user.tenantId);
     const botSlug = String(reqBody.targetBot || 'telo-bot').trim() || 'telo-bot';
     const skillSlug = String(reqBody.skillSlug || '').trim();
@@ -354,7 +382,6 @@ export class CampusTaskService {
     const title = String(reqBody.title || prompt.replace(/\s+/g, ' ').slice(0, 60)).trim();
     const inputContextJson = JSON.stringify(reqBody.inputContext || {});
     const callbackUrl = String(reqBody.callbackUrl || '').trim().slice(0, 512);
-    const taskId = newId('ctask');
     const sessionId = newId('csess');
     const now = new Date().toISOString();
 
@@ -411,7 +438,8 @@ export class CampusTaskService {
       selectedKbIds: Array.isArray(reqBody.selectedKbIds) ? reqBody.selectedKbIds.map(String) : [],
       inputContext: reqBody.inputContext,
       timeoutMs: reqBody.timeoutMs,
-      callbackUrl
+      callbackUrl,
+      quotaReservationId: quota.reservationId
     });
 
     const created = this.getTask(taskId, true)!;
@@ -433,10 +461,12 @@ export class CampusTaskService {
       inputContext?: Record<string, unknown>;
       timeoutMs?: number;
       callbackUrl?: string;
+      quotaReservationId?: string;
     }
   ): void {
     const controller = new AbortController();
     this.activeControllers.set(taskId, { controller, sessionId: opts.sessionId });
+    let pendingReservationId: string | undefined = opts.quotaReservationId;
 
     const startedAt = Date.now();
     const timeoutMs = Math.max(15_000, Math.min(600_000, Number(opts.timeoutMs || 180_000)));
@@ -580,7 +610,7 @@ export class CampusTaskService {
           );
         this.mirrorTaskRow(taskId);
 
-        recordTokenUsageLedger(this.appDb, {
+        settleTokenQuotaReservation(this.appDb, pendingReservationId, {
           tenantId: user.tenantId,
           userId: user.id,
           deptId: currentRow?.dept_id ?? null,
@@ -592,6 +622,7 @@ export class CampusTaskService {
           promptTokens,
           completionTokens
         });
+        pendingReservationId = undefined;
 
         recordAiAuditLog(this.appDb, {
           tenantId: user.tenantId,
@@ -651,6 +682,10 @@ export class CampusTaskService {
         });
       } finally {
         clearTimeout(timer);
+        if (pendingReservationId) {
+          releaseTokenQuotaReservation(this.appDb, pendingReservationId);
+          pendingReservationId = undefined;
+        }
         this.activeControllers.delete(taskId);
         this.closeSubscribers(taskId);
       }

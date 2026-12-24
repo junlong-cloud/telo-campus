@@ -3654,3 +3654,27 @@ export function auditPptxDeckLayout(deck: PptxDeckInput): string[] {
 
   return warnings;
 }
+
+export async function buildPptxWithQa(
+  deck: PptxDeckInput,
+  opts?: { autoRepair?: boolean; enableVisualRender?: boolean; fileName?: string }
+): Promise<{
+  buffer: Buffer;
+  layoutWarnings: string[];
+  qaReport: import('./deliverable-visual-qa.js').DeliverableQaReport;
+}> {
+  const layoutWarnings = auditPptxDeckLayout(deck);
+  const rawBuf = buildPptxBuffer(deck);
+  const { inspectAndAutoRepairDeliverable } = await import('./deliverable-visual-qa.js');
+  const checked = await inspectAndAutoRepairDeliverable(rawBuf, {
+    format: 'pptx',
+    fileName: opts?.fileName,
+    autoRepair: opts?.autoRepair !== false,
+    enableVisualRender: opts?.enableVisualRender ?? false
+  });
+  return {
+    buffer: checked.buffer,
+    layoutWarnings,
+    qaReport: checked.report
+  };
+}
