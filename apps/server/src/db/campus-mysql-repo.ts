@@ -154,7 +154,9 @@ const VALID_QUOTA_SCOPES = new Set<TokenQuotaScope>(['campus', 'dept', 'major', 
 const VALID_QUOTA_PERIODS = new Set<TokenQuotaPeriod>(['daily', 'weekly', 'monthly']);
 const VALID_RESOURCE_TYPES = new Set<CampusResourceType>(['model', 'skill', 'bot', 'connector', 'kb']);
 
-const DEFAULT_RECONCILE_TABLES = [
+export const DEFAULT_RECONCILE_TABLES = [
+  'tenants',
+  'users',
   'org_departments',
   'org_majors',
   'org_group_members',

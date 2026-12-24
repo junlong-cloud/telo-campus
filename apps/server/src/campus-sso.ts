@@ -5,6 +5,7 @@ import type { UserDTO, UserRole } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { DEFAULT_TENANT_ID } from './db.js';
 import { generateSessionToken, hashPassword, hashToken, newId } from './crypto.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import {
   recordAiAuditLog,
   upsertDepartment,
@@ -243,6 +244,7 @@ export function provisionOrSyncCampusUser(
   const now = new Date().toISOString();
   if (!row) {
     const id = newId('usr');
+    const passwordHash = hashPassword(crypto.randomBytes(24).toString('hex'));
     appDb.db
       .prepare(
         `INSERT INTO users (
@@ -255,13 +257,28 @@ export function provisionOrSyncCampusUser(
         tenantId,
         username,
         displayName,
-        hashPassword(crypto.randomBytes(24).toString('hex')),
+        passwordHash,
         role,
         deptId,
         majorId,
         externalUserId,
         now
       );
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+      id,
+      tenant_id: tenantId,
+      username,
+      display_name: displayName,
+      password_hash: passwordHash,
+      role,
+      auth_source: 'sso',
+      disabled: 0,
+      allowed_expert_ids_json: null,
+      dept_id: deptId,
+      major_id: majorId,
+      external_user_id: externalUserId,
+      created_at: now
+    });
     appDb.ensureUserDefaults(tenantId, id);
     recordAiAuditLog(appDb, {
       tenantId,
@@ -297,6 +314,46 @@ export function provisionOrSyncCampusUser(
          WHERE id = ?`
       )
       .run(displayName, nextDeptId, nextMajorId, externalUserId, row.id);
+    const updatedUser = appDb.db
+      .prepare(
+        `SELECT id, tenant_id, username, display_name, password_hash, role, auth_source,
+                disabled, allowed_expert_ids_json, dept_id, major_id, external_user_id, created_at
+         FROM users WHERE id = ? LIMIT 1`
+      )
+      .get(row.id) as
+      | {
+          id: string;
+          tenant_id: string;
+          username: string;
+          display_name: string;
+          password_hash: string;
+          role: string;
+          auth_source: string;
+          disabled?: number | null;
+          allowed_expert_ids_json?: string | null;
+          dept_id?: string | null;
+          major_id?: string | null;
+          external_user_id?: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (updatedUser) {
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+        id: updatedUser.id,
+        tenant_id: updatedUser.tenant_id,
+        username: updatedUser.username,
+        display_name: updatedUser.display_name,
+        password_hash: updatedUser.password_hash,
+        role: updatedUser.role || 'teacher',
+        auth_source: updatedUser.auth_source || 'sso',
+        disabled: Number(updatedUser.disabled ?? 0),
+        allowed_expert_ids_json: updatedUser.allowed_expert_ids_json ?? null,
+        dept_id: updatedUser.dept_id ?? null,
+        major_id: updatedUser.major_id ?? null,
+        external_user_id: updatedUser.external_user_id ?? null,
+        created_at: updatedUser.created_at
+      });
+    }
     row.display_name = displayName;
     row.dept_id = nextDeptId;
     row.major_id = nextMajorId;

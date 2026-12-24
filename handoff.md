@@ -1,8 +1,8 @@
 # Telo-Campus 项目交接文档（handoff.md）
 
-> 最后更新：2026-12-25 | 当前版本：v0.19.0（高校垂域 Web 专版 · A+B+C1+C2+T7+T6b 全合体交付基线）
+> 最后更新：2026-12-25 | 当前版本：v0.19.0（高校垂域 Web 专版 · A+B+C1+C2+T6b/c/d+T10+T11 全合体交付基线）
 
-## 一、已落地核心能力（全部经编译、单测、评测与真实浏览器 E2E 核验）
+## 一、已落地核心能力（全部经编译、单测、评测、真实浏览器 E2E 与 Linux Docker 核验）
 
 1. **Bot 协作 100x 工作台体验与双端通用底座（Track A + v0.19 底座）**：
    - `HarnessGuard` 支持最大 48 步及人工确认节点自动重置阶段步数与时钟（`resetPhaseBudget`）；`delegate_to_bot` 支持并行扇出、`compactReturn` 关键事实保真瘦身与 `modelTier`（`fast / default / strong`）分级选模；
@@ -20,25 +20,41 @@
 4. **MySQL 8.0 并发加固、全异步仓储与 Office 双层视觉质检（Track C2）**：
    - **38 张生产表 0 告警幂等**：`apps/server/src/db/schema.mysql.sql` 完整覆盖全库 **38 张 MySQL 8.0 / 达梦兼容表**（含 `tenants`、`token_quota_reservations`、`delegation_steps` 等全部核心与校级治理表），彻底消除 `TINYINT(1)` 弃用告警，支持 `npm run db:init-mysql -- --verify-idempotent` 两轮幂等校验 0 告警；
    - **全异步仓储与防超发事务**：`apps/server/src/db/campus-mysql-repo.ts` 已完整实现 `CampusMysqlRepository` 全异步仓储层（覆盖组织架构、配额策略与账本、资源分发、审计日志、开放任务与连续 `seq` 日志、核心项目/交接/会话/消息异步 CRUD），结合 `token_quota_reservations` 表与 `SELECT ... FOR UPDATE` 行锁实现并发预占防超发、幂等结算与异常释放；SQLite 模式同步落地 `BEGIN IMMEDIATE` 原子预占闭环；
-   - **连接池加固与自动对账接口**：`apps/server/src/db/mysql-adapter.ts` 支持 `MYSQL_SSL`、`MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL`、全参数化 `ON DUPLICATE KEY UPDATE col = ?`（零 Warning 1287）、有界镜像重试队列（含删除同步与优雅刷盘）与后台健康探活；新增管理员诊断接口 `GET /api/admin/campus/db-health`（普通教师返回 403，支持 `?reconcile=1` 逐表核对与 `&repair=1` 自动补齐 MySQL 缺失数据）；
+   - **连接池加固与自动对账接口**：`apps/server/src/db/mysql-adapter.ts` 支持 `MYSQL_SSL`、`MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL`、全参数化 `ON DUPLICATE KEY UPDATE col = ?`（零 Warning 1287）、有界镜像重试队列（含删除同步与优雅刷盘）与后台健康探活；新增管理员诊断接口 `GET /api/admin/campus/db-health`（普通教师返回 403，暴露 `tableCount`，支持 `?reconcile=1` 逐表核对与 `&repair=1` 自动补齐 MySQL 缺失数据）；
    - **Office 双层视觉/结构质检**：新增 `apps/server/src/deliverable-visual-qa.ts`（Layer A 零依赖 OOXML 巡检与自修 + Layer B 可选 `TELO_OFFICE_RENDERER_BIN` LibreOffice/WPS 栅格化查白页），已集成至 Word/PPT 生成与编辑工具，并新增复用工具 `inspect_office_deliverable`。详见 [docs/reviews/mysql-and-visual-qa-20261224.md](docs/reviews/mysql-and-visual-qa-20261224.md)。
 5. **交付质检与浏览器 E2E 巡检（T6b）**：
    - 修复治理台 `CampusAdminConsole.tsx` 下拉切换触发 8 接口重复刷新、初始加载失败空态缺少重试按钮与空列表下拉占位缺口，修复 `scripts/smoke-campus-api.mjs` 复打印已消费 `campusToken` 问题；
-   - `scripts/e2e-campus.mjs` 升级为全程零未捕获前端报错（`pageerror` / `console.error` / 未预期 HTTP >= 400）深度巡检，覆盖 `db-health` RBAC、`campusToken` 单次剥离与防重放、`.html` 沙箱预览、Markdown XSS 过滤、工作台协作主界面与高校治理台全部 6 大主 Tab + 5 大子 Tab（1440/1280 零溢出）。
+   - `scripts/e2e-campus.mjs` 升级为全程零未捕获前端报错（`pageerror` / `console.error` / 未预期 HTTP >= 400）深度巡检（19/19），覆盖 `db-health` RBAC、`campusToken` 单次剥离与防重放、`.html` 沙箱预览、Markdown XSS 过滤、工作台协作主界面与高校治理台全部 6 大主 Tab + 5 大子 Tab（1440/1280 零溢出）。
+6. **真机 Linux Docker 双容器栈、`.dockerignore` 与 PPTX 全幅护栏（T6c）**：
+   - 新增 `.dockerignore` 排除宿主机 `node_modules` / `.git` / `data` / `.env` / 构建产物，`.gitignore` 与 `.dockerignore` 同步排除 `__pycache__/` 与 `*.pyc`；
+   - 加固 `Dockerfile`（`npm prune --omit=dev`、`python3` + `ca-certificates`、数据目录初始化与 `mysqlReady` 感知健康检查）及 `docker-compose.yml`（去掉固定 `container_name` 支持 `-p` 隔离、解耦 `DOCKER_MYSQL_HOST/PORT` 与宿主机 `.env`、参数化 `TELO_HOST_DATA_DIR`）；
+   - `autoRepairPptxBuffer` 新增 `30000 EMU` 容差保护合法全幅背景图形；`projects` / `project_handoffs` / `chat_sessions` 接入写穿镜像，`/api/admin/campus/db-health?reconcile=1` 对账前自动刷盘队列。
+7. **职本人培五大红线 + 省厅 7 表零依赖校验 + Linux `python3` 运行时修复（T6d）**：
+   - 修复 `apps/server/src/catalog.ts` `runRoleValidatorScript` 在 Linux 容器下 `ENOENT`，统一复用 `detectPythonRuntime()`（`python3` / `python` / `py -3`）并提供中文降级提示；注册 `check_provincial_7tables` 并白名单放行职业本科与省厅表参数；`apps/server/src/pi-runtime.ts` 同步扩展 `run_role_validator` 支持 `.xlsx/.csv/.json` 与项目目录输入；
+   - `assets/roles/teachcub-talent-plan/scripts/check_plan.py` 保持高职专科 100% 向后兼容，新增 `--profile vocational-bachelor` 职业本科五大硬红线（有效统计集合 `S_eff` 排除不计统备用任选、省厅静默默认陷阱拦截、实践 >60% / 选修 >10% / 公共基础 >25% / 专业拓展必修+计统选修 / 三向守恒与 BK 12/14 位课程编码）及标准库 `.xlsx` 兜底；
+   - 新增零依赖 `assets/roles/teachcub-talent-plan/scripts/check_provincial_7tables.py`（`--stdlib-xlsx` 纯 `zipfile+xml` 解析器，不依赖 `openpyxl`），覆盖 TPL-01~07 全套表结构、示例行残留、典型工作任务、学期数值、跨表编码与整套红线校验，配套 `apps/server/src/vocational-bachelor-plan-validator.test.ts`。
+8. **开放任务全态签名回调 + KB/院系隔离 + 治理台排障抽屉 + 若依零依赖 Java 套件（T10）**：
+   - `/api/v1/tasks` 全终态与暂停态（`finished` / `failed` / `timed_out` / `cancelled` / `waiting_clarification` / `waiting_approval`）均下发 HMAC-SHA256 签名回调（`X-Telo-Signature` / `X-Telo-Timestamp` / `X-Telo-Delivery-Id`），5xx 重试保持 `deliveryId` 幂等；
+   - 加固任务 `selectedKbIds` 知识库隔离（阶段续跑 `/confirm` 未显式覆盖时保留原集合），支持 `dept_admin` 通过 `scope=dept` 查本院系任务（普通教师越权返回 403）；
+   - 治理台 `CampusAdminConsole.tsx` 新增开放任务排障抽屉（状态、过程日志、回调诊断、取消与重跑）；新增 `docs/ruoyi-integration-examples/` 零外部依赖 JDK 11+ Java 联调套件（`TeloCampusSsoSigner.java`、`TeloCampusTaskClient.java`、`TeloWebhookVerifier.java`），配套 `apps/server/src/campus-tasks-lifecycle.test.ts`。
+9. **`tenants`/`users` MySQL 全量零漂移 + 治理删前保护与审计 + 真机 Linux Docker 终验（T11）**：
+   - 在 `apps/server/src/db.ts`（`ensureSchema()` 就绪后自动把初始/已有 `tenants` 与 `users` 排入镜像队列并刷盘）、`apps/server/src/auth.ts`（注册）、`apps/server/src/admin.ts`（后台建/改/删用户与 `tenants.sso_enabled`）、`apps/server/src/campus-sso.ts`（SSO 开通与信息同步）和 `apps/server/src/campus-org.ts`（`upsertOrgMember` 同步 `users.dept_id/major_id`）全链路补齐 MySQL 写穿镜像（严禁明文口令），并将 `'tenants'`、`'users'` 纳入 `DEFAULT_RECONCILE_TABLES`（14 张全校核心对账表）；
+   - `apps/server/src/campus-admin.ts` 新增院系/专业删前关联保护（院系仍关联专业或成员归属、专业仍关联成员归属时返回 HTTP `409` 及精确中文数量提示，清空后删除返回 200），并补齐 `org_member_upsert`、`org_dept_delete`、`org_major_delete`、`quota_policy_delete`、`resource_distribute_delete` 5 处中文审计日志，配套 `apps/server/src/campus-mysql-users-and-audit.test.ts`；
+   - 在独立真机 Linux Docker 双容器栈（MySQL 8.0 + `node:22-slim`，无 `openpyxl`）实测验通：`/api/health`（`ok: true, dbDriver: "mysql", mysqlReady: true`）、`npm run smoke:campus`、容器内 `python3` 执行 `check_plan.py --profile vocational-bachelor` 与 `check_provincial_7tables.py --stdlib-xlsx`（零 `ENOENT`、零 `openpyxl` 崩溃）、线上 409 删前护栏，以及 `GET /api/admin/campus/db-health?reconcile=1` 全 14 张对账表（含 `tenants` 与 `users`）**`inSync: true` 零漂移**（MySQL 8.0 38 张表实库核验一致），测完彻底清理 0 容器/卷/镜像残留。
 
 ## 二、数据库运行架构与运维边界（团队对齐真相）
 
-- **建表与仓储现状**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **38 张**表；`apps/server/src/db/campus-mysql-repo.ts`（`CampusMysqlRepository`）已完整实现并挂载至 `appDb.mysqlRepo`，支持多节点并发安全配额预占、异步 CRUD 与 SQLite ↔ MySQL 自动对账补齐。
-- **默认单实例运行态**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署默认通过本地 SQLite 承载低延迟同步读，同时经 `mysql-adapter.ts` 有界重试队列向 MySQL 写穿镜像同步（含新增/更新/删除）并周期探活自愈；运维可随时调用 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 核验双库一致性与自动补齐。如后续需要多节点无本地盘水平扩展，直接将对应路由入口切换调用已就绪的 `appDb.mysqlRepo` 异步方法即可，表结构与仓储层均已就绪。
+- **建表与仓储现状**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **38 张**表；`apps/server/src/db/campus-mysql-repo.ts`（`CampusMysqlRepository`）已完整实现并挂载至 `appDb.mysqlRepo`，支持多节点并发安全配额预占、异步 CRUD 与 SQLite ↔ MySQL 14 张核心表（含 `tenants`/`users`）自动对账补齐。
+- **默认单实例运行态**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署默认通过本地 SQLite 承载低延迟同步读，同时经 `mysql-adapter.ts` 有界重试队列向 MySQL 写穿镜像同步（含 `tenants`/`users`/组织/任务/审计/项目/会话的新增、更新与删除）并周期探活自愈；运维可随时调用 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 核验双库一致性与自动补齐。如后续需要多节点无本地盘水平扩展，直接将对应路由入口切换调用已就绪的 `appDb.mysqlRepo` 异步方法即可，表结构与仓储层均已就绪。
 
-## 三、明天上班团队开箱联调与进校部署指引
+## 三、团队开箱联调与进校部署指引
 
 1. **安兆亮（后端 / MySQL / 进校运维）**：
    - 复制 `.env.example` 为 `.env`，逐项完成**上线 5 步检查**：① 替换 32+ 位 `TELO_CAMPUS_SERVICE_KEY` / `TELO_CAMPUS_SSO_SECRET` 与 64 位 hex `TELO_MASTER_KEY`（占位串 `replace_with_*` 会被服务端拒绝）；② 配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（首登后再改密）；③ 配置 `TELO_ALLOWED_ORIGINS` / `TELO_FRAME_ANCESTORS` 与 HTTPS（或 `TELO_COOKIE_SECURE=1`）；④ 评估 `TELO_ALLOW_PRIVATE_CALLBACKS`（仅开放 RFC1918）与保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`；⑤ 配置 `TELO_PROTECTED_EXTERNAL_KB_IDS` 保护外部历史库。
-   - 执行 `npm run db:init-mysql -- --verify-idempotent` 验通 38 张表 0 告警，再跑 `npm run smoke:campus` 3 分钟验通若依全链路 + `db-health` + SSO 防重放。
+   - 执行 `npm run db:init-mysql -- --verify-idempotent` 验通 38 张表 0 告警，或直接 `docker compose up -d --build` 拉起 MySQL 8.0 + Telo-Campus 双容器栈，再跑 `npm run smoke:campus` 3 分钟验通若依全链路 + `db-health?reconcile=1`（`inSync: true`）+ SSO 防重放。
 2. **王洋洋（若依系统集成 / 前端嵌入）**：
-   - 对照 `docs/campus-integration-api.md` 与 `docs/campus-dev-quickstart-and-troubleshooting.md` 内的 Java 示例签发带 `exp` + `jti` 的一次性 `campusToken`，在若依「系统管理」挂接 `?embed=campus-admin&campusToken=...`（注意：令牌单次消费不可复用，页面加载后会立即从地址栏剥离）；
-   - 业务模块调用 `/api/v1/tasks` 时中文 Header 必须 UTF-8 URL 编码；默认禁止通过 `X-Campus-Role: admin` 提权，请使用管理员 SSO 令牌或后台分配角色。
+   - 可直接复用 `docs/ruoyi-integration-examples/` 下零依赖 JDK 11+ 参考类（`TeloCampusSsoSigner.java` / `TeloCampusTaskClient.java` / `TeloWebhookVerifier.java`），对照 `docs/campus-integration-api.md` 与 `docs/campus-dev-quickstart-and-troubleshooting.md` 签发带 `exp` + `jti` 的一次性 `campusToken`，在若依「系统管理」挂接 `?embed=campus-admin&campusToken=...`（令牌单次消费不可复用，页面加载后会立即从地址栏剥离）；
+   - 业务模块调用 `/api/v1/tasks` 时中文 Header 必须 UTF-8 URL 编码；Webhook 回调请使用 `TeloWebhookVerifier` 校验 `X-Telo-Signature` 与 `X-Telo-Timestamp` 并按 `X-Telo-Delivery-Id` 做幂等去重；默认禁止通过 `X-Campus-Role: admin` 提权，请使用管理员 SSO 令牌或后台分配角色。
 3. **祥波（产教本体 / WeKnora 三路召回）**：
    - 将本体检索服务封装为标准 Streamable HTTP MCP 端点（`initialize` / `tools/list` / `tools/call`），由校级管理员在「连接器中心」选 `campus-ontology-graph` 预设并发布为 `campus_shared` 全校共享连接器。
 
@@ -47,7 +63,7 @@
 - `npm run build`
 - `npm run typecheck`
 - `npm test`
-- `npm run eval`（17 项 Harness）
-- `npm run eval:survey-bot`（16 项职业本科调研 Bot 双路径跨专业与 Word 排版）
-- `npm run test:e2e:campus`（真实浏览器深度 E2E，零前端报错）
-- `npm run smoke:campus`（实机/联调 3 分钟若依全链路冒烟）
+- `npm run eval`（17/17 Harness）
+- `npm run eval:survey-bot`（16/16 职业本科调研 Bot 双路径跨专业与 Word 排版）
+- `npm run test:e2e:campus`（19/19 真实浏览器深度 E2E，零前端报错）
+- `npm run smoke:campus`（实机 / Linux Docker 3 分钟若依全链路冒烟与零漂移对账）

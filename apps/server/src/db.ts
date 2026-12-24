@@ -6,6 +6,7 @@ import type { UserSettingsDTO } from '@teachcub/shared';
 import { hashPassword, newId, SecretBox, verifyPassword } from './crypto.js';
 import {
   createMysqlAdapter,
+  mirrorCampusRowToMysql,
   resolveDbDriver,
   type CampusDbDriver,
   type CampusMysqlPool
@@ -345,6 +346,79 @@ export function resolveInitialAdminPassword(dbDriver: CampusDbDriver): InitialAd
   }
 
   return { password: 'admin123', usedCustom: false };
+}
+
+export function mirrorInitialTenantsAndUsersToMysql(
+  db: DatabaseSync,
+  mysqlPool: CampusMysqlPool | null | undefined
+): { tenants: number; users: number } {
+  if (!mysqlPool) return { tenants: 0, users: 0 };
+  let tenantCount = 0;
+  let userCount = 0;
+  try {
+    const tenantRows = db
+      .prepare('SELECT id, name, sso_enabled, sso_config_json, created_at FROM tenants')
+      .all() as Array<{
+      id: string;
+      name: string;
+      sso_enabled?: number | null;
+      sso_config_json?: string | null;
+      created_at: string;
+    }>;
+    for (const t of tenantRows) {
+      mirrorCampusRowToMysql(mysqlPool, 'tenants', {
+        id: t.id,
+        name: t.name,
+        sso_enabled: Number(t.sso_enabled ?? 0),
+        sso_config_json: t.sso_config_json ?? '{}',
+        created_at: t.created_at
+      });
+      tenantCount += 1;
+    }
+
+    const userRows = db
+      .prepare(
+        `SELECT id, tenant_id, username, display_name, password_hash, role, auth_source,
+                disabled, allowed_expert_ids_json, dept_id, major_id, external_user_id, created_at
+         FROM users`
+      )
+      .all() as Array<{
+      id: string;
+      tenant_id: string;
+      username: string;
+      display_name: string;
+      password_hash: string;
+      role: string;
+      auth_source: string;
+      disabled?: number | null;
+      allowed_expert_ids_json?: string | null;
+      dept_id?: string | null;
+      major_id?: string | null;
+      external_user_id?: string | null;
+      created_at: string;
+    }>;
+    for (const u of userRows) {
+      mirrorCampusRowToMysql(mysqlPool, 'users', {
+        id: u.id,
+        tenant_id: u.tenant_id,
+        username: u.username,
+        display_name: u.display_name,
+        password_hash: u.password_hash,
+        role: u.role || 'teacher',
+        auth_source: u.auth_source || 'local',
+        disabled: Number(u.disabled ?? 0),
+        allowed_expert_ids_json: u.allowed_expert_ids_json ?? null,
+        dept_id: u.dept_id ?? null,
+        major_id: u.major_id ?? null,
+        external_user_id: u.external_user_id ?? null,
+        created_at: u.created_at
+      });
+      userCount += 1;
+    }
+  } catch {
+    // Non-fatal if SQLite handle was closed concurrently during short-lived shutdown
+  }
+  return { tenants: tenantCount, users: userCount };
 }
 
 export function initDatabase(options?: { dataDir?: string; repoRoot?: string }): AppDatabase {
@@ -1612,11 +1686,13 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     void mysqlPool
       .ensureSchema()
       .then(() => {
+        mirrorInitialTenantsAndUsersToMysql(db, mysqlPool);
         mysqlPool.startHealthMonitor();
         void mysqlPool.flushMirrorQueue(3_000);
       })
       .catch(() => {
-        // Pool readiness stays false; background monitor will automatically reconnect & flush queued mirrors
+        // Pool readiness stays false; queue initial tenants/users so background reconnect flushes them automatically
+        mirrorInitialTenantsAndUsersToMysql(db, mysqlPool);
         mysqlPool.startHealthMonitor();
       });
   }

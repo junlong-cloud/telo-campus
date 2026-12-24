@@ -13,6 +13,7 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { hashPassword, maskApiKey, newId } from './crypto.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { listSkillsForUser } from './catalog.js';
 import { getSkillHealthSummary } from './harness.js';
 
@@ -28,10 +29,14 @@ interface RawUserRow {
   tenant_id: string;
   username: string;
   display_name: string;
+  password_hash?: string;
   role: string;
   auth_source: string;
   disabled?: number;
   allowed_expert_ids_json?: string | null;
+  dept_id?: string | null;
+  major_id?: string | null;
+  external_user_id?: string | null;
   created_at: string;
 }
 
@@ -335,13 +340,30 @@ export function createAdminRouter(appDb: AppDatabase): Router {
 
     const id = newId('usr');
     const now = new Date().toISOString();
+    const passwordHash = hashPassword(password);
     appDb.db
       .prepare(
         `INSERT INTO users (id, tenant_id, username, display_name, password_hash, role, auth_source, disabled, created_at)
          VALUES (?, ?, ?, ?, ?, ?, 'local', 0, ?)`
       )
-      .run(id, admin.tenantId, username, displayName, hashPassword(password), role, now);
+      .run(id, admin.tenantId, username, displayName, passwordHash, role, now);
     appDb.ensureUserDefaults(admin.tenantId, id);
+
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+      id,
+      tenant_id: admin.tenantId,
+      username,
+      display_name: displayName,
+      password_hash: passwordHash,
+      role,
+      auth_source: 'local',
+      disabled: 0,
+      allowed_expert_ids_json: null,
+      dept_id: null,
+      major_id: null,
+      external_user_id: null,
+      created_at: now
+    });
 
     const created = appDb.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as RawUserRow;
     res.status(201).json({ user: mapAdminUser(appDb, created) });
@@ -411,6 +433,21 @@ export function createAdminRouter(appDb: AppDatabase): Router {
     }
 
     const updated = appDb.db.prepare('SELECT * FROM users WHERE id = ?').get(target.id) as unknown as RawUserRow;
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+      id: updated.id,
+      tenant_id: updated.tenant_id,
+      username: updated.username,
+      display_name: updated.display_name,
+      password_hash: updated.password_hash ?? '',
+      role: updated.role || 'teacher',
+      auth_source: updated.auth_source || 'local',
+      disabled: Number(updated.disabled ?? 0),
+      allowed_expert_ids_json: updated.allowed_expert_ids_json ?? null,
+      dept_id: updated.dept_id ?? null,
+      major_id: updated.major_id ?? null,
+      external_user_id: updated.external_user_id ?? null,
+      created_at: updated.created_at
+    });
     res.json({ user: mapAdminUser(appDb, updated) });
   });
 
@@ -428,6 +465,7 @@ export function createAdminRouter(appDb: AppDatabase): Router {
       return;
     }
     appDb.db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(req.params.id);
+    mirrorCampusDeleteToMysql(appDb.mysqlPool, 'users', req.params.id, admin.tenantId);
     res.json({ ok: true });
   });
 
@@ -478,6 +516,21 @@ export function createAdminRouter(appDb: AppDatabase): Router {
     appDb.db
       .prepare('UPDATE tenants SET sso_enabled = ? WHERE id = ?')
       .run(nextConfig.sso.enabled ? 1 : 0, admin.tenantId);
+
+    const updatedTenant = appDb.db
+      .prepare('SELECT id, name, sso_enabled, sso_config_json, created_at FROM tenants WHERE id = ?')
+      .get(admin.tenantId) as
+      | { id: string; name: string; sso_enabled?: number | null; sso_config_json?: string | null; created_at: string }
+      | undefined;
+    if (updatedTenant) {
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'tenants', {
+        id: updatedTenant.id,
+        name: updatedTenant.name,
+        sso_enabled: Number(updatedTenant.sso_enabled ?? 0),
+        sso_config_json: updatedTenant.sso_config_json ?? '{}',
+        created_at: updatedTenant.created_at
+      });
+    }
 
     res.json({ governance: getTenantGovernance(appDb, admin.tenantId) });
   });

@@ -4,6 +4,7 @@ import type { AuthMeResponse, LoginRequest, RegisterRequest, UserDTO, UserRole }
 import type { AppDatabase } from './db.js';
 import { DEFAULT_TENANT_ID } from './db.js';
 import { generateSessionToken, hashPassword, hashToken, newId, verifyPassword } from './crypto.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { createCampusSsoRouter, isSecureCookieRequest, resolveCampusBridgeUser } from './campus-sso.js';
 
 export const SESSION_COOKIE_NAME = 'teachcub_session';
@@ -261,12 +262,29 @@ export function createAuthRouter(appDb: AppDatabase): Router {
 
     const now = new Date().toISOString();
     const userId = newId('usr');
+    const passwordHash = hashPassword(password);
     appDb.db
       .prepare(
         `INSERT INTO users (id, tenant_id, username, display_name, password_hash, role, auth_source, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(userId, DEFAULT_TENANT_ID, username, displayName, hashPassword(password), 'teacher', 'local', now);
+      .run(userId, DEFAULT_TENANT_ID, username, displayName, passwordHash, 'teacher', 'local', now);
+
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+      id: userId,
+      tenant_id: DEFAULT_TENANT_ID,
+      username,
+      display_name: displayName,
+      password_hash: passwordHash,
+      role: 'teacher',
+      auth_source: 'local',
+      disabled: 0,
+      allowed_expert_ids_json: null,
+      dept_id: null,
+      major_id: null,
+      external_user_id: null,
+      created_at: now
+    });
 
     appDb.ensureUserDefaults(DEFAULT_TENANT_ID, userId);
 

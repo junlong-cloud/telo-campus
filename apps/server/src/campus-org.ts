@@ -506,6 +506,49 @@ export function upsertOrgMember(
          WHERE id = ? AND tenant_id = ?`
       )
       .run(deptId, majorId, userId, tenantId);
+
+    const syncedUser = appDb.db
+      .prepare(
+        `SELECT id, tenant_id, username, display_name, password_hash, role, auth_source,
+                disabled, allowed_expert_ids_json, dept_id, major_id, external_user_id, created_at
+         FROM users
+         WHERE id = ? AND tenant_id = ?
+         LIMIT 1`
+      )
+      .get(userId, tenantId) as
+      | {
+          id: string;
+          tenant_id: string;
+          username: string;
+          display_name: string;
+          password_hash: string;
+          role: string;
+          auth_source: string;
+          disabled?: number | null;
+          allowed_expert_ids_json?: string | null;
+          dept_id?: string | null;
+          major_id?: string | null;
+          external_user_id?: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (syncedUser) {
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+        id: syncedUser.id,
+        tenant_id: syncedUser.tenant_id,
+        username: syncedUser.username,
+        display_name: syncedUser.display_name,
+        password_hash: syncedUser.password_hash,
+        role: syncedUser.role || 'teacher',
+        auth_source: syncedUser.auth_source || 'local',
+        disabled: Number(syncedUser.disabled ?? 0),
+        allowed_expert_ids_json: syncedUser.allowed_expert_ids_json ?? null,
+        dept_id: syncedUser.dept_id ?? null,
+        major_id: syncedUser.major_id ?? null,
+        external_user_id: syncedUser.external_user_id ?? null,
+        created_at: syncedUser.created_at
+      });
+    }
   }
 
   mirrorCampusRowToMysql(appDb.mysqlPool, 'org_group_members', {
