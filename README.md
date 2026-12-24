@@ -23,10 +23,26 @@ Telo-Campus 是从 Telo 个人桌面版拆分演进而来的**高校校级垂域
 
 ## 快速启动
 
+### 方式 1：本地零配置开发（SQLite 模式）
+
 ```bash
 npm install
 npm run build
 npm run dev
+```
+
+### 方式 2：生产容器一键编排（Telo-Campus + MySQL 8.0）
+
+```bash
+cp .env.example .env    # 修改密码与若依密钥
+docker compose up -d --build
+```
+
+### 方式 3：独立 MySQL 建表与若依联调自检
+
+```bash
+npm run db:init-mysql   # 连通校内 MySQL 并幂等执行 schema.mysql.sql
+npm run smoke:campus    # 3 分钟跑通若依头开户 -> 共享空间 -> /api/v1/tasks -> 嵌入链接
 ```
 
 默认访问地址：

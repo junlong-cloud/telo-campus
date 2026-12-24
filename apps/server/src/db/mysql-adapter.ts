@@ -26,6 +26,12 @@ export interface CampusMysqlPool {
 }
 
 const ALLOWED_MIRROR_TABLES = new Set([
+  'users',
+  'projects',
+  'project_files',
+  'project_handoffs',
+  'bots',
+  'mcp_connectors',
   'org_departments',
   'org_majors',
   'org_group_members',

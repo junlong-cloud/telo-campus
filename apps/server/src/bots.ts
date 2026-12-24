@@ -35,8 +35,9 @@ import {
   updateBotNoteForUser,
   upsertBotNoteForUser
 } from './bot-intelligence.js';
+import { canUserAccessScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
 
-const BUILTIN_PROMPT_VERSION = 16;
+const BUILTIN_PROMPT_VERSION = 17;
 
 interface BotRow {
   id: string;
@@ -57,6 +58,8 @@ interface BotRow {
   thinking_level: string;
   credit_source: string;
   visibility: string;
+  dept_id?: string | null;
+  major_id?: string | null;
   default_project_id: string | null;
   allowed_delegate_ids_json: string;
   skill_ids_json: string;
@@ -124,11 +127,11 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     avatarStyle: 'bot-blue',
     avatarText: 'T',
     roleType: 'coordinator',
-    duty: '空间总管与任务调度中枢：听懂目标、统筹项目资料，将专业活派给合适的专职助手并行或接力完成，收回成品核验后简明交付。',
-    requiredPremises: '核心目标与期望交付物；查地方或校本口径且资料未提及时再确认地区与年份。',
-    doneMeans: '专业活已交由对应专职助手实做落盘并验收通过，向用户交付简明结论、成品文件清单与待补项。',
-    backgroundNotes: '品味：能 1 位专家端到端做完的绝不硬拆多人；无依赖子任务并发派活提速；汇报说人话、直接给结果和下一步，不露内部字段名。\n底线：绝不口头假装已派活或编造未核验结果；不替专家越俎代庖写重成品。',
-    workflowHint: '读项目口径卡与已有资料 → 精准派活（独立并行/依赖串行）→ 验收收回成品 → 简明汇报交付。',
+    duty: '空间总管与任务调度中枢（高校教研总入口）：作为老师唯一对话入口，听懂目标、统筹项目与校级底座资料，将专业活派给合适的专职助手并行或接力完成，收回精简摘要核验后简明交付。',
+    requiredPremises: '核心目标与期望交付物；查地方或校本口径且资料未提及时再确认专业、地区与年份。',
+    doneMeans: '专业活已交由对应专职助手实做落盘并验收通过，向用户交付简明结论、成品文件清单与待补项；长任务按批停下等老师确认。',
+    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身，长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：专业调研报告、人培方案等重活先按批次产出 Markdown 附件，每批给 3–5 条关键结论与待拍板项，等老师确认后再继续下一批。\n底线：绝不口头假装已派活或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
+    workflowHint: '读项目口径卡与已有资料 → 精准派活（parallel 并行 + modelTier 分级 + compactReturn 瘦身）→ 每批审阅汇报 → 验收收回成品交付。',
     allowedDelegateSlugs: ['*'],
     skillIds: ['verification-before-completion', 'meeting-minutes'],
     toolMode: 'selected',
@@ -154,7 +157,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     validatorName: null,
     roleAssetSlug: null,
     defaultInstalled: true,
-    maxTurns: 28
+    maxTurns: 36
   },
   // ---- 通用办公交付专家 4 位（综合文秘 / 数据分析 / 汇报视觉 / 交互原型）----
   {
@@ -478,6 +481,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     workflowHint: '载入校本底稿与口径 → 锁骨架/岗课诊断 → 分章编写并脚本硬校验 → 导出真排版成品。',
     allowedDelegateSlugs: [],
     skillIds: [
+      'campus-bk-research',
       'talent-plan',
       'instructional-design',
       'course-syllabus-handout',
@@ -513,7 +517,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     validatorName: 'check_plan',
     roleAssetSlug: null,
     defaultInstalled: false,
-    maxTurns: 22
+    maxTurns: 28
   },
   {
     slug: 'research-expert',
@@ -928,6 +932,23 @@ interface BuiltinTeamSeed {
 }
 
 const BUILTIN_TEAM_SEEDS: BuiltinTeamSeed[] = [
+  {
+    slug: 'renpei-research-team',
+    name: '职业本科专业调研与人培编审团',
+    category: 'workflow',
+    summary: '面向职业本科与高职专业建设：按三批 Markdown 附件并行调研、每批由老师确认口径、静默生成结构化交接资产并综合导出正式调研报告与人才培养方案。',
+    samplePrompts: [
+      '启动 280402 服装工程技术职业本科专业调研，先出第 1 批政策与国标对标附件，汇总关键发现给我确认。',
+      '基于已确认的三批调研附件和下游能力矩阵，先锁专业培养目标与课程学分骨架，经脚本核平后导出规范 Word。'
+    ],
+    memberSlugs: [
+      { slug: 'teaching-expert', roleBadge: '教研主笔' },
+      { slug: 'researcher', roleBadge: '政策产业调研' },
+      { slug: 'sheet-analyst', roleBadge: '数据与学分核算' },
+      { slug: 'doc-writer', roleBadge: '规范成稿' },
+      { slug: 'reviewer', roleBadge: '红队把关' }
+    ]
+  },
   {
     slug: 'teaching-team',
     name: '教研课程建设团',
@@ -1438,10 +1459,22 @@ export function listBotsForUser(appDb: AppDatabase, user: UserDTO): BotDTO[] {
     .map(mapBotRow)
     .filter((b) => {
       if (user.role === 'admin') return true;
+      if (!isCampusResourceAuthorizedForUser(appDb, user, 'bot', b.slug)) {
+        return false;
+      }
       if (b.visibility === 'all') return true;
+      const raw = rows.find((r) => r.id === b.id);
       if (b.visibility === 'owner') {
-        const raw = rows.find((r) => r.id === b.id);
         return raw?.created_by === user.id;
+      }
+      if (raw && (raw.visibility === 'campus_shared' || raw.visibility === 'dept_shared' || raw.visibility === 'major_shared' || raw.visibility === 'private')) {
+        return canUserAccessScopedResource(appDb, user, {
+          tenantId: raw.tenant_id,
+          ownerUserId: raw.created_by || '',
+          visibility: raw.visibility,
+          deptId: raw.dept_id,
+          majorId: raw.major_id
+        });
       }
       return false;
     });

@@ -22,6 +22,7 @@ import type {
   ProjectFileDTO,
   ProjectGroupDTO,
   ResolveClarityRequest,
+  ResourceVisibility,
   RunMode,
   SessionDTO,
   SkillDTO,
@@ -1551,6 +1552,7 @@ export const App: React.FC = () => {
     groupId: string | null;
     description: string;
     localPath?: string | null;
+    visibility?: ResourceVisibility;
   }) => {
     try {
       const { project } = await api.createProject(payload);
@@ -1692,7 +1694,13 @@ export const App: React.FC = () => {
 
   const handleEditProjectSubmit = async (
     projectId: string,
-    payload: { name: string; groupId: string | null; description: string; localPath?: string | null }
+    payload: {
+      name: string;
+      groupId: string | null;
+      description: string;
+      localPath?: string | null;
+      visibility?: ResourceVisibility;
+    }
   ) => {
     try {
       await api.updateProject(projectId, payload);

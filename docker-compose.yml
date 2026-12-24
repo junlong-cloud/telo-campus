@@ -1,16 +1,53 @@
 services:
-  teachcub-web:
-    build: .
-    container_name: teachcub-web
+  mysql:
+    image: mysql:8.0
+    container_name: telo-campus-mysql
     restart: unless-stopped
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change_me_root_pwd}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-telo_campus}
+      MYSQL_USER: ${MYSQL_USER:-telo_campus}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_campus_pwd}
     ports:
-      - "3100:3100"
+      - "${MYSQL_HOST_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./apps/server/src/db/schema.mysql.sql:/docker-entrypoint-initdb.d/01-schema.mysql.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-change_me_root_pwd}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  telo-campus:
+    build: .
+    container_name: telo-campus-web
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3100}:3100"
     environment:
       HOST: "0.0.0.0"
       PORT: "3100"
+      TELO_RUNTIME_TARGET: "web"
       TEACHCUB_DATA_DIR: "/app/data"
-      WEKNORA_BASE_URL: "http://host.docker.internal:8080"
+      TELO_DB_DRIVER: "${TELO_DB_DRIVER:-mysql}"
+      MYSQL_HOST: "${MYSQL_HOST:-mysql}"
+      MYSQL_PORT: "${MYSQL_PORT:-3306}"
+      MYSQL_USER: "${MYSQL_USER:-telo_campus}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-change_me_campus_pwd}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-telo_campus}"
+      TELO_CAMPUS_SERVICE_KEY: "${TELO_CAMPUS_SERVICE_KEY:-replace_with_32char_service_key}"
+      TELO_CAMPUS_SSO_SECRET: "${TELO_CAMPUS_SSO_SECRET:-replace_with_32char_sso_secret}"
+      TELO_ALLOW_PRIVATE_CALLBACKS: "${TELO_ALLOW_PRIVATE_CALLBACKS:-1}"
+      WEKNORA_BASE_URL: "${WEKNORA_BASE_URL:-http://host.docker.internal:8080}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
+
+volumes:
+  mysql_data:

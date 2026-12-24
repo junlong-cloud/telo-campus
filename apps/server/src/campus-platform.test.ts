@@ -383,14 +383,59 @@ test('Campus SSO bridge, 3-tier shared spaces, personal memory privacy, open tas
     });
     assert.equal(blockedRes.status, 429, 'Exceeded token quota must return HTTP 429');
 
-    // 8. Admin Campus Overview, Resource Distribution, Ledger & Audit accuracy
-    const distRes = await fetch(`${base}/api/admin/campus/resources/distribute`, {
+    // 7b. Web channel chat also enforces the same shared Token quota pool (HTTP 429)
+    const chListA = (await (await fetch(`${base}/api/channels`, { headers: teacherAHeaders })).json()) as {
+      channels: Array<{ id: string }>;
+    };
+    assert.ok(chListA.channels.length > 0, 'Teacher A should have default Telo Bot channel');
+    const blockedChanRes = await fetch(`${base}/api/channels/${chListA.channels[0]!.id}/messages`, {
+      method: 'POST',
+      headers: { ...teacherAHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: '网页端对话同样应受共享 Token 额度池拦截' })
+    });
+    assert.equal(blockedChanRes.status, 429, 'Web channel chat must also enforce Campus Token quota pool');
+
+    // 7c. Higher-Ed Bot framework & runtime asset distribution enforcement
+    const botsPayload = (await (await fetch(`${base}/api/bots`, { headers: teacherAHeaders })).json()) as {
+      bots: Array<{ slug: string; maxTurns: number; skillIds: string[]; installed: boolean }>;
+      teams: Array<{ slug: string; name: string }>;
+    };
+    const chief = botsPayload.bots.find((b) => b.slug === 'telo-bot');
+    const teachingBot = botsPayload.bots.find((b) => b.slug === 'teaching-expert');
+    assert.ok(chief && chief.maxTurns === 36, 'telo-bot maxTurns should be 36');
+    assert.ok(teachingBot && teachingBot.skillIds.includes('campus-bk-research'));
+    assert.equal(botsPayload.teams[0]?.slug, 'renpei-research-team', 'renpei-research-team should lead built-in teams');
+
+    // Restrict campus-bk-research skill ONLY to Dept D01 -> Teacher A sees it, Teacher C (D02) does NOT
+    const restrictRes = await fetch(`${base}/api/admin/campus/resources/distribute`, {
       method: 'POST',
       headers: { ...adminHeaders, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         resourceType: 'skill',
         resourceId: 'campus-bk-research',
         resourceName: '职业本科分步调研与附件生成',
+        scopeType: 'dept',
+        scopeId: meA.user.deptId
+      })
+    });
+    assert.equal(restrictRes.status, 201);
+    const skillsA = (await (await fetch(`${base}/api/skills`, { headers: teacherAHeaders })).json()) as {
+      skills: Array<{ slug: string }>;
+    };
+    const skillsC = (await (await fetch(`${base}/api/skills`, { headers: teacherCHeaders })).json()) as {
+      skills: Array<{ slug: string }>;
+    };
+    assert.ok(skillsA.skills.some((s) => s.slug === 'campus-bk-research'), 'Authorized dept teacher must see distributed skill');
+    assert.ok(!skillsC.skills.some((s) => s.slug === 'campus-bk-research'), 'Unauthorized dept teacher must NOT see dept-restricted skill');
+
+    // 8. Admin Campus Overview, Resource Distribution, Ledger & Audit accuracy
+    const distRes = await fetch(`${base}/api/admin/campus/resources/distribute`, {
+      method: 'POST',
+      headers: { ...adminHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        resourceType: 'bot',
+        resourceId: 'teaching-expert',
+        resourceName: '教研专家',
         scopeType: 'campus',
         scopeId: 'all'
       })

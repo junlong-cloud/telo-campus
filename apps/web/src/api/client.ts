@@ -97,6 +97,7 @@ import type {
   RegisterRequest,
   ResolveClarityRequest,
   ResolveWikiConflictRequest,
+  ResourceVisibility,
   ScanProviderModelsRequest,
   ScanProviderModelsResponse,
   ScheduledTaskDTO,
@@ -413,7 +414,13 @@ export const api = {
     requestJson<{ ok: true }>(`/api/project-groups/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     }),
-  createProject: (body: { name: string; groupId?: string | null; description?: string; localPath?: string | null }) =>
+  createProject: (body: {
+    name: string;
+    groupId?: string | null;
+    description?: string;
+    localPath?: string | null;
+    visibility?: ResourceVisibility;
+  }) =>
     requestJson<{ project: ProjectDTO }>('/api/projects', {
       method: 'POST',
       body: JSON.stringify(body)
@@ -426,6 +433,7 @@ export const api = {
       description?: string;
       localPath?: string | null;
       pinned?: boolean;
+      visibility?: ResourceVisibility;
     }
   ) =>
     requestJson<{ project: ProjectDTO }>(`/api/projects/${encodeURIComponent(id)}`, {

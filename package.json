@@ -17,7 +17,9 @@
     "test": "npm --workspace=@teachcub/server run test",
     "test:e2e": "node scripts/e2e-regression.mjs",
     "eval": "npm --workspace=@teachcub/server run eval",
-    "eval:biz": "npm --workspace=@teachcub/server run eval:biz"
+    "eval:biz": "npm --workspace=@teachcub/server run eval:biz",
+    "db:init-mysql": "node scripts/init-mysql.mjs",
+    "smoke:campus": "node scripts/smoke-campus-api.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

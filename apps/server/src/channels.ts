@@ -29,6 +29,7 @@ import {
 import { getUserSettings } from './settings.js';
 import { syncMessageAttachmentsToProject } from './files.js';
 import { getTenantGovernance, getUserTodayMessageCount } from './admin.js';
+import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
 import { buildRollingGroupSummary } from './harness.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
@@ -762,6 +763,25 @@ export function createChannelsRouter(
         }
       }
     }
+
+    // Enforce Campus shared Token quota pool across all Web channel chats
+    const tokenQuota = checkTokenQuotaForUser(appDb, user);
+    if (!tokenQuota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'web_channel',
+        targetId: row.id,
+        status: 'blocked',
+        summary: tokenQuota.reason || 'Token 配额超限拦截'
+      });
+      res.status(429).json({ error: tokenQuota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' });
+      return;
+    }
     const parentMessageId = body.parentMessageId ? String(body.parentMessageId).trim() : null;
     const replyToMessageId = body.replyToMessageId ? String(body.replyToMessageId).trim() : null;
     const mentionBotIds = Array.isArray(body.mentionBotIds) ? body.mentionBotIds.map(String) : [];
@@ -1071,6 +1091,20 @@ export function createChannelsRouter(
 
             if (outcome.errorCode === 'missing_api_key') {
               return;
+            }
+
+            if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
+              recordTokenUsageLedger(appDb, {
+                tenantId: user.tenantId,
+                userId: user.id,
+                deptId: user.deptId ?? null,
+                majorId: user.majorId ?? null,
+                runId: outcome.runId || null,
+                source: 'web_channel',
+                model: outcome.model || resolvedModelId,
+                promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
+                completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
+              });
             }
 
             const cleanBotContent = stripLeadingBotPrefix(outcome.content, targetBot.name) || outcome.content;

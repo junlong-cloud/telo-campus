@@ -24,6 +24,7 @@ import { syncMessageAttachmentsToProject } from './files.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
 import { getTenantGovernance, getUserTodayMessageCount } from './admin.js';
+import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
 import { getBotByIdOrSlug, listBotsForUser } from './bots.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
 
@@ -530,6 +531,25 @@ export function createSessionsRouter(
       }
     }
 
+    // Enforce Campus shared Token quota pool across direct Web sessions
+    const tokenQuota = checkTokenQuotaForUser(appDb, user);
+    if (!tokenQuota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'web_session',
+        targetId: row.id,
+        status: 'blocked',
+        summary: tokenQuota.reason || 'Token 配额超限拦截'
+      });
+      res.status(429).json({ error: tokenQuota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' });
+      return;
+    }
+
     // Load previous history BEFORE appending new user message (or strip trailing assistant reply on in-place regenerate)
     const prevRows = appDb.db
       .prepare('SELECT * FROM chat_messages WHERE session_id = ? AND user_id = ? ORDER BY created_at ASC')
@@ -693,6 +713,20 @@ export function createSessionsRouter(
 
         if (outcome.errorCode === 'missing_api_key') {
           return;
+        }
+
+        if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
+          recordTokenUsageLedger(appDb, {
+            tenantId: user.tenantId,
+            userId: user.id,
+            deptId: user.deptId ?? null,
+            majorId: user.majorId ?? null,
+            runId: outcome.runId || null,
+            source: 'web_session',
+            model: outcome.model || row.model,
+            promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
+            completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
+          });
         }
 
         let wikiNotices: WikiNoticeDTO[] = [];

@@ -22,6 +22,7 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { getTenantGovernance, getUserPolicyRow } from './admin.js';
 import { readZipArchive } from './pptx-studio.js';
+import { isCampusResourceAuthorizedForUser } from './campus-org.js';
 
 interface ExpertMeta {
   id: string;
@@ -1186,7 +1187,13 @@ export function loadExpertPromptContext(repoRoot: string, expertId: string | nul
 }
 
 export function listSkillsForUser(appDb: AppDatabase, tenantId: string, userId: string): SkillDTO[] {
-  return resolveAllSkillsForUser(appDb, tenantId, userId).entries.map((e) => e.skill);
+  const uRow = appDb.db
+    .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+    .get(userId, tenantId) as { role?: string } | undefined;
+  const userRef = { id: userId, tenantId, role: (uRow?.role || 'teacher') as 'admin' | 'teacher' | 'student' };
+  return resolveAllSkillsForUser(appDb, tenantId, userId)
+    .entries.map((e) => e.skill)
+    .filter((sk) => isCampusResourceAuthorizedForUser(appDb, userRef, 'skill', sk.slug));
 }
 
 function listSkillReferencesInDir(assetDir: string | null): string[] {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { CreateKbRequest, KbScope, ProjectDTO, ProjectGroupDTO } from '@teachcub/shared';
+import type { CreateKbRequest, KbScope, ProjectDTO, ProjectGroupDTO, ResourceVisibility } from '@teachcub/shared';
 import { FolderOpen, Loader2, X } from 'lucide-react';
 import { isDesktopApp, pickNativeFolder } from '../utils/desktop';
 
@@ -89,6 +89,7 @@ interface CreateProjectDialogProps {
     groupId: string | null;
     description: string;
     localPath?: string | null;
+    visibility?: ResourceVisibility;
   }) => Promise<void>;
 }
 
@@ -102,6 +103,7 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
   const [name, setName] = useState('');
   const [groupId, setGroupId] = useState<string>(defaultGroupId ?? '');
   const [description, setDescription] = useState('');
+  const [visibility, setVisibility] = useState<ResourceVisibility>('private');
   const [localPath, setLocalPath] = useState('');
   const [saving, setSaving] = useState(false);
   const desktopMode = isDesktopApp();
@@ -111,6 +113,7 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
       setName('');
       setGroupId(defaultGroupId ?? '');
       setDescription('');
+      setVisibility('private');
       setLocalPath('');
     }
   }, [open, defaultGroupId]);
@@ -139,6 +142,7 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
         name: trimmed,
         groupId: groupId || null,
         description: description.trim(),
+        visibility,
         localPath: desktopMode && localPath.trim() ? localPath.trim() : null
       });
       onClose();
@@ -193,6 +197,24 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
                   {g.name}
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="new-proj-visibility">
+              共享范围（校级协作空间）
+            </label>
+            <select
+              id="new-proj-visibility"
+              className="field-select"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value as ResourceVisibility)}
+              disabled={saving}
+            >
+              <option value="private">仅个人私有（默认）</option>
+              <option value="major_shared">本专业教研室共享（同专业教师协作）</option>
+              <option value="dept_shared">本院系共享（同院系教师可见）</option>
+              <option value="campus_shared">全校共享（全校师生可读）</option>
             </select>
           </div>
 
@@ -272,7 +294,13 @@ interface EditProjectDialogProps {
   onClose: () => void;
   onSubmit: (
     projectId: string,
-    payload: { name: string; groupId: string | null; description: string; localPath?: string | null }
+    payload: {
+      name: string;
+      groupId: string | null;
+      description: string;
+      localPath?: string | null;
+      visibility?: ResourceVisibility;
+    }
   ) => Promise<void>;
 }
 
@@ -285,6 +313,7 @@ export const EditProjectDialog: React.FC<EditProjectDialogProps> = ({
   const [name, setName] = useState('');
   const [groupId, setGroupId] = useState('');
   const [description, setDescription] = useState('');
+  const [visibility, setVisibility] = useState<ResourceVisibility>('private');
   const [localPath, setLocalPath] = useState('');
   const [saving, setSaving] = useState(false);
   const desktopMode = isDesktopApp();
@@ -294,6 +323,7 @@ export const EditProjectDialog: React.FC<EditProjectDialogProps> = ({
       setName(project.name);
       setGroupId(project.groupId ?? '');
       setDescription(project.description || '');
+      setVisibility(project.visibility || 'private');
       setLocalPath(project.localPath || '');
     }
   }, [project]);
@@ -315,6 +345,7 @@ export const EditProjectDialog: React.FC<EditProjectDialogProps> = ({
         name: trimmed,
         groupId: groupId || null,
         description: description.trim(),
+        visibility,
         ...(desktopMode ? { localPath: localPath.trim() || null } : {})
       });
       onClose();
@@ -368,6 +399,24 @@ export const EditProjectDialog: React.FC<EditProjectDialogProps> = ({
                   {g.name}
                 </option>
               ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="edit-proj-visibility">
+              共享范围（校级协作空间）
+            </label>
+            <select
+              id="edit-proj-visibility"
+              className="field-select"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value as ResourceVisibility)}
+              disabled={saving}
+            >
+              <option value="private">仅个人私有</option>
+              <option value="major_shared">本专业教研室共享</option>
+              <option value="dept_shared">本院系共享</option>
+              <option value="campus_shared">全校共享</option>
             </select>
           </div>
 

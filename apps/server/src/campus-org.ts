@@ -1003,6 +1003,49 @@ export function upsertCampusResourceGrant(
   };
 }
 
+/**
+ * Runtime enforcement for Monkey AI-style Campus Asset Distribution (`campus_resource_grants`):
+ * - Campus admin always has access;
+ * - If no distribution policy is configured for `(resourceType, resourceId)`, defaults to allowed (zero-config compatible);
+ * - Once one or more grants are configured for a resource, non-admin users must match at least one enabled grant
+ *   (campus / user's deptIds / user's majorIds / userId).
+ */
+export function isCampusResourceAuthorizedForUser(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
+  resourceType: CampusResourceType,
+  resourceId: string
+): boolean {
+  if (user.role === 'admin') return true;
+  const raw = String(resourceId || '').trim();
+  if (!raw) return true;
+  const alt = raw.startsWith('sk-') ? raw.slice(3) : `sk-${raw}`;
+
+  const rows = appDb.db
+    .prepare(
+      `SELECT scope_type, scope_id, enabled
+       FROM campus_resource_grants
+       WHERE tenant_id = ? AND resource_type = ? AND (resource_id = ? OR resource_id = ?)`
+    )
+    .all(user.tenantId, resourceType, raw, alt) as Array<{
+    scope_type: TokenQuotaScope;
+    scope_id: string;
+    enabled: number;
+  }>;
+
+  if (rows.length === 0) return true;
+
+  const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  return rows.some((r) => {
+    if (!r.enabled) return false;
+    if (r.scope_type === 'campus') return true;
+    if (r.scope_type === 'user') return r.scope_id === user.id;
+    if (r.scope_type === 'dept') return org.deptIds.has(r.scope_id);
+    if (r.scope_type === 'major') return org.majorIds.has(r.scope_id);
+    return false;
+  });
+}
+
 // ============================================================================
 // AI Audit Log
 // ============================================================================

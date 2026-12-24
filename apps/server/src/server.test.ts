@@ -699,7 +699,7 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
     const botsInit = await api('/api/bots', { cookie: adminCookie });
     assert.equal(botsInit.status, 200);
     assert.ok(botsInit.json.bots.length >= 14, 'should seed Telo Bot + 13 core bots including product-dev & commerce/compliance trio');
-    assert.equal(botsInit.json.teams.length, 9, 'should expose 9 campus & all-office expert teams');
+    assert.equal(botsInit.json.teams.length, 10, 'should expose 10 campus & all-office expert teams');
     assert.ok(botsInit.json.toolCatalog.length >= 18, 'should expose full native + safe campus tool catalog');
 
     // Install 教研课程建设团 and verify reused bots (演示/调研/审核 already installed, 教研专家 newly installed!)
@@ -1645,7 +1645,7 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
       ];
       const teloNow = getBotByIdOrSlug(bundle.appDb, adminUser32.tenantId, 'telo-bot')!;
       assert.ok(teloNow, 'telo-bot must exist');
-      assert.equal(teloNow.maxTurns, 28, 'Telo Bot maxTurns should be upgraded to 28');
+      assert.equal(teloNow.maxTurns, 36, 'Telo Bot maxTurns should be upgraded to 36');
       assert.equal(teloNow.shortTitle, '空间总管');
       for (const toolId of expectedChiefTools) {
         assert.ok(teloNow.toolIds.includes(toolId), `Telo Bot default tools must include ${toolId}`);
@@ -1680,7 +1680,7 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
       for (const toolId of [...legacy8Tools, ...expectedChiefTools]) {
         assert.ok(upgradedTelo.toolIds.includes(toolId), `Legacy upgrade must merge tool ${toolId}`);
       }
-      assert.equal(upgradedTelo.maxTurns, 28, 'Legacy upgrade must bump max_turns to 28');
+      assert.equal(upgradedTelo.maxTurns, 36, 'Legacy upgrade must bump max_turns to 36');
       assert.equal(upgradedTelo.shortTitle, '空间总管', 'Legacy short_title should upgrade to 空间总管');
       assert.ok(upgradedTelo.duty.includes('空间总管'), 'Legacy duty should upgrade to chief positioning');
       assert.equal(upgradedTelo.name, '我的定制总管', 'Legacy upgrade MUST NOT overwrite user custom name');

@@ -4,7 +4,8 @@ import type {
   McpConnectorAuthType,
   McpConnectorDTO,
   McpConnectorPresetCategory,
-  McpConnectorPresetDTO
+  McpConnectorPresetDTO,
+  ResourceVisibility
 } from '@teachcub/shared';
 import {
   Activity,
@@ -45,6 +46,7 @@ type PresetCategoryFilter = '全部' | McpConnectorPresetCategory;
 
 const PRESET_CATEGORY_TABS: PresetCategoryFilter[] = [
   '全部',
+  '校级产教底座',
   '联网与搜索',
   '学术与知识',
   '办公与协同',
@@ -52,6 +54,7 @@ const PRESET_CATEGORY_TABS: PresetCategoryFilter[] = [
 ];
 
 const CONNECTOR_CATEGORIES = [
+  '校级产教底座',
   '联网与搜索',
   '学术与知识',
   '办公与协同',
@@ -190,6 +193,7 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
   const [formName, setFormName] = useState('');
   const [formUrl, setFormUrl] = useState('');
   const [formCategory, setFormCategory] = useState<string>('通用工具');
+  const [formVisibility, setFormVisibility] = useState<ResourceVisibility>('private');
   const [formDesc, setFormDesc] = useState('');
   const [formAuthType, setFormAuthType] = useState<McpConnectorAuthType>('none');
   const [formHeaderName, setFormHeaderName] = useState('Authorization');
@@ -253,6 +257,7 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
     setFormName(preset.name);
     setFormUrl(preset.defaultEndpointUrl);
     setFormCategory(preset.category);
+    setFormVisibility(preset.category === '校级产教底座' ? 'campus_shared' : 'private');
     setFormDesc(preset.summary);
     setFormAuthType(preset.authType);
     setFormHeaderName(preset.authHeaderName || (preset.authType === 'api_key_header' ? 'x-api-key' : 'Authorization'));
@@ -270,6 +275,7 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
     setFormName('');
     setFormUrl('');
     setFormCategory('通用工具');
+    setFormVisibility('private');
     setFormDesc('');
     setFormAuthType('none');
     setFormHeaderName('x-api-key');
@@ -289,6 +295,7 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
     setFormName(conn.name);
     setFormUrl(conn.endpointUrl);
     setFormCategory(conn.category || '通用工具');
+    setFormVisibility(conn.visibility || 'private');
     setFormDesc(conn.description || '');
     setFormAuthType(conn.authType);
     setFormHeaderName(conn.authHeaderName || 'Authorization');
@@ -408,6 +415,7 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
           name,
           endpointUrl: url,
           category: formCategory,
+          visibility: formVisibility,
           description: formDesc.trim(),
           authType: formAuthType,
           authHeaderName:
@@ -433,6 +441,7 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
         name,
         endpointUrl: url,
         category: formCategory,
+        visibility: formVisibility,
         description: formDesc.trim(),
         authType: formAuthType,
         authHeaderName:
@@ -1271,6 +1280,23 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
                         ))}
                       </select>
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="field-label" htmlFor="conn-visibility">
+                      共享范围（校级产教连接器可一次发布全校共享）
+                    </label>
+                    <select
+                      id="conn-visibility"
+                      className="field-select"
+                      value={formVisibility}
+                      onChange={(e) => setFormVisibility(e.target.value as ResourceVisibility)}
+                    >
+                      <option value="private">仅个人私有</option>
+                      <option value="major_shared">本专业教研室共享</option>
+                      <option value="dept_shared">本院系共享</option>
+                      <option value="campus_shared">全校共享（仅管理员可发布）</option>
+                    </select>
                   </div>
 
                   <div>
