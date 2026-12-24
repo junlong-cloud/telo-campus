@@ -22,6 +22,13 @@ import { maskApiKey, newId } from './crypto.js';
 import { readProjectFileBufferForUser } from './files.js';
 import { canUserAccessSharedKb } from './admin.js';
 import {
+  deleteCampusResourceGrantRecord,
+  getUserOrgContext,
+  recordAiAuditLog,
+  upsertCampusResourceGrant
+} from './campus-org.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
+import {
   countMeaningfulChars,
   decodeTextBufferSmart,
   extractDocumentTextAsync,
@@ -70,6 +77,9 @@ interface KbRow {
   name: string;
   description: string;
   scope: string;
+  visibility?: string;
+  dept_id?: string | null;
+  major_id?: string | null;
   external_kb_id: string | null;
   engine: string;
   created_at: string;
@@ -947,14 +957,15 @@ function getEngineConfig(appDb: AppDatabase, tenantId: string): { baseUrl: strin
 
 async function probeExternalEngine(baseUrl: string): Promise<{ reachable: boolean; latencyMs: number }> {
   const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
     const resp = await fetch(`${baseUrl}/health`, { signal: controller.signal });
-    clearTimeout(timer);
     return { reachable: resp.ok, latencyMs: Date.now() - started };
   } catch {
     return { reachable: false, latencyMs: Date.now() - started };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -986,9 +997,9 @@ async function createExternalIsolatedKb(
   description: string
 ): Promise<string | null> {
   if (!apiKey) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     const resp = await fetch(`${baseUrl}/api/v1/knowledge-bases`, {
       method: 'POST',
       headers: {
@@ -1001,7 +1012,6 @@ async function createExternalIsolatedKb(
       }),
       signal: controller.signal
     });
-    clearTimeout(timer);
     if (!resp.ok) return null;
     const json = (await resp.json()) as { data?: { id?: string }; id?: string };
     const extId = json?.data?.id || json?.id || null;
@@ -1009,6 +1019,8 @@ async function createExternalIsolatedKb(
     return extId;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -1020,40 +1032,108 @@ async function uploadToExternalIsolatedKb(
   buffer: Buffer
 ): Promise<string | null> {
   if (!apiKey || !externalKbId || isProtectedExternalKbId(externalKbId)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(buffer)]), fileName);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
     const resp = await fetch(`${baseUrl}/api/v1/knowledge-bases/${encodeURIComponent(externalKbId)}/knowledge/file`, {
       method: 'POST',
       headers: { 'X-API-Key': apiKey },
       body: form,
       signal: controller.signal
     });
-    clearTimeout(timer);
     if (!resp.ok) return null;
     const json = (await resp.json()) as { data?: { id?: string }; id?: string };
     return json?.data?.id || json?.id || null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 async function deleteExternalIsolatedKb(baseUrl: string, apiKey: string, externalKbId: string): Promise<void> {
   if (!apiKey || !externalKbId || isProtectedExternalKbId(externalKbId)) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
     await fetch(`${baseUrl}/api/v1/knowledge-bases/${encodeURIComponent(externalKbId)}`, {
       method: 'DELETE',
       headers: { 'X-API-Key': apiKey },
       signal: controller.signal
     });
-    clearTimeout(timer);
   } catch {
     // Non-fatal cleanup
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+function mirrorKbRow(appDb: AppDatabase, row: KbRow | undefined | null): void {
+  if (!row || !appDb.mysqlPool) return;
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'knowledge_bases', {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    user_id: row.user_id,
+    name: row.name,
+    description: row.description ?? '',
+    scope: row.scope || 'personal',
+    visibility: row.visibility || (row.scope === 'shared' ? 'campus_shared' : 'private'),
+    dept_id: row.dept_id ?? null,
+    major_id: row.major_id ?? null,
+    external_kb_id: row.external_kb_id ?? null,
+    engine: row.engine || 'local',
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  });
+}
+
+function mirrorKbRowById(appDb: AppDatabase, kbId: string): void {
+  if (!appDb.mysqlPool) return;
+  const row = appDb.db
+    .prepare('SELECT * FROM knowledge_bases WHERE id = ? LIMIT 1')
+    .get(kbId) as KbRow | undefined;
+  mirrorKbRow(appDb, row);
+}
+
+function mirrorKbFileRow(appDb: AppDatabase, row: KbFileRow | undefined | null): void {
+  if (!row || !appDb.mysqlPool) return;
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'kb_files', {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    user_id: row.user_id,
+    kb_id: row.kb_id,
+    name: row.name,
+    file_type: row.file_type,
+    ext: row.ext,
+    size_bytes: Number(row.size_bytes ?? 0),
+    uploader_name: row.uploader_name ?? '',
+    storage_rel_path: row.storage_rel_path,
+    external_doc_id: row.external_doc_id ?? null,
+    chunk_count: Number(row.chunk_count ?? 0),
+    status: row.status || 'ready',
+    updated_at: row.updated_at
+  });
+}
+
+function mirrorKbFileRowById(appDb: AppDatabase, fileId: string): void {
+  if (!appDb.mysqlPool) return;
+  const row = appDb.db
+    .prepare('SELECT * FROM kb_files WHERE id = ? LIMIT 1')
+    .get(fileId) as KbFileRow | undefined;
+  mirrorKbFileRow(appDb, row);
+}
+
+function resolveSharedKbPrivilege(
+  appDb: AppDatabase,
+  user: { id: string; tenantId: string; role: string }
+): { isCampusAdmin: boolean; isDeptAdmin: boolean; adminDeptIds: string[] } {
+  const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  const isCampusAdmin = user.role === 'admin' || org.orgRoles.has('campus_admin');
+  const adminDeptIds = Array.from(org.adminDeptIds);
+  const isDeptAdmin = !isCampusAdmin && adminDeptIds.length > 0;
+  return { isCampusAdmin, isDeptAdmin, adminDeptIds };
 }
 
 const OFFICIAL_DOCS_KB_PREFIX = 'kb_official_';
@@ -1161,8 +1241,8 @@ function ensureOfficialDocsKbForTenant(appDb: AppDatabase, tenantId: string, own
   if (!existingKb) {
     appDb.db
       .prepare(
-        `INSERT INTO knowledge_bases (id, tenant_id, user_id, name, description, scope, external_kb_id, engine, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'shared', NULL, 'local', ?, ?)`
+        `INSERT INTO knowledge_bases (id, tenant_id, user_id, name, description, scope, visibility, dept_id, major_id, external_kb_id, engine, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'shared', 'campus_shared', NULL, NULL, NULL, 'local', ?, ?)`
       )
       .run(
         kbId,
@@ -1173,6 +1253,7 @@ function ensureOfficialDocsKbForTenant(appDb: AppDatabase, tenantId: string, own
         now,
         now
       );
+    mirrorKbRowById(appDb, kbId);
   }
 
   const existingFiles = new Set(
@@ -1204,6 +1285,7 @@ function ensureOfficialDocsKbForTenant(appDb: AppDatabase, tenantId: string, own
          VALUES (?, ?, ?, ?, ?, 'Markdown', '.md', ?, 'Telo 官方', ?, NULL, ?, 'ready', ?)`
       )
       .run(fileId, tenantId, ownerUserId, kbId, doc.name, buf.byteLength, relPath, chunks.length, now);
+    mirrorKbFileRowById(appDb, fileId);
 
     const insertChunk = appDb.db.prepare(
       `INSERT INTO kb_chunks (id, tenant_id, kb_id, file_id, file_name, chunk_index, content)
@@ -1217,10 +1299,11 @@ function ensureOfficialDocsKbForTenant(appDb: AppDatabase, tenantId: string, own
 
   if (seededAny) {
     appDb.db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(now, kbId);
+    mirrorKbRowById(appDb, kbId);
   }
 }
 
-function mapKbRow(row: KbRow): KnowledgeBaseDTO {
+function mapKbRow(row: KbRow, currentUserId?: string): KnowledgeBaseDTO {
   return {
     id: row.id,
     name: row.name,
@@ -1229,6 +1312,7 @@ function mapKbRow(row: KbRow): KnowledgeBaseDTO {
     fileCount: Number(row.file_count ?? 0),
     engine: row.engine === 'weknora' ? 'weknora' : 'local',
     isOfficial: row.id.startsWith(OFFICIAL_DOCS_KB_PREFIX),
+    ...(currentUserId ? { isOwner: row.user_id === currentUserId } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -1275,7 +1359,7 @@ function mapKbRowsWithVectorStats(
   }
 
   return rows.map((row) => {
-    const base = mapKbRow(row);
+    const base = mapKbRow(row, userId);
     const totalChunkCount = totalMap.get(row.id) ?? 0;
     const vectorChunkCount = embCfg ? (vectorMap.get(row.id) ?? 0) : 0;
     return {
@@ -1315,7 +1399,9 @@ function getAccessibleKb(appDb: AppDatabase, tenantId: string, userId: string, k
   if (!row) return null;
   if (row.external_kb_id && isProtectedExternalKbId(row.external_kb_id)) return null;
   if (row.scope === 'shared' && row.user_id !== userId) {
-    const uRow = appDb.db.prepare('SELECT role FROM users WHERE id = ?').get(userId) as { role?: string } | undefined;
+    const uRow = appDb.db
+      .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+      .get(userId, tenantId) as { role?: string } | undefined;
     const role = (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student';
     if (!canUserAccessSharedKb(appDb, tenantId, userId, role, row.id)) {
       return null;
@@ -1426,6 +1512,8 @@ async function storeAndIndexKbFile(
   appDb.db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(now, kb.id);
 
   const created = appDb.db.prepare('SELECT * FROM kb_files WHERE id = ?').get(fileId) as unknown as KbFileRow;
+  mirrorKbFileRow(appDb, created);
+  mirrorKbRowById(appDb, kb.id);
   return mapKbFileRow(created);
 }
 
@@ -1434,7 +1522,9 @@ export function listAccessibleKbIdsForUser(
   tenantId: string,
   userId: string
 ): string[] {
-  const uRow = appDb.db.prepare('SELECT role FROM users WHERE id = ?').get(userId) as { role?: string } | undefined;
+  const uRow = appDb.db
+    .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+    .get(userId, tenantId) as { role?: string } | undefined;
   const role = (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student';
   const rows = appDb.db
     .prepare(
@@ -2096,9 +2186,9 @@ export async function searchKnowledgeBasesForUser(
     for (const extKbId of mappedExtIds) {
       const mapped = extToLocal.get(extKbId);
       if (!mapped) continue;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4500);
         const resp = await fetch(`${cfg.baseUrl}/api/v1/knowledge-bases/${encodeURIComponent(extKbId)}/hybrid-search`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-API-Key': cfg.apiKey },
@@ -2108,7 +2198,6 @@ export async function searchKnowledgeBasesForUser(
           }),
           signal: controller.signal
         });
-        clearTimeout(timer);
         if (resp.ok) {
           const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
           for (const item of json?.data || []) {
@@ -2128,6 +2217,8 @@ export async function searchKnowledgeBasesForUser(
         }
       } catch {
         // Fall back cleanly to local chunk index
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
@@ -2420,11 +2511,13 @@ async function reparseZeroChunkFilesForKb(
       appDb.db
         .prepare("UPDATE kb_files SET chunk_count = ?, status = 'ready', updated_at = ? WHERE id = ?")
         .run(chunks.length, now, row.id);
+      mirrorKbFileRowById(appDb, row.id);
       totalNewChunks += chunks.length;
     }
 
     if (totalNewChunks > 0) {
       appDb.db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), kbId);
+      mirrorKbRowById(appDb, kbId);
       const embCfg = getUserKbModelSlot(appDb, tenantId, userId, 'embedding');
       if (embCfg && newlyInserted.length > 0) {
         if (opts.embedSync) {
@@ -2524,18 +2617,19 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     } else {
       // Read-only key auth probe (never exposes or returns external KB data)
       let keyValid = false;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
         const authResp = await fetch(`${cfg.baseUrl}/api/v1/knowledge-bases`, {
           method: 'GET',
           headers: { 'X-API-Key': cfg.apiKey },
           signal: controller.signal
         });
-        clearTimeout(timer);
         keyValid = authResp.ok;
       } catch {
         keyValid = false;
+      } finally {
+        clearTimeout(timer);
       }
       ok = keyValid;
       message = keyValid
@@ -2589,7 +2683,9 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       r =>
         !isProtectedExternalKbId(r.id) &&
         !isProtectedExternalKbId(r.external_kb_id) &&
-        (r.scope !== 'shared' || canUserAccessSharedKb(appDb, user.tenantId, user.id, user.role, r.id))
+        (r.scope !== 'shared' ||
+          r.user_id === user.id ||
+          canUserAccessSharedKb(appDb, user.tenantId, user.id, user.role, r.id))
     );
     const engine = await getKbEngineStatus(appDb, user.tenantId);
     res.json({
@@ -2608,6 +2704,15 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     }
     const description = (body.description || '').trim();
     const scope: KbScope = body.scope === 'shared' ? 'shared' : 'personal';
+    const priv = scope === 'shared' ? resolveSharedKbPrivilege(appDb, user) : null;
+    if (scope === 'shared' && !priv?.isCampusAdmin && !priv?.isDeptAdmin) {
+      res.status(403).json({ error: '仅系统管理员或院系管理员可创建共享知识库，普通教师/学生请创建个人知识库' });
+      return;
+    }
+
+    const visibility =
+      scope === 'personal' ? 'private' : priv?.isDeptAdmin ? 'dept_shared' : 'campus_shared';
+    const deptId = scope === 'shared' && priv?.isDeptAdmin ? (priv.adminDeptIds[0] ?? null) : null;
 
     const cfg = getEngineConfig(appDb, user.tenantId);
     const externalKbId = await createExternalIsolatedKb(cfg.baseUrl, cfg.apiKey, name, description);
@@ -2617,10 +2722,36 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     const now = new Date().toISOString();
     appDb.db
       .prepare(
-        `INSERT INTO knowledge_bases (id, tenant_id, user_id, name, description, scope, external_kb_id, engine, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO knowledge_bases (id, tenant_id, user_id, name, description, scope, visibility, dept_id, major_id, external_kb_id, engine, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
       )
-      .run(id, user.tenantId, user.id, name, description, scope, externalKbId, engine, now, now);
+      .run(id, user.tenantId, user.id, name, description, scope, visibility, deptId, externalKbId, engine, now, now);
+    mirrorKbRowById(appDb, id);
+
+    if (scope === 'shared' && priv?.isDeptAdmin) {
+      const actorName = user.displayName || user.username;
+      for (const adminDeptId of priv.adminDeptIds) {
+        upsertCampusResourceGrant(appDb, user.tenantId, actorName, {
+          resourceType: 'kb',
+          resourceId: id,
+          resourceName: name,
+          scopeType: 'dept',
+          scopeId: adminDeptId,
+          enabled: true
+        });
+      }
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: priv.adminDeptIds[0] ?? null,
+        actorName,
+        action: 'kb_shared_create',
+        targetType: 'kb',
+        targetId: id,
+        summary: `院系管理员创建共享知识库「${name}」（自动绑定本院系分发范围：${priv.adminDeptIds.join(', ')}）`,
+        meta: { deptIds: priv.adminDeptIds, scope: 'shared' }
+      });
+    }
 
     const created = getAccessibleKb(appDb, user.tenantId, user.id, id)!;
     const [dto] = mapKbRowsWithVectorStats(appDb, user.tenantId, user.id, [created]);
@@ -2638,11 +2769,62 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     const name = body.name !== undefined ? body.name.trim() || existing.name : existing.name;
     const description = body.description !== undefined ? body.description.trim() : existing.description;
     const scope = body.scope === 'shared' || body.scope === 'personal' ? body.scope : existing.scope;
+    const priv = scope === 'shared' ? resolveSharedKbPrivilege(appDb, user) : null;
+    if (scope === 'shared' && (existing.scope !== 'shared' || body.scope === 'shared')) {
+      if (!priv?.isCampusAdmin && !priv?.isDeptAdmin) {
+        res.status(403).json({ error: '仅系统管理员或院系管理员可将知识库设为共享知识库' });
+        return;
+      }
+    }
+
+    const nextVisibility =
+      scope === 'personal'
+        ? 'private'
+        : priv?.isDeptAdmin
+          ? 'dept_shared'
+          : 'campus_shared';
+    const nextDeptId =
+      scope === 'personal'
+        ? null
+        : priv?.isDeptAdmin
+          ? (priv.adminDeptIds[0] ?? existing.dept_id ?? null)
+          : (existing.dept_id ?? null);
+    const nextMajorId = scope === 'personal' ? null : (existing.major_id ?? null);
     const now = new Date().toISOString();
 
     appDb.db
-      .prepare('UPDATE knowledge_bases SET name = ?, description = ?, scope = ?, updated_at = ? WHERE id = ?')
-      .run(name, description, scope, now, existing.id);
+      .prepare(
+        `UPDATE knowledge_bases
+         SET name = ?, description = ?, scope = ?, visibility = ?, dept_id = ?, major_id = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(name, description, scope, nextVisibility, nextDeptId, nextMajorId, now, existing.id);
+    mirrorKbRowById(appDb, existing.id);
+
+    if (scope === 'shared' && priv?.isDeptAdmin) {
+      const actorName = user.displayName || user.username;
+      for (const adminDeptId of priv.adminDeptIds) {
+        upsertCampusResourceGrant(appDb, user.tenantId, actorName, {
+          resourceType: 'kb',
+          resourceId: existing.id,
+          resourceName: name,
+          scopeType: 'dept',
+          scopeId: adminDeptId,
+          enabled: true
+        });
+      }
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: priv.adminDeptIds[0] ?? null,
+        actorName,
+        action: 'kb_shared_update',
+        targetType: 'kb',
+        targetId: existing.id,
+        summary: `院系管理员更新共享知识库「${name}」（${existing.scope} → shared，本院系范围：${priv.adminDeptIds.join(', ')}）`,
+        meta: { deptIds: priv.adminDeptIds, previousScope: existing.scope, scope: 'shared' }
+      });
+    }
 
     const updated = getAccessibleKb(appDb, user.tenantId, user.id, existing.id)!;
     const [dto] = mapKbRowsWithVectorStats(appDb, user.tenantId, user.id, [updated]);
@@ -2666,10 +2848,25 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       await deleteExternalIsolatedKb(cfg.baseUrl, cfg.apiKey, existing.external_kb_id);
     }
 
+    const kbFileIds = appDb.db
+      .prepare('SELECT id FROM kb_files WHERE kb_id = ? AND tenant_id = ?')
+      .all(existing.id, user.tenantId) as Array<{ id: string }>;
+    const kbGrantIds = appDb.db
+      .prepare("SELECT id FROM campus_resource_grants WHERE tenant_id = ? AND resource_type = 'kb' AND resource_id = ?")
+      .all(user.tenantId, existing.id) as Array<{ id: string }>;
+
     appDb.db.prepare('DELETE FROM kb_chunk_embeddings WHERE kb_id = ? AND tenant_id = ?').run(existing.id, user.tenantId);
     appDb.db.prepare('DELETE FROM kb_chunks WHERE kb_id = ?').run(existing.id);
     appDb.db.prepare('DELETE FROM kb_files WHERE kb_id = ?').run(existing.id);
     appDb.db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(existing.id);
+
+    for (const f of kbFileIds) {
+      mirrorCampusDeleteToMysql(appDb.mysqlPool, 'kb_files', f.id, user.tenantId);
+    }
+    for (const g of kbGrantIds) {
+      deleteCampusResourceGrantRecord(appDb, user.tenantId, g.id);
+    }
+    mirrorCampusDeleteToMysql(appDb.mysqlPool, 'knowledge_bases', existing.id, user.tenantId);
 
     const kbDir = path.join(appDb.uploadsDir, user.tenantId, 'kb', existing.id);
     if (fs.existsSync(kbDir)) {
@@ -2776,6 +2973,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       failedChunks = result.failed;
       if (embeddedChunks > 0) {
         appDb.db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), kb.id);
+        mirrorKbRowById(appDb, kb.id);
       }
     }
 
@@ -2927,6 +3125,8 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     appDb.db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(now, kb.id);
 
     const updated = appDb.db.prepare('SELECT * FROM kb_files WHERE id = ?').get(row.id) as unknown as KbFileRow;
+    mirrorKbFileRow(appDb, updated);
+    mirrorKbRowById(appDb, kb.id);
     const resp: KbFileContentResponse = {
       file: mapKbFileRow(updated),
       content: nextContent,
@@ -3055,6 +3255,8 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     appDb.db.prepare('DELETE FROM kb_chunks WHERE file_id = ?').run(fileRow.id);
     appDb.db.prepare('DELETE FROM kb_files WHERE id = ?').run(fileRow.id);
     appDb.db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(new Date().toISOString(), kb.id);
+    mirrorCampusDeleteToMysql(appDb.mysqlPool, 'kb_files', fileRow.id, user.tenantId);
+    mirrorKbRowById(appDb, kb.id);
     res.json({ ok: true });
   });
 

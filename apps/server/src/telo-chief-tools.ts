@@ -24,7 +24,8 @@ import {
   ensureTenantDefaultBots,
   getBotByIdOrSlug,
   listBotsForUser,
-  listBotTeamsForUser
+  listBotTeamsForUser,
+  mirrorBotRowById
 } from './bots.js';
 import { listAccessibleKbIdsForUser } from './kb.js';
 import { getUserSettings } from './settings.js';
@@ -671,6 +672,7 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
             now,
             now
           );
+        mirrorBotRowById(appDb, botId);
 
         const created = getBotByIdOrSlug(appDb, user.tenantId, botId)!;
         const dm = ensureBotDmChannel(appDb, user, created, defaultProjectId);

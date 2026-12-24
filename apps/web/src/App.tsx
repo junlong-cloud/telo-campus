@@ -3465,6 +3465,12 @@ export const App: React.FC = () => {
             ? `创建后将立即把项目文件「${pendingDepositFile.name}」切片存入该知识库。`
             : undefined
         }
+        canCreateSharedKb={Boolean(
+          user &&
+            (user.role === 'admin' ||
+              user.orgRoles?.includes('campus_admin') ||
+              user.orgRoles?.includes('dept_admin'))
+        )}
         onClose={() => {
           setCreateKbOpen(false);
           setPendingDepositFile(null);

@@ -168,7 +168,11 @@ export const DEFAULT_RECONCILE_TABLES = [
   'campus_task_logs',
   'projects',
   'project_handoffs',
-  'chat_sessions'
+  'chat_sessions',
+  'knowledge_bases',
+  'kb_files',
+  'mcp_connectors',
+  'bots'
 ] as const;
 
 const TABLE_PK_MAP: Record<string, string> = {

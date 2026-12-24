@@ -25,6 +25,7 @@ import {
   normalizeVisibility,
   resolveAuthorizedResourceScope
 } from './campus-org.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { assertUrlSafeAsync, validateUrlSync } from './ssrf.js';
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
@@ -1068,6 +1069,35 @@ export async function callMcpConnectorTool(
   }
 }
 
+function mirrorConnectorRow(appDb: AppDatabase, row: McpConnectorRow | undefined | null): void {
+  if (!row || !appDb.mysqlPool) return;
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'mcp_connectors', {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    user_id: row.user_id,
+    preset_id: row.preset_id ?? '',
+    name: row.name,
+    description: row.description ?? '',
+    category: row.category || '通用工具',
+    transport: row.transport || 'http',
+    endpoint_url: row.endpoint_url,
+    auth_type: row.auth_type || 'none',
+    auth_header_name: row.auth_header_name || 'Authorization',
+    secret_enc: row.secret_enc ?? '',
+    custom_headers_enc: row.custom_headers_enc ?? '',
+    visibility: row.visibility || 'private',
+    dept_id: row.dept_id ?? null,
+    major_id: row.major_id ?? null,
+    enabled: Number(row.enabled ?? 1),
+    status: row.status || 'idle',
+    tools_json: row.tools_json ?? '[]',
+    last_error: row.last_error ?? '',
+    last_tested_at: row.last_tested_at ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  });
+}
+
 export async function testMcpConnectorForUser(
   appDb: AppDatabase,
   tenantId: string,
@@ -1096,6 +1126,7 @@ export async function testMcpConnectorForUser(
     const updated = appDb.db
       .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
       .get(row.id, tenantId, userId) as unknown as McpConnectorRow;
+    mirrorConnectorRow(appDb, updated);
     const dto = rowToConnectorDto(appDb, updated);
     return {
       ok: true,
@@ -1122,6 +1153,7 @@ export async function testMcpConnectorForUser(
     const updated = appDb.db
       .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
       .get(row.id, tenantId, userId) as unknown as McpConnectorRow;
+    mirrorConnectorRow(appDb, updated);
     const dto = rowToConnectorDto(appDb, updated);
     return {
       ok: false,
@@ -1464,13 +1496,40 @@ export function resolveConfiguredSearchConnector(
   tenantId: string,
   userId: string
 ): { provider: 'free' | 'bocha' | 'tavily'; apiKey: string; connectorName?: string } {
-  const rows = appDb.db
+  const uRow = appDb.db
+    .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+    .get(userId, tenantId) as { role?: string } | undefined;
+  const userRef = {
+    id: userId,
+    tenantId,
+    role: (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student'
+  };
+
+  const candidateRows = appDb.db
     .prepare(
       `SELECT * FROM mcp_connectors
-       WHERE tenant_id = ? AND user_id = ? AND enabled = 1
-       ORDER BY CASE WHEN status = 'connected' THEN 0 ELSE 1 END, updated_at DESC`
+       WHERE tenant_id = ? AND enabled = 1
+         AND (user_id = ? OR COALESCE(visibility, 'private') != 'private')
+       ORDER BY
+         CASE
+           WHEN user_id = ? AND status = 'connected' THEN 0
+           WHEN user_id != ? AND status = 'connected' THEN 1
+           WHEN user_id = ? THEN 2
+           ELSE 3
+         END,
+         updated_at DESC`
     )
-    .all(tenantId, userId) as unknown as McpConnectorRow[];
+    .all(tenantId, userId, userId, userId, userId) as unknown as McpConnectorRow[];
+
+  const rows = candidateRows.filter((r) =>
+    canUserAccessScopedResource(appDb, userRef, {
+      tenantId: r.tenant_id,
+      ownerUserId: r.user_id,
+      visibility: r.visibility,
+      deptId: r.dept_id,
+      majorId: r.major_id
+    })
+  );
 
   const extractApiKey = (row: McpConnectorRow): string => {
     if (row.secret_enc) {
@@ -1644,6 +1703,11 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
         now
       );
 
+    const insertedRow = appDb.db
+      .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
+      .get(id, user.tenantId, user.id) as unknown as McpConnectorRow;
+    mirrorConnectorRow(appDb, insertedRow);
+
     if (body.autoTest) {
       const testRes = await testMcpConnectorForUser(appDb, user.tenantId, user.id, id);
       if (testRes) {
@@ -1652,10 +1716,7 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
       }
     }
 
-    const row = appDb.db
-      .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
-      .get(id, user.tenantId, user.id) as unknown as McpConnectorRow;
-    res.status(201).json({ connector: rowToConnectorDto(appDb, row) });
+    res.status(201).json({ connector: rowToConnectorDto(appDb, insertedRow) });
   });
 
   router.post('/connectors/import-json', async (req: AuthedRequest, res) => {
@@ -1741,6 +1802,11 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
           now
         );
 
+      const importedRow = appDb.db
+        .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
+        .get(id, user.tenantId, user.id) as unknown as McpConnectorRow;
+      mirrorConnectorRow(appDb, importedRow);
+
       if (body.autoTest) {
         const tested = await testMcpConnectorForUser(appDb, user.tenantId, user.id, id);
         if (tested) {
@@ -1749,10 +1815,7 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
         }
       }
 
-      const row = appDb.db
-        .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
-        .get(id, user.tenantId, user.id) as unknown as McpConnectorRow;
-      imported.push(rowToConnectorDto(appDb, row));
+      imported.push(rowToConnectorDto(appDb, importedRow));
     }
 
     // If nothing was imported and every failure was an SSRF violation, return 400 explicitly
@@ -1914,6 +1977,7 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
     const updated = appDb.db
       .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ?')
       .get(existing.id, user.tenantId) as unknown as McpConnectorRow;
+    mirrorConnectorRow(appDb, updated);
     res.json({ connector: rowToConnectorDto(appDb, updated) });
   });
 
@@ -1936,6 +2000,7 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
       return;
     }
     appDb.db.prepare('DELETE FROM mcp_connectors WHERE id = ? AND tenant_id = ?').run(existing.id, user.tenantId);
+    mirrorCampusDeleteToMysql(appDb.mysqlPool, 'mcp_connectors', existing.id, user.tenantId);
     resetMcpConnectorHealth(req.params.id);
     res.json({ ok: true });
   });

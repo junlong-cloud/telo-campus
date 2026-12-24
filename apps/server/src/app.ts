@@ -50,6 +50,7 @@ export interface ServerBundle {
   browserEngine: BrowserEngineManager;
   browserExtBridge: BrowserExtensionBridge;
   close(): void;
+  closeAsync(timeoutMs?: number): Promise<void>;
 }
 
 export function createServer(options?: CreateServerOptions): ServerBundle {
@@ -302,6 +303,46 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
     res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
   });
 
+  let servicesStopped = false;
+  let browserCloseStarted = false;
+  let closeAsyncPromise: Promise<void> | null = null;
+  const closeBrowserOnce = (): Promise<void> => {
+    if (browserCloseStarted) return Promise.resolve();
+    browserCloseStarted = true;
+    return Promise.resolve()
+      .then(() => browserEngine.closeAll())
+      .catch(() => {});
+  };
+  const stopSynchronousServices = () => {
+    if (servicesStopped) return;
+    servicesStopped = true;
+    try {
+      scheduler.stop();
+    } catch {
+      // ignore
+    }
+    try {
+      wechatManager.stopAll();
+    } catch {
+      // ignore
+    }
+    try {
+      campusTasks.taskService.close();
+    } catch {
+      // ignore
+    }
+    try {
+      browserExtBridge.close();
+    } catch {
+      // ignore
+    }
+    try {
+      runManager.closeAll();
+    } catch {
+      // ignore
+    }
+  };
+
   return {
     app,
     appDb,
@@ -310,13 +351,23 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
     browserEngine,
     browserExtBridge,
     close() {
-      campusTasks.taskService.close();
-      browserExtBridge.close();
-      runManager.closeAll();
-      void browserEngine.closeAll();
-      wechatManager.stopAll();
-      scheduler.stop();
+      stopSynchronousServices();
+      void closeBrowserOnce();
       appDb.close();
+    },
+    closeAsync(timeoutMs = 5_000): Promise<void> {
+      if (closeAsyncPromise) return closeAsyncPromise;
+      closeAsyncPromise = (async () => {
+        stopSynchronousServices();
+        const safeTimeout = Math.max(100, Number.isFinite(timeoutMs) ? timeoutMs : 5_000);
+        await Promise.allSettled([
+          closeBrowserOnce(),
+          Promise.resolve()
+            .then(() => appDb.closeAsync(safeTimeout))
+            .catch(() => {})
+        ]);
+      })();
+      return closeAsyncPromise;
     }
   };
 }

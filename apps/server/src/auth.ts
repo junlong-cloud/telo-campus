@@ -5,6 +5,7 @@ import type { AppDatabase } from './db.js';
 import { DEFAULT_TENANT_ID } from './db.js';
 import { generateSessionToken, hashPassword, hashToken, newId, verifyPassword } from './crypto.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
+import { getUserOrgContext } from './campus-org.js';
 import { createCampusSsoRouter, isSecureCookieRequest, resolveCampusBridgeUser } from './campus-sso.js';
 
 export const SESSION_COOKIE_NAME = 'teachcub_session';
@@ -161,6 +162,13 @@ function issueSession(appDb: AppDatabase, req: Request, res: Response, user: Use
   return token;
 }
 
+function attachOrgRoles(appDb: AppDatabase, user: UserDTO | null): UserDTO | null {
+  if (!user) return null;
+  const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  const orgRoles = Array.from(org.orgRoles);
+  return orgRoles.length > 0 ? { ...user, orgRoles } : user;
+}
+
 export function createAuthRouter(appDb: AppDatabase): Router {
   const router = Router();
   const localAuth = new LocalPasswordAuthProvider(appDb);
@@ -203,7 +211,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     }
 
     const payload: AuthMeResponse = {
-      user,
+      user: attachOrgRoles(appDb, user),
       ...(autoLoggedIn ? { autoLoggedIn: true } : {}),
       authModes: {
         local: true,
@@ -230,7 +238,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
       res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
     }
-    res.json({ user: localUser, autoLoggedIn: true });
+    res.json({ user: attachOrgRoles(appDb, localUser), autoLoggedIn: true });
   });
 
   router.post('/register', (req, res) => {
@@ -332,7 +340,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
       res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
     }
-    res.json({ user });
+    res.json({ user: attachOrgRoles(appDb, user) });
   });
 
   router.post('/logout', (req, res) => {
