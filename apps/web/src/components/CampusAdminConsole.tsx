@@ -207,6 +207,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
     e.preventDefault();
     const limitNum = Number(qLimit);
     if (!Number.isFinite(limitNum) || limitNum < 0) return;
+    if (qScope !== 'campus' && !qScopeId) {
+      onNotify('请先选择额度池归属对象（院系 / 专业 / 教师）', 'error');
+      return;
+    }
     try {
       await api.upsertCampusQuota({
         scopeType: qScope,
@@ -223,9 +227,26 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
     }
   };
 
+  const runAction = useCallback(
+    async (fn: () => Promise<unknown>, okMsg: string, failMsg: string) => {
+      try {
+        await fn();
+        await loadData();
+        onNotify(okMsg);
+      } catch (err) {
+        onNotify(err instanceof ApiError ? err.message : failMsg, 'error');
+      }
+    },
+    [loadData, onNotify]
+  );
+
   const handleSaveDistribute = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!distResId.trim() || !distResName.trim()) return;
+    if (distScope !== 'campus' && !distScopeId) {
+      onNotify(distScope === 'dept' ? '请先创建并选择目标院系' : '请先创建并选择目标专业', 'error');
+      return;
+    }
     try {
       await api.upsertCampusResourceGrant({
         resourceType: distType,
@@ -486,7 +507,9 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                             type="button"
                             className="icon-btn"
                             title="删除院系"
-                            onClick={() => void api.deleteCampusDepartment(d.id).then(loadData)}
+                            onClick={() =>
+                              void runAction(() => api.deleteCampusDepartment(d.id), '已删除院系', '删除院系失败')
+                            }
                           >
                             <Trash2 size={13} />
                           </button>
@@ -561,7 +584,9 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                             type="button"
                             className="icon-btn"
                             title="删除专业"
-                            onClick={() => void api.deleteCampusMajor(m.id).then(loadData)}
+                            onClick={() =>
+                              void runAction(() => api.deleteCampusMajor(m.id), '已删除专业', '删除专业失败')
+                            }
                           >
                             <Trash2 size={13} />
                           </button>
@@ -678,7 +703,9 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
               onChange={(e) => {
                 const next = e.target.value as TokenQuotaScope;
                 setDistScope(next);
-                setDistScopeId(next === 'campus' ? 'all' : departments[0]?.id || '');
+                if (next === 'campus') setDistScopeId('all');
+                else if (next === 'dept') setDistScopeId(departments[0]?.id || '');
+                else setDistScopeId(majors[0]?.id || '');
               }}
             >
               <option value="campus">全校共享</option>
@@ -723,7 +750,13 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                         type="button"
                         className="icon-btn"
                         title="撤销分发"
-                        onClick={() => void api.deleteCampusResourceGrant(g.id).then(loadData)}
+                        onClick={() =>
+                          void runAction(
+                            () => api.deleteCampusResourceGrant(g.id),
+                            '已撤销资产分发',
+                            '撤销资产分发失败'
+                          )
+                        }
                       >
                         <Trash2 size={13} />
                       </button>
@@ -817,7 +850,9 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                             type="button"
                             className="icon-btn"
                             title="删除策略"
-                            onClick={() => void api.deleteCampusQuota(p.id).then(loadData)}
+                            onClick={() =>
+                              void runAction(() => api.deleteCampusQuota(p.id), '已删除额度策略', '删除额度策略失败')
+                            }
                           >
                             <Trash2 size={13} />
                           </button>
@@ -914,7 +949,9 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                               type="button"
                               className="icon-btn"
                               title="取消任务"
-                              onClick={() => void api.cancelCampusTask(t.taskId).then(loadData)}
+                              onClick={() =>
+                                void runAction(() => api.cancelCampusTask(t.taskId), '已取消任务', '取消任务失败')
+                              }
                             >
                               <Square size={12} />
                             </button>
@@ -923,7 +960,9 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                               type="button"
                               className="icon-btn"
                               title="重新执行"
-                              onClick={() => void api.retryCampusTask(t.taskId).then(loadData)}
+                              onClick={() =>
+                                void runAction(() => api.retryCampusTask(t.taskId), '已重新提交任务', '重新执行失败')
+                              }
                             >
                               <RotateCcw size={13} />
                             </button>

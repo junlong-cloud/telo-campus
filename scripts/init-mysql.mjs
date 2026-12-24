@@ -55,16 +55,25 @@ const statements = rawSql
 
 console.log(`[init-mysql] 连接 ${user}@${host}:${port}/${database}，准备执行 ${statements.length} 条建表语句...`);
 
+const allowPublicKeyRetrieval = String(process.env.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL || '1').trim() !== '0';
+const useSsl = String(process.env.MYSQL_SSL || '').trim() === '1' || String(process.env.MYSQL_SSL || '').trim().toLowerCase() === 'true';
+
 const conn = await mysql.createConnection({
   host,
   port,
   user,
   password,
-  charset: 'utf8mb4'
+  charset: 'utf8mb4',
+  ...(useSsl ? { ssl: { rejectUnauthorized: false } } : { allowPublicKeyRetrieval })
 });
 
 try {
-  await conn.query(`CREATE DATABASE IF NOT EXISTS \`${database.replace(/`/g, '')}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+  try {
+    await conn.query(`CREATE DATABASE IF NOT EXISTS \`${database.replace(/`/g, '')}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+  } catch (err) {
+    // Non-root campus DB users often have privileges only on the pre-created schema
+    if (err?.code !== 'ER_DBACCESS_DENIED_ERROR') throw err;
+  }
   await conn.query(`USE \`${database.replace(/`/g, '')}\``);
   for (const stmt of statements) {
     await conn.query(stmt);

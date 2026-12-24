@@ -61,5 +61,6 @@ npm run eval        # 17 项 Pi Harness 自动化评测
 
 ## 团队对接文档
 
+- 研发 5 分钟开箱联调、Java 若依示例与常见排障指南：见 [docs/campus-dev-quickstart-and-troubleshooting.md](docs/campus-dev-quickstart-and-troubleshooting.md)
 - 若依后端、MySQL 部署、SSO 令牌签发、任务级 API 与产教本体 MCP 接入规范：见 [docs/campus-integration-api.md](docs/campus-integration-api.md)
 - 协作分工与当前交接状态：见 [AGENTS.md](AGENTS.md) 与 [handoff.md](handoff.md)

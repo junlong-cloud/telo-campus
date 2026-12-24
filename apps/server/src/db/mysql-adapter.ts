@@ -104,6 +104,12 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
   const config = explicitConfig ?? readMysqlConfigFromEnv();
   if (!config) return null;
 
+  const allowPublicKeyRetrieval =
+    String(process.env.MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL || '1').trim() !== '0';
+  const useSsl =
+    String(process.env.MYSQL_SSL || '').trim() === '1' ||
+    String(process.env.MYSQL_SSL || '').trim().toLowerCase() === 'true';
+
   const poolOpts: PoolOptions = {
     host: config.host,
     port: config.port,
@@ -114,7 +120,8 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
     waitForConnections: true,
     connectionLimit: config.connectionLimit,
     queueLimit: 0,
-    connectTimeout: 8_000
+    connectTimeout: 8_000,
+    ...(useSsl ? { ssl: { rejectUnauthorized: false } } : { allowPublicKeyRetrieval })
   };
 
   const pool = mysql.createPool(poolOpts);

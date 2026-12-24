@@ -330,7 +330,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     <main className="main-pane">
       <header className="conversation-topbar">
         <div className="topbar-left">
-          {sidebarCollapsed && (
+          {!embedMode && sidebarCollapsed && (
             <button
               type="button"
               className="icon-btn"
