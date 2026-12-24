@@ -26,7 +26,6 @@ import type { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
 import { getTenantGovernance, getUserPolicyRow, getUserTodayMessageCount } from './admin.js';
 import {
-  checkTokenQuotaForUser,
   recordAiAuditLog,
   releaseTokenQuotaReservation,
   reserveTokenQuotaForUser,
@@ -986,42 +985,124 @@ export function createSessionsRouter(
 
   router.post('/prompt/enhance', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const quota = checkTokenQuotaForUser(appDb, user);
+    const quota = reserveTokenQuotaForUser(appDb, user, {
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      source: 'prompt_enhance'
+    });
     if (!quota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'prompt_enhance',
+        targetId: '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（/prompt/enhance）'
+      });
       res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
       return;
     }
-    const body = (req.body || {}) as Partial<EnhancePromptRequest>;
-    const text = (body.text || '').trim();
-    if (!text) {
-      res.status(400).json({ error: '请输入需要增强的提示词' });
-      return;
+    let pendingReservationId = quota.reservationId;
+    try {
+      const body = (req.body || {}) as Partial<EnhancePromptRequest>;
+      const text = (body.text || '').trim();
+      if (!text) {
+        res.status(400).json({ error: '请输入需要增强的提示词' });
+        return;
+      }
+      const { tokenUsage, ...publicResult } = await runtime.enhancePrompt(
+        user,
+        text,
+        body.selectedKbNames || []
+      );
+      if (tokenUsage && tokenUsage.promptTokens + tokenUsage.completionTokens > 0) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          source: 'prompt_enhance',
+          model: tokenUsage.model || publicResult.usedModel,
+          promptTokens: tokenUsage.promptTokens,
+          completionTokens: tokenUsage.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
+      res.json(publicResult);
+    } finally {
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(appDb, pendingReservationId);
+        pendingReservationId = undefined;
+      }
     }
-    const result = await runtime.enhancePrompt(user, text, body.selectedKbNames || []);
-    res.json(result);
   });
 
   // v0.7.0: Predict Next User Input (Tab ghost completion after assistant reply)
   router.post('/prompt/predict-next', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const quota = checkTokenQuotaForUser(appDb, user);
+    const quota = reserveTokenQuotaForUser(appDb, user, {
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      source: 'prompt_predict'
+    });
     if (!quota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'prompt_predict',
+        targetId: '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（/prompt/predict-next）'
+      });
       res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
       return;
     }
-    const body = (req.body || {}) as { userText?: string; assistantText?: string };
-    const result = await runtime.predictNextUserInput(
-      user,
-      String(body.userText || ''),
-      String(body.assistantText || '')
-    );
-    res.json(result);
+    let pendingReservationId = quota.reservationId;
+    try {
+      const body = (req.body || {}) as { userText?: string; assistantText?: string };
+      const { tokenUsage, ...publicResult } = await runtime.predictNextUserInput(
+        user,
+        String(body.userText || ''),
+        String(body.assistantText || '')
+      );
+      if (tokenUsage && tokenUsage.promptTokens + tokenUsage.completionTokens > 0) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          source: 'prompt_predict',
+          model: tokenUsage.model || publicResult.usedModel,
+          promptTokens: tokenUsage.promptTokens,
+          completionTokens: tokenUsage.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
+      res.json(publicResult);
+    } finally {
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(appDb, pendingReservationId);
+        pendingReservationId = undefined;
+      }
+    }
   });
 
   // v0.7.1: Stateless `/btw` side-question (borrows context, never pollutes conversation history)
   router.post('/btw', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const quota = checkTokenQuotaForUser(appDb, user);
+    const quota = reserveTokenQuotaForUser(appDb, user, {
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      source: 'btw'
+    });
     if (!quota.allowed) {
       recordAiAuditLog(appDb, {
         tenantId: user.tenantId,
@@ -1038,59 +1119,80 @@ export function createSessionsRouter(
       res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
       return;
     }
-    const body = (req.body || {}) as {
-      question?: string;
-      channelId?: string;
-      sessionId?: string;
-      model?: string;
-    };
-    const question = String(body.question || '').trim();
-    if (!question) {
-      res.status(400).json({ error: '请在 /btw 后输入你想顺便问的问题' });
-      return;
-    }
+    let pendingReservationId = quota.reservationId;
+    try {
+      const body = (req.body || {}) as {
+        question?: string;
+        channelId?: string;
+        sessionId?: string;
+        model?: string;
+      };
+      const question = String(body.question || '').trim();
+      if (!question) {
+        res.status(400).json({ error: '请在 /btw 后输入你想顺便问的问题' });
+        return;
+      }
 
-    const contextMessages: Array<{ sender: string; content: string }> = [];
-    if (body.channelId) {
-      const ch = appDb.db
-        .prepare('SELECT id FROM chat_channels WHERE id = ? AND tenant_id = ? AND user_id = ?')
-        .get(body.channelId, user.tenantId, user.id) as { id: string } | undefined;
-      if (ch) {
-        const rows = appDb.db
-          .prepare(
-            `SELECT sender_name, content FROM channel_messages
-             WHERE channel_id = ? AND tenant_id = ? AND user_id = ? AND parent_message_id IS NULL
-             ORDER BY created_at DESC LIMIT 6`
-          )
-          .all(ch.id, user.tenantId, user.id) as Array<{ sender_name: string; content: string }>;
-        rows.reverse();
-        for (const r of rows) {
-          contextMessages.push({ sender: r.sender_name || '成员', content: r.content });
+      const contextMessages: Array<{ sender: string; content: string }> = [];
+      if (body.channelId) {
+        const ch = appDb.db
+          .prepare('SELECT id FROM chat_channels WHERE id = ? AND tenant_id = ? AND user_id = ?')
+          .get(body.channelId, user.tenantId, user.id) as { id: string } | undefined;
+        if (ch) {
+          const rows = appDb.db
+            .prepare(
+              `SELECT sender_name, content FROM channel_messages
+               WHERE channel_id = ? AND tenant_id = ? AND user_id = ? AND parent_message_id IS NULL
+               ORDER BY created_at DESC LIMIT 6`
+            )
+            .all(ch.id, user.tenantId, user.id) as Array<{ sender_name: string; content: string }>;
+          rows.reverse();
+          for (const r of rows) {
+            contextMessages.push({ sender: r.sender_name || '成员', content: r.content });
+          }
+        }
+      } else if (body.sessionId) {
+        const sess = loadSessionRow(user.tenantId, user.id, body.sessionId);
+        if (sess) {
+          const rows = appDb.db
+            .prepare(
+              `SELECT role, content FROM chat_messages
+               WHERE session_id = ? AND tenant_id = ? AND user_id = ?
+               ORDER BY created_at DESC LIMIT 6`
+            )
+            .all(sess.id, user.tenantId, user.id) as Array<{ role: string; content: string }>;
+          rows.reverse();
+          for (const r of rows) {
+            contextMessages.push({ sender: r.role === 'user' ? '用户' : 'Telo', content: r.content });
+          }
         }
       }
-    } else if (body.sessionId) {
-      const sess = loadSessionRow(user.tenantId, user.id, body.sessionId);
-      if (sess) {
-        const rows = appDb.db
-          .prepare(
-            `SELECT role, content FROM chat_messages
-             WHERE session_id = ? AND tenant_id = ? AND user_id = ?
-             ORDER BY created_at DESC LIMIT 6`
-          )
-          .all(sess.id, user.tenantId, user.id) as Array<{ role: string; content: string }>;
-        rows.reverse();
-        for (const r of rows) {
-          contextMessages.push({ sender: r.role === 'user' ? '用户' : 'Telo', content: r.content });
-        }
+
+      const { tokenUsage, ...publicResult } = await runtime.answerBtwQuestion(user, {
+        question,
+        contextMessages,
+        model: body.model
+      });
+      if (tokenUsage && tokenUsage.promptTokens + tokenUsage.completionTokens > 0) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          source: 'btw',
+          model: tokenUsage.model || publicResult.usedModel,
+          promptTokens: tokenUsage.promptTokens,
+          completionTokens: tokenUsage.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
+      res.json(publicResult);
+    } finally {
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(appDb, pendingReservationId);
+        pendingReservationId = undefined;
       }
     }
-
-    const result = await runtime.answerBtwQuestion(user, {
-      question,
-      contextMessages,
-      model: body.model
-    });
-    res.json(result);
   });
 
   return router;

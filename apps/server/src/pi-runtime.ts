@@ -291,6 +291,46 @@ export interface SessionRunParams {
   }) => { reworkPrompt: string; eventTag?: string; progressStep?: string } | null;
 }
 
+export interface MiniTaskTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  model?: string;
+}
+
+function estimateConservativeTokens(text: string): number {
+  const s = (text || '').trim();
+  if (!s) return 0;
+  const cjkCount = (s.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+  const nonCjkCount = Math.max(0, s.length - cjkCount);
+  return Math.max(1, Math.ceil(cjkCount * 1.2 + nonCjkCount / 4));
+}
+
+function resolveLiveModelTokenUsage(
+  rawPrompt: unknown,
+  rawCompletion: unknown,
+  promptText: string,
+  completionText: string,
+  model: string
+): MiniTaskTokenUsage {
+  const pNum =
+    typeof rawPrompt === 'number' && Number.isFinite(rawPrompt) && rawPrompt > 0
+      ? Math.floor(rawPrompt)
+      : 0;
+  const cNum =
+    typeof rawCompletion === 'number' && Number.isFinite(rawCompletion) && rawCompletion > 0
+      ? Math.floor(rawCompletion)
+      : 0;
+  const promptTokens = pNum > 0 ? pNum : estimateConservativeTokens(promptText);
+  const completionTokens = cNum > 0 ? cNum : estimateConservativeTokens(completionText);
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    model
+  };
+}
+
 export interface SessionRunOutcome {
   content: string;
   thinking: string;
@@ -6943,7 +6983,7 @@ export class PiRuntimeManager {
       maxTokens: number;
       timeoutMs: number;
     }
-  ): Promise<{ text: string; usedModel: string } | null> {
+  ): Promise<{ text: string; usedModel: string; tokenUsage: MiniTaskTokenUsage } | null> {
     const userSettings = getUserSettings(this.appDb, user.id);
     const chosen = (opts.preferredModel || '').trim();
     const targetModelId =
@@ -6975,11 +7015,20 @@ export class PiRuntimeManager {
             ? { thinking: { type: 'disabled' } }
             : { reasoning_effort: 'none' };
 
+    const promptTextForEstimate = `${opts.systemPrompt}\n${opts.userContent}`;
+
     const sendOnce = async (
       withThinkingOff: boolean,
       maxTokens: number,
       timeoutMs: number
-    ): Promise<{ ok: boolean; status: number; text: string; finishReason?: string; hasReasoning?: boolean }> => {
+    ): Promise<{
+      ok: boolean;
+      status: number;
+      text: string;
+      finishReason?: string;
+      hasReasoning?: boolean;
+      tokenUsage?: MiniTaskTokenUsage;
+    }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -7005,6 +7054,7 @@ export class PiRuntimeManager {
           const data = (await resp.json()) as {
             stop_reason?: string;
             content?: Array<{ type?: string; text?: string }>;
+            usage?: { input_tokens?: number; output_tokens?: number };
           };
           const out = (data.content || [])
             .filter((c) => c.type === 'text' && c.text)
@@ -7013,12 +7063,20 @@ export class PiRuntimeManager {
             .replace(/<think>[\s\S]*?<\/think>/gi, '')
             .trim();
           const hasReasoning = (data.content || []).some((c) => c.type === 'thinking');
+          const tokenUsage = resolveLiveModelTokenUsage(
+            data.usage?.input_tokens,
+            data.usage?.output_tokens,
+            promptTextForEstimate,
+            out,
+            actualModel
+          );
           return {
             ok: Boolean(out),
             status: resp.status,
             text: out,
             finishReason: data.stop_reason === 'max_tokens' ? 'length' : data.stop_reason,
-            hasReasoning
+            hasReasoning,
+            tokenUsage
           };
         }
 
@@ -7046,7 +7104,11 @@ export class PiRuntimeManager {
             finish_reason?: string;
             message?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
           }>;
-          usage?: { completion_tokens_details?: { reasoning_tokens?: number } };
+          usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            completion_tokens_details?: { reasoning_tokens?: number };
+          };
         };
         const choice = data.choices?.[0];
         const out = (choice?.message?.content || '')
@@ -7057,12 +7119,20 @@ export class PiRuntimeManager {
             choice?.message?.reasoning ||
             (data.usage?.completion_tokens_details?.reasoning_tokens || 0) > 0
         );
+        const tokenUsage = resolveLiveModelTokenUsage(
+          data.usage?.prompt_tokens,
+          data.usage?.completion_tokens,
+          promptTextForEstimate,
+          out,
+          actualModel
+        );
         return {
           ok: Boolean(out),
           status: resp.status,
           text: out,
           finishReason: choice?.finish_reason,
-          hasReasoning
+          hasReasoning,
+          tokenUsage
         };
       } finally {
         clearTimeout(timer);
@@ -7072,32 +7142,49 @@ export class PiRuntimeManager {
     const modelCacheKey = `${provider.baseUrl}::${actualModel}`;
     const forcedThinkingTokens = Math.max(opts.maxTokens, 768);
     const forcedThinkingTimeout = Math.max(opts.timeoutMs, 12000);
+    let totalPromptTokens = 0;
+    let totalCompletionTokens = 0;
+    const addUsage = (u?: MiniTaskTokenUsage) => {
+      if (!u) return;
+      totalPromptTokens += u.promptTokens;
+      totalCompletionTokens += u.completionTokens;
+    };
+    const buildUsage = (): MiniTaskTokenUsage => ({
+      promptTokens: totalPromptTokens,
+      completionTokens: totalCompletionTokens,
+      totalTokens: totalPromptTokens + totalCompletionTokens,
+      model: actualModel
+    });
 
     try {
       if (this.forcedThinkingMiniModels.has(modelCacheKey)) {
         const direct = await sendOnce(false, forcedThinkingTokens, forcedThinkingTimeout);
+        addUsage(direct.tokenUsage);
         if (direct.ok && direct.text) {
-          return { text: direct.text, usedModel: actualModel };
+          return { text: direct.text, usedModel: actualModel, tokenUsage: buildUsage() };
         }
         return null;
       }
 
       const first = await sendOnce(true, opts.maxTokens, opts.timeoutMs);
+      addUsage(first.tokenUsage);
       if (first.ok && first.text) {
-        return { text: first.text, usedModel: actualModel };
+        return { text: first.text, usedModel: actualModel, tokenUsage: buildUsage() };
       }
       if (first.status === 200 && !first.text) {
         if (first.finishReason === 'length' || first.hasReasoning) {
           this.forcedThinkingMiniModels.add(modelCacheKey);
         }
         const retry = await sendOnce(false, forcedThinkingTokens, forcedThinkingTimeout);
+        addUsage(retry.tokenUsage);
         if (retry.ok && retry.text) {
-          return { text: retry.text, usedModel: actualModel };
+          return { text: retry.text, usedModel: actualModel, tokenUsage: buildUsage() };
         }
       } else if (first.status === 400 || first.status === 422) {
         const retry = await sendOnce(false, Math.max(opts.maxTokens, 160), opts.timeoutMs);
+        addUsage(retry.tokenUsage);
         if (retry.ok && retry.text) {
-          return { text: retry.text, usedModel: actualModel };
+          return { text: retry.text, usedModel: actualModel, tokenUsage: buildUsage() };
         }
       }
       return null;
@@ -7110,7 +7197,7 @@ export class PiRuntimeManager {
     user: UserDTO,
     rawText: string,
     selectedKbNames: string[] = []
-  ): Promise<EnhancePromptResponse> {
+  ): Promise<EnhancePromptResponse & { tokenUsage?: MiniTaskTokenUsage }> {
     const cleaned = rawText.trim();
     const userSettings = getUserSettings(this.appDb, user.id);
     const preferredModel = (userSettings.enhancePromptModel || '').trim();
@@ -7126,7 +7213,7 @@ export class PiRuntimeManager {
       timeoutMs: 9000
     });
     if (live?.text) {
-      return { enhanced: live.text, usedModel: live.usedModel };
+      return { enhanced: live.text, usedModel: live.usedModel, tokenUsage: live.tokenUsage };
     }
 
     const fallbackModel = preferredModel || userSettings.defaultModel || 'local';
@@ -7136,7 +7223,11 @@ export class PiRuntimeManager {
 
     const enhanced = `请围绕以下需求给出清晰、可直接使用的中文结果：\n\n【目标】\n${cleaned}\n\n【要求】\n1. 先给核心结论或结构框架，再展开具体内容。${kbLine}\n3. 结尾简要列出待确认项或下一步建议。`;
 
-    return { enhanced, usedModel: `${fallbackModel} (structured-fallback)` };
+    return {
+      enhanced,
+      usedModel: `${fallbackModel} (structured-fallback)`,
+      tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+    };
   }
 
   async generateShortTitle(user: UserDTO, firstUserText: string): Promise<string | null> {
@@ -7222,10 +7313,11 @@ export class PiRuntimeManager {
     user: UserDTO,
     userText: string,
     assistantText: string
-  ): Promise<{ prediction: string; usedModel: string }> {
+  ): Promise<{ prediction: string; usedModel: string; tokenUsage?: MiniTaskTokenUsage }> {
+    const zeroUsage: MiniTaskTokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
     const userSettings = getUserSettings(this.appDb, user.id);
     if (!userSettings.predictNextInput) {
-      return { prediction: '', usedModel: 'disabled' };
+      return { prediction: '', usedModel: 'disabled', tokenUsage: zeroUsage };
     }
     const cleanUser = (userText || '')
       .replace(/^<!--TELO_ATT:[\s\S]*?-->\r?\n?/, '')
@@ -7233,13 +7325,13 @@ export class PiRuntimeManager {
       .trim();
     const cleanAssistant = assistantText.trim();
     if (!cleanUser || !cleanAssistant || cleanAssistant.length < 24) {
-      return { prediction: '', usedModel: 'skipped' };
+      return { prediction: '', usedModel: 'skipped', tokenUsage: zeroUsage };
     }
     if (/本次回复为空|模型响应出错|请先配置模型服务商|暂未配置可用/u.test(cleanAssistant)) {
-      return { prediction: '', usedModel: 'skipped' };
+      return { prediction: '', usedModel: 'skipped', tokenUsage: zeroUsage };
     }
     if (isTrivialGreetingOrAck(cleanUser) && cleanAssistant.length < 180) {
-      return { prediction: '', usedModel: 'skipped' };
+      return { prediction: '', usedModel: 'skipped', tokenUsage: zeroUsage };
     }
 
     const preferredModel =
@@ -7269,11 +7361,12 @@ export class PiRuntimeManager {
         .replace(/^["“'「\-\d.、\s]+|["”'」]+$/gu, '')
         .trim();
       if (out.length >= 4 && out.length <= 30) {
-        return { prediction: out, usedModel: live.usedModel };
+        return { prediction: out, usedModel: live.usedModel, tokenUsage: live.tokenUsage };
       }
+      return { prediction: '', usedModel: 'unavailable', tokenUsage: live.tokenUsage };
     }
 
-    return { prediction: '', usedModel: 'unavailable' };
+    return { prediction: '', usedModel: 'unavailable', tokenUsage: zeroUsage };
   }
 
   /**
@@ -7287,7 +7380,13 @@ export class PiRuntimeManager {
       contextMessages: Array<{ sender: string; content: string }>;
       model?: string;
     }
-  ): Promise<{ question: string; answer: string; usedModel: string; durationMs: number }> {
+  ): Promise<{
+    question: string;
+    answer: string;
+    usedModel: string;
+    durationMs: number;
+    tokenUsage?: MiniTaskTokenUsage;
+  }> {
     const started = Date.now();
     const question = opts.question.trim();
     const userSettings = getUserSettings(this.appDb, user.id);
@@ -7305,16 +7404,21 @@ export class PiRuntimeManager {
       .map((m) => `- ${m.sender}：${m.content.replace(/\s+/g, ' ').trim().slice(0, 260)}`)
       .join('\n');
 
+    const btwSystemPrompt =
+      '用户正在进行主线对话，但用 /btw 顺便提了一个临时插问。请结合附带的近期上下文，用简短清晰的中文直接给出答案（不超过 6 行）。不客套、不更改主线任务，也不要虚构未提供的数据。';
+    const btwUserPrompt = `${contextSummary ? `【当前对话近期上下文】\n${contextSummary}\n\n` : ''}【顺便一问】${question}`;
+    let liveTokenUsage: MiniTaskTokenUsage | undefined;
+
     if (
       provider &&
       (provider.apiKey || isLocalOrMockBaseUrl(provider.baseUrl)) &&
       !provider.baseUrl.startsWith('mock://')
     ) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 14000);
         const isAnthropic =
-          provider.presetId === 'anthropic' || provider.baseUrl.toLowerCase().includes('anthropic.com');
+          provider.presetId === 'anthropic' || /anthropic\.com|\/anthropic/i.test(provider.baseUrl);
 
         if (isAnthropic) {
           const resp = await fetch(`${provider.baseUrl.replace(/\/$/, '')}/v1/messages`, {
@@ -7327,27 +7431,36 @@ export class PiRuntimeManager {
             body: JSON.stringify({
               model: actualModel,
               max_tokens: 512,
-              system:
-                '用户正在进行主线对话，但用 /btw 顺便提了一个临时插问。请结合附带的近期上下文，用简短清晰的中文直接给出答案（不超过 6 行）。不客套、不更改主线任务，也不要虚构未提供的数据。',
-              messages: [
-                {
-                  role: 'user',
-                  content: `${contextSummary ? `【当前对话近期上下文】\n${contextSummary}\n\n` : ''}【顺便一问】${question}`
-                }
-              ]
+              system: btwSystemPrompt,
+              messages: [{ role: 'user', content: btwUserPrompt }]
             }),
             signal: controller.signal
           });
-          clearTimeout(timer);
           if (resp.ok) {
-            const data = (await resp.json()) as { content?: Array<{ type?: string; text?: string }> };
+            const data = (await resp.json()) as {
+              content?: Array<{ type?: string; text?: string }>;
+              usage?: { input_tokens?: number; output_tokens?: number };
+            };
             const out = (data.content || [])
               .filter((c) => c.type === 'text' && c.text)
               .map((c) => c.text)
               .join('\n')
               .trim();
+            liveTokenUsage = resolveLiveModelTokenUsage(
+              data.usage?.input_tokens,
+              data.usage?.output_tokens,
+              `${btwSystemPrompt}\n${btwUserPrompt}`,
+              out,
+              actualModel
+            );
             if (out) {
-              return { question, answer: out, usedModel: actualModel, durationMs: Date.now() - started };
+              return {
+                question,
+                answer: out,
+                usedModel: actualModel,
+                durationMs: Date.now() - started,
+                tokenUsage: liveTokenUsage
+              };
             }
           }
         } else {
@@ -7362,30 +7475,40 @@ export class PiRuntimeManager {
               temperature: 0.3,
               max_tokens: 512,
               messages: [
-                {
-                  role: 'system',
-                  content:
-                    '用户正在进行主线对话，但用 /btw 顺便提了一个临时插问。请结合附带的近期上下文，用简短清晰的中文直接给出答案（不超过 6 行）。不客套、不更改主线任务，也不要虚构未提供的数据。'
-                },
-                {
-                  role: 'user',
-                  content: `${contextSummary ? `【当前对话近期上下文】\n${contextSummary}\n\n` : ''}【顺便一问】${question}`
-                }
+                { role: 'system', content: btwSystemPrompt },
+                { role: 'user', content: btwUserPrompt }
               ]
             }),
             signal: controller.signal
           });
-          clearTimeout(timer);
           if (resp.ok) {
-            const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+            const data = (await resp.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
             const out = (data.choices?.[0]?.message?.content || '').trim();
+            liveTokenUsage = resolveLiveModelTokenUsage(
+              data.usage?.prompt_tokens,
+              data.usage?.completion_tokens,
+              `${btwSystemPrompt}\n${btwUserPrompt}`,
+              out,
+              actualModel
+            );
             if (out) {
-              return { question, answer: out, usedModel: actualModel, durationMs: Date.now() - started };
+              return {
+                question,
+                answer: out,
+                usedModel: actualModel,
+                durationMs: Date.now() - started,
+                tokenUsage: liveTokenUsage
+              };
             }
           }
         }
       } catch {
         // Fallback cleanly below
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -7410,7 +7533,8 @@ export class PiRuntimeManager {
       question,
       answer,
       usedModel: `${actualModel} (local)`,
-      durationMs: Math.max(1, Date.now() - started)
+      durationMs: Math.max(1, Date.now() - started),
+      tokenUsage: liveTokenUsage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
     };
   }
 

@@ -940,6 +940,59 @@ async function extractTextWithVlm(
   return '';
 }
 
+const WEKNORA_SEARCH_CONCURRENCY = 4;
+const DEFAULT_WEKNORA_SEARCH_TIMEOUT_MS = 4500;
+const DEFAULT_WEKNORA_CIRCUIT_BREAKER_MS = 30_000;
+const weknoraCircuitOpenUntil = new Map<string, number>();
+
+function normalizeWeKnoraCircuitKey(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function getWeKnoraCircuitBreakerMs(): number {
+  const raw = process.env.TELO_WEKNORA_CIRCUIT_BREAKER_MS;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_WEKNORA_CIRCUIT_BREAKER_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.floor(parsed);
+}
+
+function getWeKnoraSearchTimeoutMs(): number {
+  const raw = process.env.TELO_WEKNORA_SEARCH_TIMEOUT_MS;
+  if (raw === undefined || raw.trim() === '') return DEFAULT_WEKNORA_SEARCH_TIMEOUT_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 100) return DEFAULT_WEKNORA_SEARCH_TIMEOUT_MS;
+  return Math.min(30_000, Math.floor(parsed));
+}
+
+function isWeKnoraCircuitOpen(baseUrl: string): boolean {
+  if (getWeKnoraCircuitBreakerMs() <= 0) return false;
+  const key = normalizeWeKnoraCircuitKey(baseUrl);
+  const until = weknoraCircuitOpenUntil.get(key);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  weknoraCircuitOpenUntil.delete(key);
+  return false;
+}
+
+function tripWeKnoraCircuit(baseUrl: string): void {
+  const ttlMs = getWeKnoraCircuitBreakerMs();
+  if (ttlMs <= 0) return;
+  weknoraCircuitOpenUntil.set(normalizeWeKnoraCircuitKey(baseUrl), Date.now() + ttlMs);
+}
+
+function clearWeKnoraCircuit(baseUrl?: string): void {
+  if (baseUrl !== undefined) {
+    weknoraCircuitOpenUntil.delete(normalizeWeKnoraCircuitKey(baseUrl));
+    return;
+  }
+  weknoraCircuitOpenUntil.clear();
+}
+
+export function resetWeKnoraCircuitBreakerForTest(baseUrl?: string): void {
+  clearWeKnoraCircuit(baseUrl);
+}
+
 function getEngineConfig(appDb: AppDatabase, tenantId: string): { baseUrl: string; apiKey: string } {
   const row = appDb.db
     .prepare('SELECT * FROM kb_engine_configs WHERE tenant_id = ?')
@@ -1007,8 +1060,8 @@ async function createExternalIsolatedKb(
         'X-API-Key': apiKey
       },
       body: JSON.stringify({
-        name: `[TeachCub] ${name}`,
-        description: description || '由 TeachCub 独立工作台创建并严格隔离管理的知识库'
+        name: `[Telo] ${name}`,
+        description: description || '由 Telo 工作台创建并严格隔离管理的知识库'
       }),
       signal: controller.signal
     });
@@ -2181,44 +2234,76 @@ export async function searchKnowledgeBasesForUser(
     .map(k => k.external_kb_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0 && !isProtectedExternalKbId(id));
 
-  if (cfg.apiKey && mappedExtIds.length > 0) {
+  if (cfg.apiKey && mappedExtIds.length > 0 && !isWeKnoraCircuitOpen(cfg.baseUrl)) {
     const extToLocal = new Map(accessibleKbs.filter(k => k.external_kb_id).map(k => [k.external_kb_id!, k]));
-    for (const extKbId of mappedExtIds) {
-      const mapped = extToLocal.get(extKbId);
-      if (!mapped) continue;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      try {
-        const resp = await fetch(`${cfg.baseUrl}/api/v1/knowledge-bases/${encodeURIComponent(extKbId)}/hybrid-search`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-API-Key': cfg.apiKey },
-          body: JSON.stringify({
-            query_text: query.trim(),
-            match_count: topK
-          }),
-          signal: controller.signal
-        });
-        if (resp.ok) {
-          const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
-          for (const item of json?.data || []) {
-            const content = String(item.content || '').trim();
-            if (!content) continue;
-            hits.push({
-              kbId: mapped.id,
-              kbName: mapped.name,
-              fileId: String(item.knowledge_id || 'ext'),
-              fileName: String(item.knowledge_title || item.source || '知识库文档'),
-              chunkIndex: Number(item.chunk_index || 1),
-              snippet: content.slice(0, 900),
-              score: Number(item.score || 1),
-              retrievalMode: 'external'
-            });
+    const searchTimeoutMs = getWeKnoraSearchTimeoutMs();
+
+    for (let offset = 0; offset < mappedExtIds.length; offset += WEKNORA_SEARCH_CONCURRENCY) {
+      if (isWeKnoraCircuitOpen(cfg.baseUrl)) break;
+      const batch = mappedExtIds.slice(offset, offset + WEKNORA_SEARCH_CONCURRENCY);
+      const settled = await Promise.allSettled(
+        batch.map(async (extKbId): Promise<{ hits: KbSearchHitDTO[]; tripCircuit: boolean }> => {
+          const mapped = extToLocal.get(extKbId);
+          if (!mapped) return { hits: [], tripCircuit: false };
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), searchTimeoutMs);
+          try {
+            const resp = await fetch(
+              `${cfg.baseUrl}/api/v1/knowledge-bases/${encodeURIComponent(extKbId)}/hybrid-search`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-API-Key': cfg.apiKey },
+                body: JSON.stringify({
+                  query_text: query.trim(),
+                  match_count: topK
+                }),
+                signal: controller.signal
+              }
+            );
+            if (resp.status >= 500) {
+              return { hits: [], tripCircuit: true };
+            }
+            if (!resp.ok) {
+              return { hits: [], tripCircuit: false };
+            }
+            const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+            const batchHits: KbSearchHitDTO[] = [];
+            for (const item of json?.data || []) {
+              const content = String(item.content || '').trim();
+              if (!content) continue;
+              batchHits.push({
+                kbId: mapped.id,
+                kbName: mapped.name,
+                fileId: String(item.knowledge_id || 'ext'),
+                fileName: String(item.knowledge_title || item.source || '知识库文档'),
+                chunkIndex: Number(item.chunk_index || 1),
+                snippet: content.slice(0, 900),
+                score: Number(item.score || 1),
+                retrievalMode: 'external'
+              });
+            }
+            return { hits: batchHits, tripCircuit: false };
+          } catch {
+            // Network error or abort timeout -> open circuit breaker & fall back cleanly to local index
+            return { hits: [], tripCircuit: true };
+          } finally {
+            clearTimeout(timer);
           }
+        })
+      );
+
+      let shouldTrip = false;
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          if (item.value.tripCircuit) shouldTrip = true;
+          if (item.value.hits.length > 0) hits.push(...item.value.hits);
+        } else {
+          shouldTrip = true;
         }
-      } catch {
-        // Fall back cleanly to local chunk index
-      } finally {
-        clearTimeout(timer);
+      }
+      if (shouldTrip) {
+        tripWeKnoraCircuit(cfg.baseUrl);
+        break;
       }
     }
   }
@@ -2595,6 +2680,9 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       )
       .run(user.tenantId, baseUrl, apiKeyEnc, now);
 
+    clearWeKnoraCircuit(current.baseUrl);
+    clearWeKnoraCircuit(baseUrl);
+
     const engine = await getKbEngineStatus(appDb, user.tenantId);
     res.json({ engine });
   });
@@ -2606,6 +2694,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       return;
     }
     const cfg = getEngineConfig(appDb, user.tenantId);
+    clearWeKnoraCircuit(cfg.baseUrl);
     const probe = await probeExternalEngine(cfg.baseUrl);
     const engine = await getKbEngineStatus(appDb, user.tenantId);
     let ok = probe.reachable;

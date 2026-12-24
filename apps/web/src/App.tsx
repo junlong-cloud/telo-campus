@@ -37,8 +37,8 @@ import type {
   WikiPageDTO,
   WorkspaceUpdateScope
 } from '@teachcub/shared';
-import { Loader2 } from 'lucide-react';
-import { api, ApiError } from './api/client';
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
+import { api, ApiError, onUnauthorizedApiResponse } from './api/client';
 import { ChatWorkspace, type StreamingDraft } from './components/ChatWorkspace';
 import type { SlashCommandKey } from './components/Composer';
 import type { QueuedPromptItem } from './components/PromptQueueBar';
@@ -198,6 +198,44 @@ export const App: React.FC = () => {
       return false;
     }
   }, []);
+  const [embedAuthExpiredReason, setEmbedAuthExpiredReason] = useState<string | null>(null);
+  const embedAuthNotifiedRef = useRef(false);
+
+  const notifyEmbedAuthExpired = useCallback(
+    (reason: string, force = false) => {
+      if (!embedCampusAdmin) return;
+      setEmbedAuthExpiredReason(reason);
+      if (!force && embedAuthNotifiedRef.current) return;
+      embedAuthNotifiedRef.current = true;
+      try {
+        if (window.parent && window.parent !== window) {
+          let targetOrigin = '*';
+          try {
+            const ref = (document.referrer || '').trim();
+            if (ref) {
+              const parsed = new URL(ref);
+              if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                targetOrigin = parsed.origin;
+              }
+            }
+          } catch {
+            targetOrigin = '*';
+          }
+          window.parent.postMessage(
+            {
+              type: 'telo:auth-expired',
+              source: 'telo-campus',
+              reason
+            },
+            targetOrigin
+          );
+        }
+      } catch {
+        // Ignore cross-origin postMessage restrictions
+      }
+    },
+    [embedCampusAdmin]
+  );
 
   // Navigation & layout (default to Mira-style Messages view, or Admin when embedded in RuoYi)
   const [route, setRoute] = useState<NavRoute>(() => (embedCampusAdmin ? 'admin' : 'messages'));
@@ -477,14 +515,24 @@ export const App: React.FC = () => {
     (err: unknown, fallbackMsg: string) => {
       if (err instanceof ApiError && err.status === 401) {
         setUser(null);
+        notifyEmbedAuthExpired('session_expired');
         notify('登录状态已失效，请重新登录', 'error');
         return;
       }
       const msg = err instanceof ApiError ? err.message : fallbackMsg;
       notify(msg, 'error');
     },
-    [notify]
+    [notify, notifyEmbedAuthExpired]
   );
+
+  useEffect(() => {
+    return onUnauthorizedApiResponse(() => {
+      setUser(null);
+      if (embedCampusAdmin) {
+        notifyEmbedAuthExpired('session_expired');
+      }
+    });
+  }, [embedCampusAdmin, notifyEmbedAuthExpired]);
 
   // Apply base font size
   useEffect(() => {
@@ -928,12 +976,15 @@ export const App: React.FC = () => {
       }
     }
 
+    let exchangeFailed = false;
     const bootAuth = campusToken
       ? api
           .exchangeCampusSsoToken(campusToken)
           .then(() => api.authMe())
           .catch((err) => {
+            exchangeFailed = true;
             if (!cancelled) {
+              notifyEmbedAuthExpired('sso_exchange_failed');
               notify(err instanceof ApiError ? err.message : '高校单点登录令牌无效或已过期，请重新进入', 'error');
             }
             return { user: null, authModes: { local: true, campusSsoEnabled: true } };
@@ -944,9 +995,18 @@ export const App: React.FC = () => {
         if (cancelled) return;
         setAuthModes(res.authModes);
         setUser(res.user);
+        if (res.user) {
+          embedAuthNotifiedRef.current = false;
+          setEmbedAuthExpiredReason(null);
+        } else if (!exchangeFailed) {
+          notifyEmbedAuthExpired(campusToken ? 'cookie_blocked_or_unauthenticated' : 'unauthenticated');
+        }
       })
       .catch(() => {
-        if (!cancelled) setUser(null);
+        if (!cancelled) {
+          setUser(null);
+          notifyEmbedAuthExpired('auth_check_failed');
+        }
       })
       .finally(() => {
         if (!cancelled) setAuthChecking(false);
@@ -954,7 +1014,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [notify, notifyEmbedAuthExpired]);
 
   // Load workspace whenever user becomes authenticated
   useEffect(() => {
@@ -2332,6 +2392,7 @@ export const App: React.FC = () => {
         // User intentionally aborted
       } else if (err instanceof ApiError && err.status === 401) {
         setUser(null);
+        notifyEmbedAuthExpired('session_expired');
         notify('登录状态已过期，请重新登录', 'error');
       } else {
         const msg = err instanceof ApiError ? err.message : '流式连接中断，请稍后重试';
@@ -2649,7 +2710,37 @@ export const App: React.FC = () => {
         >
           <AuthPage
             authModes={authModes}
+            embedBanner={
+              embedCampusAdmin ? (
+                <div className="embed-auth-expired-card" role="alert" data-testid="embed-auth-expired-card">
+                  <div className="embed-auth-expired-header">
+                    <AlertCircle size={18} style={{ flexShrink: 0, color: 'var(--ds-error)', marginTop: 2 }} />
+                    <div className="embed-auth-expired-body">
+                      <div className="embed-auth-expired-title">校内治理台登录态已失效</div>
+                      <p className="embed-auth-expired-desc">
+                        登录态已失效或浏览器拦截了跨站 Cookie，请在若依后台重新打开或刷新票据。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="embed-auth-expired-actions">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => {
+                        notifyEmbedAuthExpired(embedAuthExpiredReason || 'manual_refresh', true);
+                        window.location.reload();
+                      }}
+                    >
+                      <RefreshCw size={14} />
+                      重新检测并刷新
+                    </button>
+                  </div>
+                </div>
+              ) : null
+            }
             onAuthenticated={(authedUser) => {
+              embedAuthNotifiedRef.current = false;
+              setEmbedAuthExpiredReason(null);
               setUser(authedUser);
               notify(`欢迎回来，${authedUser.displayName || authedUser.username}`);
             }}
