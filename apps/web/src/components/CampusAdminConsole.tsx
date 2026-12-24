@@ -158,7 +158,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
   const [distScope, setDistScope] = useState<TokenQuotaScope>('campus');
   const [distScopeId, setDistScopeId] = useState('all');
 
+  const loadSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    const reqSeq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -172,6 +175,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
         api.listCampusResourceGrants(),
         api.listCampusTasks(50)
       ]);
+      if (reqSeq !== loadSeqRef.current) return;
       setOverview(ov);
       setDepartments(dRes.departments);
       setMajors(mRes.majors);
@@ -187,11 +191,14 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
         prev && users.some((u) => u.id === prev) ? prev : users[0]?.id || ''
       );
     } catch (err) {
+      if (reqSeq !== loadSeqRef.current) return;
       const msg = err instanceof ApiError ? err.message : '加载校级治理数据失败';
       setLoadError(msg);
       onNotify(msg, 'error');
     } finally {
-      setLoading(false);
+      if (reqSeq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [onNotify, users]);
 
@@ -769,7 +776,21 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                   </option>
                 ))}
               </select>
-              <select className="text-input" value={memberDeptId} onChange={(e) => setMemberDeptId(e.target.value)}>
+              <select
+                className="text-input"
+                value={memberDeptId}
+                onChange={(e) => {
+                  const nextDeptId = e.target.value;
+                  setMemberDeptId(nextDeptId);
+                  if (
+                    nextDeptId &&
+                    memberMajorId &&
+                    !majors.some((m) => m.id === memberMajorId && m.deptId === nextDeptId)
+                  ) {
+                    setMemberMajorId('');
+                  }
+                }}
+              >
                 <option value="">不限院系</option>
                 {departments.map((d) => (
                   <option key={d.id} value={d.id}>{d.name}</option>
@@ -777,7 +798,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
               </select>
               <select className="text-input" value={memberMajorId} onChange={(e) => setMemberMajorId(e.target.value)}>
                 <option value="">不限专业</option>
-                {majors.map((m) => (
+                {(memberDeptId ? majors.filter((m) => m.deptId === memberDeptId) : majors).map((m) => (
                   <option key={m.id} value={m.id}>{m.name} ({m.code})</option>
                 ))}
               </select>
@@ -785,7 +806,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                 <option value="teacher">普通教师</option>
                 <option value="major_lead">专业带头人</option>
                 <option value="dept_admin">院系管理员</option>
-                <option value="campus_admin">校级管理员</option>
+                <option value="campus_admin">校级管理员（需同步设为系统管理员方可进治理台）</option>
               </select>
               <button type="submit" className="btn primary sm">绑定归属</button>
             </form>
@@ -841,7 +862,12 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
             <select
               className="text-input"
               value={distType}
-              onChange={(e) => setDistType(e.target.value as CampusResourceType)}
+              onChange={(e) => {
+                const nextType = e.target.value as CampusResourceType;
+                setDistType(nextType);
+                setDistResId('');
+                setDistResName('');
+              }}
             >
               {Object.entries(RESOURCE_TYPE_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
@@ -849,14 +875,26 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
             </select>
             <input
               className="text-input"
-              placeholder="资源标识（如 campus-bk-research / deepseek-flash）"
+              placeholder={
+                distType === 'skill'
+                  ? '资源标识：技能 slug（如 campus-bk-research）'
+                  : distType === 'model'
+                    ? '资源标识：模型名称（如 deepseek-flash）'
+                    : distType === 'bot'
+                      ? '资源标识：助手 slug（如 telo-bot 或自定义 slug）'
+                      : distType === 'connector'
+                        ? '资源标识：连接器 ID（如 conn_xxx）'
+                        : '资源标识：知识库 ID（如 kb_xxx）'
+              }
               value={distResId}
-              list="campus-skill-suggestions"
+              list={distType === 'skill' ? 'campus-skill-suggestions' : undefined}
               onChange={(e) => {
                 const val = e.target.value;
                 setDistResId(val);
-                const hit = skills.find((s) => s.slug === val);
-                if (hit) setDistResName(hit.label);
+                if (distType === 'skill') {
+                  const hit = skills.find((s) => s.slug === val);
+                  if (hit) setDistResName(hit.label);
+                }
               }}
               required
             />

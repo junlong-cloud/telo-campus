@@ -38,6 +38,7 @@ import { isDesktopApp, openDesktopBrowserExtDir } from '../utils/desktop';
 import { formatRelativeTime } from '../utils/format';
 
 interface SettingsConnectorsPanelProps {
+  canPublishCampusShared?: boolean;
   onNotify: (msg: string, type?: 'info' | 'error') => void;
   onChanged?: () => void | Promise<void>;
 }
@@ -138,6 +139,7 @@ const SAMPLE_MCP_JSON = `{
 }`;
 
 export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = ({
+  canPublishCampusShared = false,
   onNotify,
   onChanged
 }) => {
@@ -257,7 +259,9 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
     setFormName(preset.name);
     setFormUrl(preset.defaultEndpointUrl);
     setFormCategory(preset.category);
-    setFormVisibility(preset.category === '校级产教底座' ? 'campus_shared' : 'private');
+    setFormVisibility(
+      preset.category === '校级产教底座' && canPublishCampusShared ? 'campus_shared' : 'private'
+    );
     setFormDesc(preset.summary);
     setFormAuthType(preset.authType);
     setFormHeaderName(preset.authHeaderName || (preset.authType === 'api_key_header' ? 'x-api-key' : 'Authorization'));
@@ -1295,7 +1299,10 @@ export const SettingsConnectorsPanel: React.FC<SettingsConnectorsPanelProps> = (
                       <option value="private">仅个人私有</option>
                       <option value="major_shared">本专业教研室共享</option>
                       <option value="dept_shared">本院系共享</option>
-                      <option value="campus_shared">全校共享（仅管理员可发布）</option>
+                      {(canPublishCampusShared ||
+                        (modal.kind === 'edit' && modal.connector.visibility === 'campus_shared')) && (
+                        <option value="campus_shared">全校共享（仅管理员可发布）</option>
+                      )}
                     </select>
                   </div>
 

@@ -18,7 +18,7 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { maskApiKey, newId } from './crypto.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
-import type { PiRuntimeManager } from './pi-runtime.js';
+import { getPartialTokenStatsFromError, type PiRuntimeManager } from './pi-runtime.js';
 import type { WeChatILinkManager } from './wechat-ilink.js';
 import { canUserIdAccessProject } from './files.js';
 import { getAccessibleBotForUser } from './bots.js';
@@ -690,6 +690,21 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         logId: log.id
       });
     } catch (err) {
+      const partial = getPartialTokenStatsFromError(err);
+      if (partial && partial.promptTokens + partial.completionTokens > 0) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: ownerUser.tenantId,
+          userId: ownerUser.id,
+          deptId: ownerUser.deptId ?? null,
+          majorId: ownerUser.majorId ?? null,
+          runId: partial.runId || null,
+          source: 'im_webhook',
+          model: partial.model || modelId,
+          promptTokens: partial.promptTokens,
+          completionTokens: partial.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
       const errMsg = sanitizeErrorMessage(err, 220);
       recordImLog(appDb, {
         tenantId: row.tenant_id,
@@ -985,7 +1000,7 @@ export function createImRouter(
       direction: 'outbound',
       sender: '系统绑定',
       content: '完成扫码授权绑定',
-      reply: `TeachCub 机器人「${existing.name}」已激活连接`,
+      reply: `Telo 机器人「${existing.name}」已激活连接`,
       status: 'ok'
     });
     const updated = fetchBot(user.tenantId, user.id, existing.id)!;
@@ -1000,7 +1015,7 @@ export function createImRouter(
       return;
     }
     const body = (req.body || {}) as { prompt?: string };
-    const testText = (body.prompt || '').trim() || '你好，这是一条来自 TeachCub 的 IM 连通性自检消息，请简短确认收到。';
+    const testText = (body.prompt || '').trim() || '你好，这是一条来自 Telo 的 IM 连通性自检消息，请简短确认收到。';
     const creds = decryptCreds(appDb, existing.credentials_enc);
 
     // If a live external webhook URL is configured, push to it directly
@@ -1008,7 +1023,7 @@ export function createImRouter(
       const pushed = await sendOutboundWebhook(
         existing.platform as ImPlatform,
         creds,
-        `TeachCub 连通测试 · ${existing.name}`,
+        `Telo 连通测试 · ${existing.name}`,
         testText
       );
       const log = recordImLog(appDb, {
@@ -1137,6 +1152,25 @@ export function createImRouter(
         });
         pendingReservationId = undefined;
       }
+    } catch (err) {
+      const partial = getPartialTokenStatsFromError(err);
+      if (partial && partial.promptTokens + partial.completionTokens > 0) {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
+          runId: partial.runId || null,
+          source: 'im_test_push',
+          model: partial.model || modelId,
+          promptTokens: partial.promptTokens,
+          completionTokens: partial.completionTokens
+        });
+        pendingReservationId = undefined;
+      }
+      const errMsg = sanitizeErrorMessage(err, 220);
+      res.status(500).json({ error: errMsg });
+      return;
     } finally {
       if (pendingReservationId) {
         releaseTokenQuotaReservation(appDb, pendingReservationId);

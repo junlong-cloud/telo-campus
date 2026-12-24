@@ -247,6 +247,13 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const streamingChannelIdRef = useRef<string | null>(null);
   streamingChannelIdRef.current = streamingChannelId;
   const [channelStreamError, setChannelStreamError] = useState<string | null>(null);
+  const [channelStreamErrorIsQuota, setChannelStreamErrorIsQuota] = useState(false);
+  const [failedChannelDraft, setFailedChannelDraft] = useState<{
+    channelId: string;
+    text: string;
+    attachments: ChatAttachmentItem[];
+    replyTo: ChannelMessageDTO | null;
+  } | null>(null);
   const [justCompletedChannelId, setJustCompletedChannelId] = useState<string | null>(null);
   const completeSmileTimerRef = useRef<number | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
@@ -480,7 +487,8 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const buildChannelStreamHandlers = (
     targetChannel: ChatChannelDTO,
     promptTextForPredict: string,
-    onCompletedFlag: () => void
+    onCompletedFlag: () => void,
+    onUserMessageConfirmed?: () => void
   ) => {
     const isViewingTarget = () => activeChannelIdRef.current === targetChannel.id;
     const clearRunBadge = () => {
@@ -530,6 +538,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         }
       },
       onUserMessage: (msg: ChannelMessageDTO) => {
+        onUserMessageConfirmed?.();
         if (!isViewingTarget()) return;
         setMessages((prev) => (prev.some((x) => x.id === msg.id) ? prev : [...prev, msg]));
       },
@@ -1228,9 +1237,10 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     quotedId: string | null,
     clearComposer: boolean,
     regenerate = false
-  ) => {
+  ): Promise<boolean> => {
     const uploadedAttachments: ChatAttachmentItem[] = [];
     const syncedProjectIds = new Set<string>();
+    const quotedSnapshot = quotedId && replyToMsg?.id === quotedId ? replyToMsg : null;
     if (!regenerate) {
       const uploadHints = {
         channelId: targetChannel.id,
@@ -1261,7 +1271,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
             });
           } catch (err) {
             onNotify(err instanceof ApiError ? err.message : `上传附件「${item.name}」失败`, 'error');
-            return;
+            return false;
           }
         } else {
           uploadedAttachments.push(item);
@@ -1273,6 +1283,14 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     }
 
     const outgoingContent = regenerate ? '' : encodeAttachmentsIntoMessage(text, uploadedAttachments);
+    const draftSnapshot = !regenerate
+      ? {
+          channelId: targetChannel.id,
+          text,
+          attachments: uploadedAttachments,
+          replyTo: quotedSnapshot
+        }
+      : null;
     if (clearComposer && !regenerate) {
       setInputText('');
       setPendingAttachments([]);
@@ -1282,7 +1300,10 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     }
     setPredictedNext('');
     setChannelStreamError(null);
+    setChannelStreamErrorIsQuota(false);
+    setFailedChannelDraft(null);
     clearCelebrateTimer();
+    const sendStartedAt = Date.now();
     setStreamingChannelId(targetChannel.id);
     setStreamingContent('');
     setStreamingTools([]);
@@ -1294,18 +1315,19 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     setActiveRunsByChannel((prev) => ({
       ...prev,
       [targetChannel.id]: {
-        runId: `pending_${Date.now()}`,
+        runId: `pending_${sendStartedAt}`,
         scopeType: 'channel',
         scopeId: targetChannel.id,
         status: 'running',
         queuePosition: 0,
-        startedAt: Date.now()
+        startedAt: sendStartedAt
       }
     }));
 
     const ac = new AbortController();
     abortControllersRef.current.set(targetChannel.id, ac);
     let completedNormally = false;
+    let userMessagePersisted = regenerate;
     const isViewingTarget = () => activeChannelIdRef.current === targetChannel.id;
 
     try {
@@ -1314,14 +1336,23 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         regenerate
           ? { content: '', regenerate: true }
           : { content: outgoingContent, replyToMessageId: quotedId },
-        buildChannelStreamHandlers(targetChannel, text, () => {
-          completedNormally = true;
-        }),
+        buildChannelStreamHandlers(
+          targetChannel,
+          text,
+          () => {
+            completedNormally = true;
+          },
+          () => {
+            userMessagePersisted = true;
+          }
+        ),
         ac.signal
       );
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
         const msg = err instanceof ApiError ? err.message : '发送消息失败';
+        const isQuota =
+          (err instanceof ApiError && err.status === 429) || /(?:额度|配额|上限|429)/.test(msg);
         setActiveRunsByChannel((prev) => {
           if (!prev[targetChannel.id]) return prev;
           const next = { ...prev };
@@ -1330,7 +1361,18 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         });
         if (isViewingTarget()) {
           clearCelebrateTimer();
+          if (!userMessagePersisted && !regenerate && draftSnapshot) {
+            setInputText((cur) => (cur.trim() ? cur : draftSnapshot.text));
+            if (draftSnapshot.attachments.length > 0) {
+              setPendingAttachments((cur) => (cur.length > 0 ? cur : draftSnapshot.attachments));
+            }
+            if (draftSnapshot.replyTo) {
+              setReplyToMsg((cur) => cur ?? draftSnapshot.replyTo);
+            }
+            setFailedChannelDraft(draftSnapshot);
+          }
           setChannelStreamError(msg);
+          setChannelStreamErrorIsQuota(isQuota);
         }
       }
     } finally {
@@ -1346,6 +1388,72 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         setStreamingDelegates([]);
         setStreamingClarities([]);
         setStreamingApprovals([]);
+      }
+      if (!completedNormally && !ac.signal.aborted && userMessagePersisted) {
+        void Promise.all([
+          api.listActiveChannelRuns().catch(() => ({ runs: [] as ActiveRunSummaryDTO[] })),
+          api.listChannelMessages(targetChannel.id).catch(() => null)
+        ]).then(([runRes, msgRes]) => {
+          if (msgRes && activeChannelIdRef.current === targetChannel.id) {
+            setMessages(msgRes.messages);
+          }
+          const activeRun = runRes.runs.find((r) => r.scopeId === targetChannel.id);
+          if (
+            activeRun &&
+            !abortControllersRef.current.has(targetChannel.id) &&
+            activeChannelIdRef.current === targetChannel.id
+          ) {
+            setChannelStreamError(null);
+            setChannelStreamErrorIsQuota(false);
+            setActiveRunsByChannel((prev) => ({ ...prev, [targetChannel.id]: activeRun }));
+            const reattachAc = new AbortController();
+            abortControllersRef.current.set(targetChannel.id, reattachAc);
+            setStreamingChannelId(targetChannel.id);
+            let reattachedDone = false;
+            const reattachHandlers = buildChannelStreamHandlers(targetChannel, text, () => {
+              reattachedDone = true;
+            });
+            void api
+              .attachChannelStream(targetChannel.id, 0, reattachHandlers, reattachAc.signal)
+              .catch(() => {
+                // Non-fatal: keep synced messages visible
+              })
+              .finally(() => {
+                if (abortControllersRef.current.get(targetChannel.id) === reattachAc) {
+                  abortControllersRef.current.delete(targetChannel.id);
+                }
+                if (streamingChannelIdRef.current === targetChannel.id) {
+                  setStreamingChannelId(null);
+                  setStreamingBot(null);
+                  setStreamingContent('');
+                  setStreamingTools([]);
+                  setStreamingStepsExpanded(false);
+                  setStreamingDelegates([]);
+                  setStreamingClarities([]);
+                  setStreamingApprovals([]);
+                }
+                if (reattachedDone && activeChannelIdRef.current === targetChannel.id) {
+                  void api
+                    .listChannelMessages(targetChannel.id)
+                    .then((latest) => {
+                      if (activeChannelIdRef.current === targetChannel.id) setMessages(latest.messages);
+                    })
+                    .catch(() => {});
+                }
+              });
+          } else if (msgRes && activeChannelIdRef.current === targetChannel.id) {
+            const latestMsg = msgRes.messages[msgRes.messages.length - 1];
+            if (
+              latestMsg &&
+              latestMsg.senderType === 'bot' &&
+              Date.parse(latestMsg.createdAt) >= sendStartedAt - 2000
+            ) {
+              setChannelStreamError(null);
+              setChannelStreamErrorIsQuota(false);
+              setFailedChannelDraft(null);
+            }
+          }
+        });
       }
       if (completedNormally && activeChannelIdRef.current === targetChannel.id) {
         const pendingList = queuedPromptsRef.current[targetChannel.id] || [];
@@ -1364,6 +1472,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         }
       }
     }
+    return userMessagePersisted || completedNormally;
   };
 
   const handleCopyChannelMessage = async (msg: ChannelMessageDTO) => {
@@ -1509,10 +1618,18 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     }
   };
 
-  const handleConfirmPhasedReview = (msgId: string, confirmPrompt: string) => {
+  const handleConfirmPhasedReview = async (msgId: string, confirmPrompt: string) => {
     if (!activeChannel || isStreaming) return;
     setConfirmedReviewMsgIds((prev) => ({ ...prev, [msgId]: true }));
-    void sendChannelPrompt(activeChannel, confirmPrompt, [], null, false);
+    const ok = await sendChannelPrompt(activeChannel, confirmPrompt, [], null, false);
+    if (!ok) {
+      setConfirmedReviewMsgIds((prev) => {
+        if (!prev[msgId]) return prev;
+        const next = { ...prev };
+        delete next[msgId];
+        return next;
+      });
+    }
   };
 
   const handleRevisePhasedReview = (revisePrefill: string) => {
@@ -2021,6 +2138,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                   <WorkingStatusBar
                     active={isStreaming}
                     placement="top"
+                    startedAt={activeRunsByChannel[activeChannel.id]?.startedAt}
                     steps={liveCollabSteps}
                   />
                 )}
@@ -2288,6 +2406,39 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                     </div>
                                   );
                                 })()
+                              ) : m.content.trim() === '（本次回复为空）' ? (
+                                <div
+                                  className="telo-empty-reply-card"
+                                  role="status"
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 10,
+                                    padding: '10px 12px',
+                                    borderRadius: 10,
+                                    background: 'rgba(245, 158, 11, 0.08)',
+                                    border: '1px solid rgba(245, 158, 11, 0.28)',
+                                    color: 'var(--text-secondary)',
+                                    fontSize: 13
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <AlertTriangle size={15} style={{ flexShrink: 0, color: '#d97706' }} />
+                                    <span>本次回复为空（模型可能触发安全策略、思考步数耗尽或短暂波动），可尝试换个表述或重新生成。</span>
+                                  </div>
+                                  {latestBotMsg?.id === m.id && !isStreaming && (
+                                    <button
+                                      type="button"
+                                      className="btn xs"
+                                      style={{ flexShrink: 0 }}
+                                      onClick={handleRegenerateChannelLast}
+                                    >
+                                      <RefreshCw size={11} />
+                                      重新生成
+                                    </button>
+                                  )}
+                                </div>
                               ) : (
                                 <RichMarkdown
                                   content={m.content}
@@ -2663,6 +2814,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                 paused={hasPendingApproval || hasPendingClarity}
                                 pausedReason={hasPendingApproval ? 'approval' : hasPendingClarity ? 'clarity' : null}
                                 activeActionLabel={getActiveWorkingActionLabel(streamingTools, streamingDelegates)}
+                                startedAt={activeRunsByChannel[activeChannel.id]?.startedAt}
                                 steps={liveCollabSteps}
                               />
                             );
@@ -2671,48 +2823,80 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                       </div>
                     </div>
                   )}
-                  {channelStreamError && (
-                    <div className="stream-error-banner" role="alert">
-                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-                        <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                        <span>{channelStreamError}</span>
-                      </div>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className="btn xs"
-                          onClick={() => {
-                            setChannelStreamError(null);
-                            handleRegenerateChannelLast();
-                          }}
-                        >
-                          <RefreshCw size={11} />
-                          重试
-                        </button>
-                        {onOpenProviderSettings && (
+                  {channelStreamError && (() => {
+                    const isQuotaErr =
+                      channelStreamErrorIsQuota || /(?:额度|配额|上限|429)/.test(channelStreamError);
+                    const hasFailedDraftForChannel = Boolean(
+                      failedChannelDraft && failedChannelDraft.channelId === activeChannel.id
+                    );
+                    const canRetry = hasFailedDraftForChannel || messages.some((m) => m.senderType === 'user');
+                    return (
+                      <div className="stream-error-banner" role="alert">
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+                          <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                          <span>
+                            {channelStreamError}
+                            {isQuotaErr ? '（请联系校级管理员扩容或稍后重试）' : ''}
+                          </span>
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          {canRetry && (
+                            <button
+                              type="button"
+                              className="btn xs"
+                              onClick={() => {
+                                setChannelStreamError(null);
+                                setChannelStreamErrorIsQuota(false);
+                                if (hasFailedDraftForChannel && failedChannelDraft) {
+                                  const draft = failedChannelDraft;
+                                  setFailedChannelDraft(null);
+                                  void sendChannelPrompt(
+                                    activeChannel,
+                                    draft.text,
+                                    draft.attachments,
+                                    draft.replyTo?.id || null,
+                                    true,
+                                    false
+                                  );
+                                } else {
+                                  handleRegenerateChannelLast();
+                                }
+                              }}
+                            >
+                              <RefreshCw size={11} />
+                              重试
+                            </button>
+                          )}
+                          {!isQuotaErr && onOpenProviderSettings && (
+                            <button
+                              type="button"
+                              className="btn xs primary"
+                              onClick={() => {
+                                setChannelStreamError(null);
+                                setChannelStreamErrorIsQuota(false);
+                                onOpenProviderSettings();
+                              }}
+                            >
+                              <Settings2 size={11} />
+                              配置服务商
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="btn xs primary"
+                            className="icon-btn"
                             onClick={() => {
                               setChannelStreamError(null);
-                              onOpenProviderSettings();
+                              setChannelStreamErrorIsQuota(false);
+                              setFailedChannelDraft(null);
                             }}
+                            aria-label="关闭提示"
                           >
-                            <Settings2 size={11} />
-                            配置服务商
+                            <X size={14} />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => setChannelStreamError(null)}
-                          aria-label="关闭提示"
-                        >
-                          <X size={14} />
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   <div ref={bottomRef} />
                 </div>
 

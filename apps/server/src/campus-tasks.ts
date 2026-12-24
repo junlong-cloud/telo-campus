@@ -28,7 +28,12 @@ import {
   settleTokenQuotaReservation
 } from './campus-org.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
-import { resolveDelegationModelId, type DelegationModelTier, type PiRuntimeManager } from './pi-runtime.js';
+import {
+  getPartialTokenStatsFromError,
+  resolveDelegationModelId,
+  type DelegationModelTier,
+  type PiRuntimeManager
+} from './pi-runtime.js';
 import {
   fetchWithSsrfGuard,
   normalizeHost,
@@ -1081,8 +1086,26 @@ export class CampusTaskService {
         if (this.closed) return;
         const elapsedMs = Date.now() - startedAt;
         const current = this.appDb.db
-          .prepare('SELECT status, dept_id, major_id FROM campus_tasks WHERE id = ?')
-          .get(taskId) as { status: string; dept_id: string | null; major_id: string | null } | undefined;
+          .prepare('SELECT status, dept_id, major_id, model_used FROM campus_tasks WHERE id = ?')
+          .get(taskId) as
+          | { status: string; dept_id: string | null; major_id: string | null; model_used?: string | null }
+          | undefined;
+        const partial = getPartialTokenStatsFromError(err);
+        if (partial && partial.promptTokens + partial.completionTokens > 0) {
+          settleTokenQuotaReservation(this.appDb, pendingReservationId, {
+            tenantId: user.tenantId,
+            userId: user.id,
+            deptId: current?.dept_id ?? user.deptId ?? null,
+            majorId: current?.major_id ?? user.majorId ?? null,
+            taskId,
+            runId: partial.runId || null,
+            source: 'api_task',
+            model: partial.model || current?.model_used || opts.explicitModel || 'deepseek-flash',
+            promptTokens: partial.promptTokens,
+            completionTokens: partial.completionTokens
+          });
+          pendingReservationId = undefined;
+        }
         if (current?.status === 'cancelled') {
           return;
         }

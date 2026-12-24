@@ -22,7 +22,8 @@ import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
 import { getUserSettings } from './settings.js';
 import { syncMessageAttachmentsToProject } from './files.js';
-import type { PiRuntimeManager } from './pi-runtime.js';
+import { getPartialTokenStatsFromError, type PiRuntimeManager } from './pi-runtime.js';
+import { sanitizeErrorMessage } from './ssrf.js';
 import { BackgroundRunManager } from './run-manager.js';
 import { getTenantGovernance, getUserPolicyRow, getUserTodayMessageCount } from './admin.js';
 import {
@@ -556,7 +557,7 @@ export function createSessionsRouter(
     const toCompact = allMsgs.slice(0, allMsgs.length - 2);
     const keepRecent = allMsgs.slice(-2);
     const bullets = toCompact.map(m => {
-      const prefix = m.role === 'user' ? '用户' : 'TeachCub';
+      const prefix = m.role === 'user' ? '用户' : 'Telo';
       const line = m.content.replace(/\s+/g, ' ').trim().slice(0, 120);
       return `- ${prefix}：${line}${m.content.length > 120 ? '…' : ''}`;
     });
@@ -599,7 +600,7 @@ export function createSessionsRouter(
       .prepare('SELECT * FROM chat_messages WHERE session_id = ? AND user_id = ? ORDER BY created_at ASC')
       .all(row.id, user.id) as unknown as MessageRow[];
     const lines = [
-      `# ${row.title || 'TeachCub 对话记录'}`,
+      `# ${row.title || 'Telo 对话记录'}`,
       '',
       `- 导出时间：${new Date().toISOString().replace('T', ' ').slice(0, 19)}`,
       `- 模型：${row.model}`,
@@ -609,12 +610,12 @@ export function createSessionsRouter(
       ''
     ];
     for (const m of msgs) {
-      lines.push(`## ${m.role === 'user' ? '用户' : 'TeachCub'}（${m.created_at.replace('T', ' ').slice(0, 19)}）`);
+      lines.push(`## ${m.role === 'user' ? '用户' : 'Telo'}（${m.created_at.replace('T', ' ').slice(0, 19)}）`);
       lines.push('');
       lines.push(m.content);
       lines.push('');
     }
-    const safeFileName = (row.title || 'teachcub-chat').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 48);
+    const safeFileName = (row.title || 'telo-chat').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 48);
     res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeFileName)}.md`);
     res.send(lines.join('\n'));
@@ -670,91 +671,100 @@ export function createSessionsRouter(
       return;
     }
     let pendingReservationId = tokenQuota.reservationId;
-
-    // Load previous history BEFORE appending new user message (or strip trailing assistant reply on in-place regenerate)
-    const prevRows = appDb.db
-      .prepare('SELECT * FROM chat_messages WHERE session_id = ? AND user_id = ? ORDER BY created_at ASC')
-      .all(row.id, user.id) as unknown as MessageRow[];
-
-    let history: MessageDTO[];
-    let userMsg: MessageDTO;
-    let nextTitle = row.title;
-    let shouldAutoName = false;
-    const removedIds: string[] = [];
-    const now = new Date().toISOString();
-
-    if (isRegenerate) {
-      let lastUserIdx = -1;
-      for (let i = prevRows.length - 1; i >= 0; i -= 1) {
-        if (prevRows[i]?.role === 'user') {
-          lastUserIdx = i;
-          break;
-        }
+    const releasePendingReservation = () => {
+      if (!pendingReservationId) return;
+      const id = pendingReservationId;
+      pendingReservationId = undefined;
+      try {
+        releaseTokenQuotaReservation(appDb, id);
+      } catch {
+        // Ignore if DB already closed during shutdown
       }
-      if (lastUserIdx === -1) {
-        if (pendingReservationId) {
-          releaseTokenQuotaReservation(appDb, pendingReservationId);
-          pendingReservationId = undefined;
+    };
+
+    try {
+      // Load previous history BEFORE appending new user message (or strip trailing assistant reply on in-place regenerate)
+      const prevRows = appDb.db
+        .prepare('SELECT * FROM chat_messages WHERE session_id = ? AND user_id = ? ORDER BY created_at ASC')
+        .all(row.id, user.id) as unknown as MessageRow[];
+
+      let history: MessageDTO[];
+      let userMsg: MessageDTO;
+      let nextTitle = row.title;
+      let shouldAutoName = false;
+      const removedIds: string[] = [];
+      const now = new Date().toISOString();
+
+      if (isRegenerate) {
+        let lastUserIdx = -1;
+        for (let i = prevRows.length - 1; i >= 0; i -= 1) {
+          if (prevRows[i]?.role === 'user') {
+            lastUserIdx = i;
+            break;
+          }
         }
-        res.status(400).json({ error: '暂无可重新生成的上一条提问' });
-        return;
-      }
-      const trailing = prevRows.slice(lastUserIdx + 1);
-      for (const old of trailing) {
-        appDb.db.prepare('DELETE FROM chat_messages WHERE id = ? AND session_id = ?').run(old.id, row.id);
-        removedIds.push(old.id);
-      }
-      const targetUserRow = prevRows[lastUserIdx]!;
-      content = targetUserRow.content;
-      history = prevRows.slice(0, lastUserIdx).map(mapMessage);
-      userMsg = mapMessage(targetUserRow);
-    } else {
-      history = prevRows.map(mapMessage);
-      const isFirstMessage = history.length === 0;
-
-      // Save user message
-      const userMsgId = newId('msg');
-      appDb.db
-        .prepare(
-          `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
-           VALUES (?, ?, ?, ?, 'user', ?, ?)`
-        )
-        .run(userMsgId, user.tenantId, user.id, row.id, content, now);
-
-      // Auto-name session if still default (uses Settings -> autoTitleModel; never overrides user-renamed titles)
-      shouldAutoName = isDefaultSessionTitleForAutoName(row, content, isFirstMessage);
-      appDb.db
-        .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
-        .run(now, row.id);
-      const touchedRow = loadSessionRow(user.tenantId, user.id, row.id);
-      if (touchedRow) mirrorSessionRow(touchedRow);
-
-      userMsg = {
-        id: userMsgId,
-        sessionId: row.id,
-        role: 'user',
-        content,
-        createdAt: now
-      };
-    }
-
-    runManager.startRun({
-      tenantId: user.tenantId,
-      userId: user.id,
-      scopeType: 'session',
-      scopeId: row.id,
-      initialResponse: res,
-      onBeforeQueue: (emit) => {
-        if (isRegenerate) {
-          emit('messages_replaced', { removedIds });
-        } else {
-          emit('user_message', userMsg);
+        if (lastUserIdx === -1) {
+          releasePendingReservation();
+          res.status(400).json({ error: '暂无可重新生成的上一条提问' });
+          return;
         }
-      },
-      onAbort: () => {
-        runtime.abortSession(row.id);
-      },
-      execute: async ({ emit }) => {
+        const trailing = prevRows.slice(lastUserIdx + 1);
+        for (const old of trailing) {
+          appDb.db.prepare('DELETE FROM chat_messages WHERE id = ? AND session_id = ?').run(old.id, row.id);
+          removedIds.push(old.id);
+        }
+        const targetUserRow = prevRows[lastUserIdx]!;
+        content = targetUserRow.content;
+        history = prevRows.slice(0, lastUserIdx).map(mapMessage);
+        userMsg = mapMessage(targetUserRow);
+      } else {
+        history = prevRows.map(mapMessage);
+        const isFirstMessage = history.length === 0;
+
+        // Save user message
+        const userMsgId = newId('msg');
+        appDb.db
+          .prepare(
+            `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
+             VALUES (?, ?, ?, ?, 'user', ?, ?)`
+          )
+          .run(userMsgId, user.tenantId, user.id, row.id, content, now);
+
+        // Auto-name session if still default (uses Settings -> autoTitleModel; never overrides user-renamed titles)
+        shouldAutoName = isDefaultSessionTitleForAutoName(row, content, isFirstMessage);
+        appDb.db
+          .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
+          .run(now, row.id);
+        const touchedRow = loadSessionRow(user.tenantId, user.id, row.id);
+        if (touchedRow) mirrorSessionRow(touchedRow);
+
+        userMsg = {
+          id: userMsgId,
+          sessionId: row.id,
+          role: 'user',
+          content,
+          createdAt: now
+        };
+      }
+
+      runManager.startRun({
+        tenantId: user.tenantId,
+        userId: user.id,
+        scopeType: 'session',
+        scopeId: row.id,
+        initialResponse: res,
+        onBeforeQueue: (emit) => {
+          if (isRegenerate) {
+            emit('messages_replaced', { removedIds });
+          } else {
+            emit('user_message', userMsg);
+          }
+        },
+        onAbort: () => {
+          runtime.abortSession(row.id);
+        },
+        onCleanup: releasePendingReservation,
+        execute: async ({ emit }) => {
         const originalTitle = row.title;
         let runEnded = false;
         const titleTask = shouldAutoName
@@ -945,15 +955,35 @@ export function createSessionsRouter(
               // non-fatal
             });
         }
-        } finally {
-          runEnded = true;
-          if (pendingReservationId) {
-            releaseTokenQuotaReservation(appDb, pendingReservationId);
+        } catch (err) {
+          const partial = getPartialTokenStatsFromError(err);
+          if (partial && partial.promptTokens + partial.completionTokens > 0) {
+            settleTokenQuotaReservation(appDb, pendingReservationId, {
+              tenantId: user.tenantId,
+              userId: user.id,
+              deptId: user.deptId ?? null,
+              majorId: user.majorId ?? null,
+              runId: partial.runId || null,
+              source: 'web_session',
+              model: partial.model || row.model,
+              promptTokens: partial.promptTokens,
+              completionTokens: partial.completionTokens
+            });
             pendingReservationId = undefined;
           }
+          throw err;
+        } finally {
+          runEnded = true;
+          releasePendingReservation();
         }
       }
-    });
+      });
+    } catch (err) {
+      releasePendingReservation();
+      if (!res.headersSent) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 220) });
+      }
+    }
   });
 
   router.post('/approvals/:approvalId/resolve', (req: AuthedRequest, res) => {

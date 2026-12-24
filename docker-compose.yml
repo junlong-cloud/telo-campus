@@ -56,6 +56,7 @@ services:
       TELO_FRAME_ANCESTORS: "${TELO_FRAME_ANCESTORS:-}"
       TELO_COOKIE_SECURE: "${TELO_COOKIE_SECURE:-0}"
       TELO_COOKIE_SAMESITE: "${TELO_COOKIE_SAMESITE:-lax}"
+      TELO_TRUST_PROXY: "${TELO_TRUST_PROXY:-}"
       TELO_ALLOW_PRIVATE_CALLBACKS: "${TELO_ALLOW_PRIVATE_CALLBACKS:-1}"
       TELO_ALLOWED_CALLBACK_HOSTS: "${TELO_ALLOWED_CALLBACK_HOSTS:-}"
       TELO_MAX_CONCURRENT_CAMPUS_TASKS: "${TELO_MAX_CONCURRENT_CAMPUS_TASKS:-50}"
@@ -67,6 +68,7 @@ services:
       WEKNORA_API_KEY: "${WEKNORA_API_KEY:-}"
       TELO_PROTECTED_EXTERNAL_KB_IDS: "${TELO_PROTECTED_EXTERNAL_KB_IDS:-}"
       TELO_WEKNORA_CIRCUIT_BREAKER_MS: "${TELO_WEKNORA_CIRCUIT_BREAKER_MS:-30000}"
+      TELO_WEKNORA_SEARCH_TIMEOUT_MS: "${TELO_WEKNORA_SEARCH_TIMEOUT_MS:-4500}"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then((r)=>r.ok?r.json():Promise.reject()).then((d)=>process.exit(d&&d.ok&&(d.dbDriver!=='mysql'||d.mysqlReady)?0:1)).catch(()=>process.exit(1))"]
       interval: 10s

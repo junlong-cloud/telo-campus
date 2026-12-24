@@ -14,13 +14,46 @@ const SESSION_TTL_DAYS = 14;
 
 type SessionCookieSameSite = 'lax' | 'none' | 'strict';
 let warnedInsecureSameSiteNone = false;
+const warnedInvalidSameSiteValues = new Set<string>();
+
+const FRAME_ANCESTOR_RE =
+  /^https?:\/\/(?:\*\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+|\[[0-9a-fA-F:]+\]|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)(?::\d{1,5})?$/;
+
+export function parseFrameAncestorsEnv(raw: string): { allowed: string[]; invalid: string[] } {
+  const allowed: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const part of String(raw || '').split(/[\s,]+/)) {
+    const cleaned = part.trim().replace(/\/+$/, '');
+    if (!cleaned) continue;
+    if (FRAME_ANCESTOR_RE.test(cleaned)) {
+      if (!seen.has(cleaned)) {
+        seen.add(cleaned);
+        allowed.push(cleaned);
+      }
+    } else {
+      invalid.push(part.trim());
+    }
+  }
+  return { allowed, invalid };
+}
+
+export function resetSameSiteWarningsForTest(): void {
+  warnedInsecureSameSiteNone = false;
+  warnedInvalidSameSiteValues.clear();
+}
 
 export function resolveCookieSameSite(): SessionCookieSameSite {
-  const raw = String(process.env.TELO_COOKIE_SAMESITE || '')
-    .trim()
-    .toLowerCase();
+  const rawOriginal = String(process.env.TELO_COOKIE_SAMESITE || '').trim();
+  const raw = rawOriginal.toLowerCase();
   if (raw === 'none' || raw === 'strict' || raw === 'lax') {
     return raw;
+  }
+  if (rawOriginal && !warnedInvalidSameSiteValues.has(rawOriginal)) {
+    warnedInvalidSameSiteValues.add(rawOriginal);
+    console.warn(
+      `[telo-auth] TELO_COOKIE_SAMESITE 配置值「${rawOriginal}」无效（仅支持 lax / none / strict），已安全回退为 lax。`
+    );
   }
   return 'lax';
 }
@@ -167,7 +200,7 @@ export function createAuthMiddleware(appDb: AppDatabase) {
   function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
     const user = resolveUser(req);
     if (!user) {
-      res.status(401).json({ error: '请先登录 TeachCub 账号', code: 'UNAUTHORIZED' });
+      res.status(401).json({ error: '请先登录 Telo 账号', code: 'UNAUTHORIZED' });
       return;
     }
     req.authUser = user;
@@ -198,7 +231,7 @@ function issueSession(appDb: AppDatabase, req: Request, res: Response, user: Use
   return token;
 }
 
-function attachOrgRoles(appDb: AppDatabase, user: UserDTO | null): UserDTO | null {
+export function attachOrgRoles(appDb: AppDatabase, user: UserDTO | null): UserDTO | null {
   if (!user) return null;
   const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
   const orgRoles = Array.from(org.orgRoles);
@@ -212,6 +245,8 @@ export function createAuthRouter(appDb: AppDatabase): Router {
   router.use(createCampusSsoRouter(appDb, SESSION_COOKIE_NAME));
 
   router.get('/me', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
     let user = resolveUser(req);
     let autoLoggedIn = false;
     const desktopLocalEligible = isDesktopLocalAutoLoginEnabled() && isLoopbackRequest(req);
@@ -246,9 +281,11 @@ export function createAuthRouter(appDb: AppDatabase): Router {
       }
     }
 
-    const payload: AuthMeResponse = {
+    const { allowed: frameAncestors } = parseFrameAncestorsEnv(process.env.TELO_FRAME_ANCESTORS || '');
+    const payload: AuthMeResponse & { frameAncestors?: string[] } = {
       user: attachOrgRoles(appDb, user),
       ...(autoLoggedIn ? { autoLoggedIn: true } : {}),
+      ...(frameAncestors.length > 0 ? { frameAncestors } : {}),
       authModes: {
         local: true,
         campusSsoEnabled: Boolean(tenant?.sso_enabled),

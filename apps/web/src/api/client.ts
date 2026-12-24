@@ -418,7 +418,7 @@ export const api = {
   health: () => requestJson<HealthResponse>('/api/health'),
 
   // Auth
-  authMe: () => requestJson<AuthMeResponse>('/api/auth/me'),
+  authMe: () => requestJson<AuthMeResponse & { frameAncestors?: string[] }>('/api/auth/me'),
   desktopLocalLogin: () =>
     requestJson<{ user: UserDTO; autoLoggedIn?: boolean }>('/api/auth/desktop-local-login', {
       method: 'POST'
@@ -1188,13 +1188,17 @@ export const api = {
     signal?: AbortSignal
   ): Promise<void> => {
     const qs = afterSeq > 0 ? `?afterSeq=${encodeURIComponent(String(afterSeq))}` : '';
-    const res = await fetch(`/api/channels/${encodeURIComponent(channelId)}/stream${qs}`, {
+    const url = `/api/channels/${encodeURIComponent(channelId)}/stream${qs}`;
+    const res = await fetch(url, {
       method: 'GET',
       headers: { Accept: 'text/event-stream' },
       credentials: 'include',
       signal
     });
-    if (!res.ok) throw await parseErrorResponse(res);
+    if (!res.ok) {
+      notifyUnauthorizedIfSessionEndpoint(url, res.status);
+      throw await parseErrorResponse(res);
+    }
     if (!res.body) return;
 
     const reader = res.body.getReader();
@@ -1321,7 +1325,8 @@ export const api = {
     },
     signal?: AbortSignal
   ): Promise<void> => {
-    const res = await fetch(`/api/channels/${encodeURIComponent(channelId)}/messages`, {
+    const url = `/api/channels/${encodeURIComponent(channelId)}/messages`;
+    const res = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1331,7 +1336,10 @@ export const api = {
       credentials: 'include',
       signal
     });
-    if (!res.ok) throw await parseErrorResponse(res);
+    if (!res.ok) {
+      notifyUnauthorizedIfSessionEndpoint(url, res.status);
+      throw await parseErrorResponse(res);
+    }
     if (!res.body) throw new ApiError('服务端未返回流式响应内容', res.status);
 
     const reader = res.body.getReader();
@@ -1403,7 +1411,8 @@ export const api = {
     signal?: AbortSignal,
     options?: { regenerate?: boolean }
   ): Promise<void> => {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/messages`;
+    const res = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1415,6 +1424,7 @@ export const api = {
     });
 
     if (!res.ok) {
+      notifyUnauthorizedIfSessionEndpoint(url, res.status);
       throw await parseErrorResponse(res);
     }
 
@@ -1461,13 +1471,17 @@ export const api = {
     signal?: AbortSignal
   ): Promise<void> => {
     const qs = afterSeq > 0 ? `?afterSeq=${encodeURIComponent(String(afterSeq))}` : '';
-    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/stream${qs}`, {
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/stream${qs}`;
+    const res = await fetch(url, {
       method: 'GET',
       headers: { Accept: 'text/event-stream' },
       credentials: 'include',
       signal
     });
-    if (!res.ok) throw await parseErrorResponse(res);
+    if (!res.ok) {
+      notifyUnauthorizedIfSessionEndpoint(url, res.status);
+      throw await parseErrorResponse(res);
+    }
     if (!res.body) return;
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
@@ -1663,13 +1677,15 @@ export const api = {
     if (hints?.channelId) form.append('channelId', hints.channelId);
     if (hints?.sessionId) form.append('sessionId', hints.sessionId);
     if (hints?.botId) form.append('botId', hints.botId);
-    const res = await fetch('/api/attachments/upload', {
+    const url = '/api/attachments/upload';
+    const res = await fetch(url, {
       method: 'POST',
       credentials: 'include',
       body: form
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      notifyUnauthorizedIfSessionEndpoint(url, res.status);
       throw new ApiError((data as { error?: string }).error || '上传附件失败', res.status);
     }
     return data as { attachment: ChatAttachmentDTO };

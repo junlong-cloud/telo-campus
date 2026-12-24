@@ -12,7 +12,12 @@ import {
   upsertMajor,
   upsertOrgMember
 } from './campus-org.js';
-import { resolveSessionCookieOptions } from './auth.js';
+import {
+  attachOrgRoles,
+  MANUAL_LOGOUT_COOKIE_NAME,
+  resolveClearSessionCookieOptions,
+  resolveSessionCookieOptions
+} from './auth.js';
 
 export interface CampusSsoIdentityPayload {
   sub?: string;
@@ -510,7 +515,8 @@ export function createCampusSsoRouter(appDb: AppDatabase, sessionCookieName: str
       sessionToken,
       resolveSessionCookieOptions(req, 14 * 24 * 60 * 60 * 1000)
     );
-    res.json({ ok: true, user, token: sessionToken });
+    res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, resolveClearSessionCookieOptions(req));
+    res.json({ ok: true, user: attachOrgRoles(appDb, user), token: sessionToken });
   });
   return router;
 }

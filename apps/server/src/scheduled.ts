@@ -25,7 +25,7 @@ import {
   reserveTokenQuotaForUser,
   settleTokenQuotaReservation
 } from './campus-org.js';
-import type { PiRuntimeManager } from './pi-runtime.js';
+import { getPartialTokenStatsFromError, type PiRuntimeManager } from './pi-runtime.js';
 
 interface TaskRow {
   id: string;
@@ -906,6 +906,21 @@ export async function executeScheduledTask(
       // Non-fatal in-app DM report
     }
   } catch (err) {
+    const partial = getPartialTokenStatsFromError(err);
+    if (partial && partial.promptTokens + partial.completionTokens > 0) {
+      settleTokenQuotaReservation(appDb, pendingReservationId, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        runId: partial.runId || null,
+        source: 'scheduled_task',
+        model: partial.model || modelId,
+        promptTokens: partial.promptTokens,
+        completionTokens: partial.completionTokens
+      });
+      pendingReservationId = undefined;
+    }
     const finishedAt = new Date().toISOString();
     const durationMs = Date.now() - startedMs;
     const errMsg = err instanceof Error ? err.message : '定时任务执行异常';

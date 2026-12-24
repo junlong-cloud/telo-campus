@@ -83,6 +83,7 @@ interface CreateProjectDialogProps {
   open: boolean;
   groups: ProjectGroupDTO[];
   defaultGroupId: string | null;
+  canPublishCampusShared?: boolean;
   onClose: () => void;
   onSubmit: (payload: {
     name: string;
@@ -97,6 +98,7 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
   open,
   groups,
   defaultGroupId,
+  canPublishCampusShared = false,
   onClose,
   onSubmit
 }) => {
@@ -214,7 +216,9 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
               <option value="private">仅个人私有（默认）</option>
               <option value="major_shared">本专业教研室共享（同专业教师协作）</option>
               <option value="dept_shared">本院系共享（同院系教师可见）</option>
-              <option value="campus_shared">全校共享（全校师生可读）</option>
+              {canPublishCampusShared && (
+                <option value="campus_shared">全校共享（全校师生可读）</option>
+              )}
             </select>
           </div>
 
@@ -291,6 +295,7 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
 interface EditProjectDialogProps {
   project: ProjectDTO | null;
   groups: ProjectGroupDTO[];
+  canPublishCampusShared?: boolean;
   onClose: () => void;
   onSubmit: (
     projectId: string,
@@ -307,6 +312,7 @@ interface EditProjectDialogProps {
 export const EditProjectDialog: React.FC<EditProjectDialogProps> = ({
   project,
   groups,
+  canPublishCampusShared = false,
   onClose,
   onSubmit
 }) => {
@@ -416,7 +422,9 @@ export const EditProjectDialog: React.FC<EditProjectDialogProps> = ({
               <option value="private">仅个人私有</option>
               <option value="major_shared">本专业教研室共享</option>
               <option value="dept_shared">本院系共享</option>
-              <option value="campus_shared">全校共享</option>
+              {(canPublishCampusShared || project.visibility === 'campus_shared') && (
+                <option value="campus_shared">全校共享</option>
+              )}
             </select>
           </div>
 

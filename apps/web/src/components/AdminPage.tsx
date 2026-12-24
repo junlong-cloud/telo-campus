@@ -909,7 +909,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           className="field-input"
                           value={ssoClientId}
                           onChange={(e) => setSsoClientId(e.target.value)}
-                          placeholder="teachcub-campus-web"
+                          placeholder="telo-campus-web"
                         />
                       </div>
                     </div>

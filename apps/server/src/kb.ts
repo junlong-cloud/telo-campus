@@ -14,7 +14,8 @@ import type {
   KbSearchHitDTO,
   KnowledgeBaseDTO,
   UpdateKbEngineRequest,
-  UpdateKbRequest
+  UpdateKbRequest,
+  UserRole
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
@@ -25,6 +26,9 @@ import {
   deleteCampusResourceGrantRecord,
   getUserOrgContext,
   recordAiAuditLog,
+  releaseTokenQuotaReservation,
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation,
   upsertCampusResourceGrant
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
@@ -792,13 +796,104 @@ async function requestRerank(
   }
 }
 
+export class KbVlmQuotaExceededError extends Error {
+  readonly status = 429;
+  constructor(message: string) {
+    super(message);
+    this.name = 'KbVlmQuotaExceededError';
+  }
+}
+
+interface VlmQuotaContext {
+  appDb: AppDatabase;
+  tenantId: string;
+  userId: string;
+  kbId?: string;
+  throwOnBlocked?: boolean;
+}
+
+function estimateVlmTextTokens(text: string): number {
+  const s = (text || '').trim();
+  if (!s) return 0;
+  const cjk = (s.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+  const nonCjk = Math.max(0, s.length - cjk);
+  return Math.max(1, Math.ceil(cjk * 1.2 + nonCjk / 4));
+}
+
+function resolveVlmUserTarget(
+  appDb: AppDatabase,
+  tenantId: string,
+  userId: string
+): {
+  id: string;
+  tenantId: string;
+  role: UserRole;
+  deptId: string | null;
+  majorId: string | null;
+  displayName: string;
+} {
+  const row = appDb.db
+    .prepare('SELECT id, role, dept_id, major_id, display_name, username FROM users WHERE tenant_id = ? AND id = ? LIMIT 1')
+    .get(tenantId, userId) as
+    | {
+        id: string;
+        role?: string;
+        dept_id?: string | null;
+        major_id?: string | null;
+        display_name?: string | null;
+        username?: string | null;
+      }
+    | undefined;
+  const role: UserRole =
+    row?.role === 'admin' || row?.role === 'student' || row?.role === 'teacher' ? row.role : 'teacher';
+  return {
+    id: userId,
+    tenantId,
+    role,
+    deptId: row?.dept_id ?? null,
+    majorId: row?.major_id ?? null,
+    displayName: row?.display_name || row?.username || userId
+  };
+}
+
 async function requestVlmSinglePage(
   cfg: KbModelSlotRuntime,
   fileName: string,
   mime: string,
   payloadBuf: Buffer,
-  pageNote?: string
+  pageNote?: string,
+  quotaCtx?: VlmQuotaContext
 ): Promise<string> {
+  let pendingReservationId: string | undefined;
+  let quotaUser: ReturnType<typeof resolveVlmUserTarget> | null = null;
+  if (quotaCtx) {
+    quotaUser = resolveVlmUserTarget(quotaCtx.appDb, quotaCtx.tenantId, quotaCtx.userId);
+    const quota = reserveTokenQuotaForUser(quotaCtx.appDb, quotaUser, {
+      deptId: quotaUser.deptId,
+      majorId: quotaUser.majorId,
+      source: 'kb_vlm_ocr'
+    });
+    if (!quota.allowed) {
+      recordAiAuditLog(quotaCtx.appDb, {
+        tenantId: quotaUser.tenantId,
+        userId: quotaUser.id,
+        deptId: quotaUser.deptId,
+        majorId: quotaUser.majorId,
+        actorName: quotaUser.displayName,
+        action: 'quota_blocked',
+        targetType: 'kb_vlm_ocr',
+        targetId: quotaCtx.kbId || '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（知识库 VLM 视觉解析）'
+      });
+      if (quotaCtx.throwOnBlocked) {
+        throw new KbVlmQuotaExceededError(quota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额');
+      }
+      return '';
+    }
+    pendingReservationId = quota.reservationId;
+  }
+
   const url = buildOpenAiCompatibleUrl(cfg.baseUrl, '/chat/completions');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), VLM_TIMEOUT_MS);
@@ -836,28 +931,56 @@ async function requestVlmSinglePage(
       signal: controller.signal
     });
     if (!resp.ok) return '';
-    const json = (await resp.json()) as {
+    const json = (await resp.json().catch(() => null)) as {
       choices?: Array<{
         message?: {
           content?: string | Array<{ type?: string; text?: string }>;
         };
       }>;
-    };
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    } | null;
     const rawContent = json?.choices?.[0]?.message?.content;
+    let out = '';
     if (typeof rawContent === 'string') {
-      return rawContent.trim();
-    }
-    if (Array.isArray(rawContent)) {
-      return rawContent
+      out = rawContent.trim();
+    } else if (Array.isArray(rawContent)) {
+      out = rawContent
         .map((part) => (typeof part?.text === 'string' ? part.text : ''))
         .join('\n')
         .trim();
     }
-    return '';
-  } catch {
+    if (quotaCtx && quotaUser) {
+      const rawPrompt = Number(json?.usage?.prompt_tokens ?? 0);
+      const rawCompletion = Number(json?.usage?.completion_tokens ?? 0);
+      const promptTokens = Number.isFinite(rawPrompt) && rawPrompt > 0 ? Math.floor(rawPrompt) : 256;
+      const completionTokens =
+        Number.isFinite(rawCompletion) && rawCompletion > 0
+          ? Math.floor(rawCompletion)
+          : estimateVlmTextTokens(out);
+      if (promptTokens + completionTokens > 0) {
+        settleTokenQuotaReservation(quotaCtx.appDb, pendingReservationId, {
+          tenantId: quotaUser.tenantId,
+          userId: quotaUser.id,
+          deptId: quotaUser.deptId,
+          majorId: quotaUser.majorId,
+          source: 'kb_vlm_ocr',
+          model: cfg.model,
+          promptTokens,
+          completionTokens
+        });
+        pendingReservationId = undefined;
+      }
+    }
+    return out;
+  } catch (err) {
+    if (err instanceof KbVlmQuotaExceededError) throw err;
     return '';
   } finally {
     clearTimeout(timer);
+    if (pendingReservationId && quotaCtx) {
+      releaseTokenQuotaReservation(quotaCtx.appDb, pendingReservationId);
+      pendingReservationId = undefined;
+    }
   }
 }
 
@@ -865,7 +988,8 @@ async function extractTextWithVlm(
   cfg: KbModelSlotRuntime,
   fileName: string,
   ext: string,
-  buffer: Buffer
+  buffer: Buffer,
+  quotaCtx?: VlmQuotaContext
 ): Promise<string> {
   if (buffer.byteLength === 0) return '';
   if (cfg.baseUrl.startsWith('mock://')) return '';
@@ -873,7 +997,7 @@ async function extractTextWithVlm(
   const directMime = VLM_IMAGE_MIME_BY_EXT[ext] || '';
   if (directMime) {
     if (buffer.byteLength > VLM_MAX_BYTES) return '';
-    return requestVlmSinglePage(cfg, fileName, directMime, buffer);
+    return requestVlmSinglePage(cfg, fileName, directMime, buffer, undefined, quotaCtx);
   }
 
   if (ext === '.docx' || ext === '.pptx' || ext === '.xlsx') {
@@ -893,7 +1017,8 @@ async function extractTextWithVlm(
           fileName,
           img.mime,
           img.buffer,
-          `文档内嵌插图 ${idx + 1} / ${images.length}：${img.name}`
+          `文档内嵌插图 ${idx + 1} / ${images.length}：${img.name}`,
+          quotaCtx
         );
         if (md) {
           results.push({ idx, name: img.name, md });
@@ -916,7 +1041,7 @@ async function extractTextWithVlm(
     // Multi-page scanned PDF: extract up to 8 distinct page JPEGs to avoid burning VLM quota
     const pageJpegs = extractEmbeddedJpegsFromPdf(buffer, 8);
     if (pageJpegs.length === 1) {
-      return requestVlmSinglePage(cfg, fileName, 'image/jpeg', pageJpegs[0]!);
+      return requestVlmSinglePage(cfg, fileName, 'image/jpeg', pageJpegs[0]!, undefined, quotaCtx);
     }
     if (pageJpegs.length > 1) {
       const pageOutputs: string[] = [];
@@ -926,7 +1051,8 @@ async function extractTextWithVlm(
           fileName,
           'image/jpeg',
           pageJpegs[i]!,
-          `第 ${i + 1} / ${pageJpegs.length} 页`
+          `第 ${i + 1} / ${pageJpegs.length} 页`,
+          quotaCtx
         );
         if (md) {
           pageOutputs.push(`## 第 ${i + 1} 页\n${md}`);
@@ -934,7 +1060,7 @@ async function extractTextWithVlm(
       }
       return pageOutputs.join('\n\n').trim();
     }
-    return requestVlmSinglePage(cfg, fileName, 'application/pdf', buffer);
+    return requestVlmSinglePage(cfg, fileName, 'application/pdf', buffer, undefined, quotaCtx);
   }
 
   return '';
@@ -943,10 +1069,22 @@ async function extractTextWithVlm(
 const WEKNORA_SEARCH_CONCURRENCY = 4;
 const DEFAULT_WEKNORA_SEARCH_TIMEOUT_MS = 4500;
 const DEFAULT_WEKNORA_CIRCUIT_BREAKER_MS = 30_000;
+const WEKNORA_CIRCUIT_FAILURE_THRESHOLD = 2;
 const weknoraCircuitOpenUntil = new Map<string, number>();
+const weknoraConsecutiveFailures = new Map<string, number>();
+const weknoraKbQuarantineUntil = new Map<string, number>();
+const weknoraCircuitWarnedKeys = new Set<string>();
 
 function normalizeWeKnoraCircuitKey(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function buildWeKnoraHostCircuitKey(tenantId: string, baseUrl: string): string {
+  return `${tenantId}::${normalizeWeKnoraCircuitKey(baseUrl)}`;
+}
+
+function buildWeKnoraKbQuarantineKey(tenantId: string, baseUrl: string, extKbId: string): string {
+  return `${buildWeKnoraHostCircuitKey(tenantId, baseUrl)}::${extKbId.trim().toLowerCase()}`;
 }
 
 function getWeKnoraCircuitBreakerMs(): number {
@@ -965,32 +1103,90 @@ function getWeKnoraSearchTimeoutMs(): number {
   return Math.min(30_000, Math.floor(parsed));
 }
 
-function isWeKnoraCircuitOpen(baseUrl: string): boolean {
+function isWeKnoraCircuitOpen(tenantId: string, baseUrl: string): boolean {
   if (getWeKnoraCircuitBreakerMs() <= 0) return false;
-  const key = normalizeWeKnoraCircuitKey(baseUrl);
+  const key = buildWeKnoraHostCircuitKey(tenantId, baseUrl);
   const until = weknoraCircuitOpenUntil.get(key);
   if (until === undefined) return false;
   if (Date.now() < until) return true;
   weknoraCircuitOpenUntil.delete(key);
+  weknoraConsecutiveFailures.delete(key);
+  weknoraCircuitWarnedKeys.delete(key);
   return false;
 }
 
-function tripWeKnoraCircuit(baseUrl: string): void {
+function isWeKnoraKbQuarantined(tenantId: string, baseUrl: string, extKbId: string): boolean {
+  if (getWeKnoraCircuitBreakerMs() <= 0) return false;
+  const key = buildWeKnoraKbQuarantineKey(tenantId, baseUrl, extKbId);
+  const until = weknoraKbQuarantineUntil.get(key);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  weknoraKbQuarantineUntil.delete(key);
+  return false;
+}
+
+function quarantineWeKnoraKb(tenantId: string, baseUrl: string, extKbId: string): void {
   const ttlMs = getWeKnoraCircuitBreakerMs();
   if (ttlMs <= 0) return;
-  weknoraCircuitOpenUntil.set(normalizeWeKnoraCircuitKey(baseUrl), Date.now() + ttlMs);
+  const quarantineMs = Math.min(ttlMs, 15_000);
+  weknoraKbQuarantineUntil.set(
+    buildWeKnoraKbQuarantineKey(tenantId, baseUrl, extKbId),
+    Date.now() + quarantineMs
+  );
 }
 
-function clearWeKnoraCircuit(baseUrl?: string): void {
-  if (baseUrl !== undefined) {
-    weknoraCircuitOpenUntil.delete(normalizeWeKnoraCircuitKey(baseUrl));
+function tripWeKnoraCircuit(tenantId: string, baseUrl: string, reason?: string): void {
+  const ttlMs = getWeKnoraCircuitBreakerMs();
+  if (ttlMs <= 0) return;
+  const key = buildWeKnoraHostCircuitKey(tenantId, baseUrl);
+  weknoraCircuitOpenUntil.set(key, Date.now() + ttlMs);
+  weknoraConsecutiveFailures.delete(key);
+  if (!weknoraCircuitWarnedKeys.has(key)) {
+    weknoraCircuitWarnedKeys.add(key);
+    console.warn(
+      `[telo-kb] WeKnora 检索触发熔断（tenant=${tenantId}，${Math.max(1, Math.round(ttlMs / 1000))}s 内降级内建检索）${reason ? `：${reason}` : ''}`
+    );
+  }
+}
+
+function clearWeKnoraCircuit(baseUrl?: string, tenantId?: string): void {
+  if (baseUrl === undefined && tenantId === undefined) {
+    weknoraCircuitOpenUntil.clear();
+    weknoraConsecutiveFailures.clear();
+    weknoraKbQuarantineUntil.clear();
+    weknoraCircuitWarnedKeys.clear();
     return;
   }
-  weknoraCircuitOpenUntil.clear();
+  const normUrl = baseUrl !== undefined ? normalizeWeKnoraCircuitKey(baseUrl) : null;
+  const matchesKey = (key: string): boolean => {
+    if (tenantId !== undefined && normUrl !== null) {
+      const exact = `${tenantId}::${normUrl}`;
+      return key === exact || key.startsWith(`${exact}::`);
+    }
+    if (tenantId !== undefined) {
+      return key.startsWith(`${tenantId}::`);
+    }
+    if (normUrl !== null) {
+      return key.endsWith(`::${normUrl}`) || key.includes(`::${normUrl}::`);
+    }
+    return false;
+  };
+  for (const k of Array.from(weknoraCircuitOpenUntil.keys())) {
+    if (matchesKey(k)) weknoraCircuitOpenUntil.delete(k);
+  }
+  for (const k of Array.from(weknoraConsecutiveFailures.keys())) {
+    if (matchesKey(k)) weknoraConsecutiveFailures.delete(k);
+  }
+  for (const k of Array.from(weknoraKbQuarantineUntil.keys())) {
+    if (matchesKey(k)) weknoraKbQuarantineUntil.delete(k);
+  }
+  for (const k of Array.from(weknoraCircuitWarnedKeys.values())) {
+    if (matchesKey(k)) weknoraCircuitWarnedKeys.delete(k);
+  }
 }
 
-export function resetWeKnoraCircuitBreakerForTest(baseUrl?: string): void {
-  clearWeKnoraCircuit(baseUrl);
+export function resetWeKnoraCircuitBreakerForTest(baseUrl?: string, tenantId?: string): void {
+  clearWeKnoraCircuit(baseUrl, tenantId);
 }
 
 function getEngineConfig(appDb: AppDatabase, tenantId: string): { baseUrl: string; apiKey: string } {
@@ -1493,12 +1689,34 @@ async function storeAndIndexKbFile(
   if (needsVlm) {
     const vlmCfg = getUserKbModelSlot(appDb, tenantId, userId, 'vlm');
     if (vlmCfg) {
-      const vlmMarkdown = await extractTextWithVlm(vlmCfg, safeName, ext, buffer);
-      if (vlmMarkdown) {
-        extracted =
-          (ext === '.pdf' || isOfficeArchive) && extracted.trim().length > 0
-            ? `${extracted.trim()}\n\n${vlmMarkdown}`
-            : vlmMarkdown;
+      const throwOnBlocked =
+        Boolean(VLM_IMAGE_MIME_BY_EXT[ext]) ||
+        (ext === '.pdf' && countMeaningfulChars(extracted) < 40) ||
+        (isOfficeArchive && extracted.trim().length === 0);
+      try {
+        const vlmMarkdown = await extractTextWithVlm(vlmCfg, safeName, ext, buffer, {
+          appDb,
+          tenantId,
+          userId,
+          kbId: kb.id,
+          throwOnBlocked
+        });
+        if (vlmMarkdown) {
+          extracted =
+            (ext === '.pdf' || isOfficeArchive) && extracted.trim().length > 0
+              ? `${extracted.trim()}\n\n${vlmMarkdown}`
+              : vlmMarkdown;
+        }
+      } catch (err) {
+        if (err instanceof KbVlmQuotaExceededError) {
+          try {
+            fs.unlinkSync(fullPath);
+          } catch {
+            // ignore unlink error
+          }
+          throw err;
+        }
+        throw err;
       }
     }
   }
@@ -2234,17 +2452,25 @@ export async function searchKnowledgeBasesForUser(
     .map(k => k.external_kb_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0 && !isProtectedExternalKbId(id));
 
-  if (cfg.apiKey && mappedExtIds.length > 0 && !isWeKnoraCircuitOpen(cfg.baseUrl)) {
+  if (cfg.apiKey && mappedExtIds.length > 0 && !isWeKnoraCircuitOpen(tenantId, cfg.baseUrl)) {
     const extToLocal = new Map(accessibleKbs.filter(k => k.external_kb_id).map(k => [k.external_kb_id!, k]));
     const searchTimeoutMs = getWeKnoraSearchTimeoutMs();
+    const hostKey = buildWeKnoraHostCircuitKey(tenantId, cfg.baseUrl);
+    const activeExtIds = mappedExtIds.filter((id) => !isWeKnoraKbQuarantined(tenantId, cfg.baseUrl, id));
 
-    for (let offset = 0; offset < mappedExtIds.length; offset += WEKNORA_SEARCH_CONCURRENCY) {
-      if (isWeKnoraCircuitOpen(cfg.baseUrl)) break;
-      const batch = mappedExtIds.slice(offset, offset + WEKNORA_SEARCH_CONCURRENCY);
+    type ExternalBatchOutcome = {
+      extKbId: string;
+      hits: KbSearchHitDTO[];
+      kind: 'ok' | 'client_4xx' | 'parse_error' | 'server_5xx' | 'timeout' | 'network_error';
+    };
+
+    for (let offset = 0; offset < activeExtIds.length; offset += WEKNORA_SEARCH_CONCURRENCY) {
+      if (isWeKnoraCircuitOpen(tenantId, cfg.baseUrl)) break;
+      const batch = activeExtIds.slice(offset, offset + WEKNORA_SEARCH_CONCURRENCY);
       const settled = await Promise.allSettled(
-        batch.map(async (extKbId): Promise<{ hits: KbSearchHitDTO[]; tripCircuit: boolean }> => {
+        batch.map(async (extKbId): Promise<ExternalBatchOutcome> => {
           const mapped = extToLocal.get(extKbId);
-          if (!mapped) return { hits: [], tripCircuit: false };
+          if (!mapped) return { extKbId, hits: [], kind: 'client_4xx' };
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), searchTimeoutMs);
           try {
@@ -2261,12 +2487,18 @@ export async function searchKnowledgeBasesForUser(
               }
             );
             if (resp.status >= 500) {
-              return { hits: [], tripCircuit: true };
+              return { extKbId, hits: [], kind: 'server_5xx' };
             }
             if (!resp.ok) {
-              return { hits: [], tripCircuit: false };
+              return { extKbId, hits: [], kind: 'client_4xx' };
             }
-            const json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+            let json: { data?: Array<Record<string, unknown>> } | null = null;
+            try {
+              json = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+            } catch {
+              // Malformed JSON from an HTTP 200 response must not be conflated with network outage
+              return { extKbId, hits: [], kind: 'parse_error' };
+            }
             const batchHits: KbSearchHitDTO[] = [];
             for (const item of json?.data || []) {
               const content = String(item.content || '').trim();
@@ -2282,32 +2514,73 @@ export async function searchKnowledgeBasesForUser(
                 retrievalMode: 'external'
               });
             }
-            return { hits: batchHits, tripCircuit: false };
-          } catch {
-            // Network error or abort timeout -> open circuit breaker & fall back cleanly to local index
-            return { hits: [], tripCircuit: true };
+            return { extKbId, hits: batchHits, kind: 'ok' };
+          } catch (err) {
+            const isAbort = err instanceof Error && err.name === 'AbortError';
+            return { extKbId, hits: [], kind: isAbort ? 'timeout' : 'network_error' };
           } finally {
             clearTimeout(timer);
           }
         })
       );
 
-      let shouldTrip = false;
-      for (const item of settled) {
+      let healthyHttpCount = 0;
+      const failedKbs: Array<{ extKbId: string; kind: 'server_5xx' | 'timeout' | 'network_error' }> = [];
+      let networkErrorCount = 0;
+
+      for (let i = 0; i < settled.length; i += 1) {
+        const item = settled[i]!;
+        const fallbackExtId = batch[i] || '';
         if (item.status === 'fulfilled') {
-          if (item.value.tripCircuit) shouldTrip = true;
-          if (item.value.hits.length > 0) hits.push(...item.value.hits);
+          const val = item.value;
+          if (val.hits.length > 0) hits.push(...val.hits);
+          if (val.kind === 'ok' || val.kind === 'client_4xx' || val.kind === 'parse_error') {
+            healthyHttpCount += 1;
+          } else {
+            failedKbs.push({ extKbId: val.extKbId, kind: val.kind });
+            if (val.kind === 'network_error') networkErrorCount += 1;
+          }
         } else {
-          shouldTrip = true;
+          failedKbs.push({ extKbId: fallbackExtId, kind: 'network_error' });
+          networkErrorCount += 1;
         }
       }
-      if (shouldTrip) {
-        tripWeKnoraCircuit(cfg.baseUrl);
-        break;
+
+      if (healthyHttpCount > 0) {
+        weknoraConsecutiveFailures.delete(hostKey);
+        for (const failed of failedKbs) {
+          if (failed.extKbId) {
+            quarantineWeKnoraKb(tenantId, cfg.baseUrl, failed.extKbId);
+          }
+        }
+      } else if (failedKbs.length > 0) {
+        const prevFails = weknoraConsecutiveFailures.get(hostKey) || 0;
+        const nextFails = prevFails + failedKbs.length;
+        weknoraConsecutiveFailures.set(hostKey, nextFails);
+        const shouldTripHost =
+          networkErrorCount > 0 ||
+          batch.length >= 2 ||
+          nextFails >= WEKNORA_CIRCUIT_FAILURE_THRESHOLD;
+        if (shouldTripHost) {
+          tripWeKnoraCircuit(
+            tenantId,
+            cfg.baseUrl,
+            networkErrorCount > 0 ? '网络层连接不可达' : `连续 ${nextFails} 次检索异常`
+          );
+          break;
+        }
+        for (const failed of failedKbs) {
+          if (failed.extKbId) {
+            quarantineWeKnoraKb(tenantId, cfg.baseUrl, failed.extKbId);
+          }
+        }
       }
     }
   }
 
+  if (hits.length > 1) {
+    hits.sort((a, b) => b.score - a.score);
+  }
   if (hits.length >= topK) return hits.slice(0, topK);
 
   // 2. Local SQLite hybrid retrieval:
@@ -2574,7 +2847,13 @@ async function reparseZeroChunkFilesForKb(
       ) {
         const vlmCfg = getUserKbModelSlot(appDb, tenantId, userId, 'vlm');
         if (vlmCfg) {
-          const vlmMd = await extractTextWithVlm(vlmCfg, row.name, ext, buffer);
+          const vlmMd = await extractTextWithVlm(vlmCfg, row.name, ext, buffer, {
+            appDb,
+            tenantId,
+            userId,
+            kbId,
+            throwOnBlocked: false
+          });
           if (vlmMd) {
             extracted =
               (ext === '.pdf' || isOfficeArchive) && extracted.trim().length > 0
@@ -2680,8 +2959,8 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       )
       .run(user.tenantId, baseUrl, apiKeyEnc, now);
 
-    clearWeKnoraCircuit(current.baseUrl);
-    clearWeKnoraCircuit(baseUrl);
+    clearWeKnoraCircuit(current.baseUrl, user.tenantId);
+    clearWeKnoraCircuit(baseUrl, user.tenantId);
 
     const engine = await getKbEngineStatus(appDb, user.tenantId);
     res.json({ engine });
@@ -2694,7 +2973,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       return;
     }
     const cfg = getEngineConfig(appDb, user.tenantId);
-    clearWeKnoraCircuit(cfg.baseUrl);
+    clearWeKnoraCircuit(cfg.baseUrl, user.tenantId);
     const probe = await probeExternalEngine(cfg.baseUrl);
     const engine = await getKbEngineStatus(appDb, user.tenantId);
     let ok = probe.reachable;
@@ -3285,6 +3564,10 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       );
       res.status(201).json({ file: saved });
     } catch (err) {
+      if (err instanceof KbVlmQuotaExceededError) {
+        res.status(429).json({ error: err.message });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : '导入知识库文件失败' });
     }
   });
@@ -3323,6 +3606,10 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       );
       res.status(201).json({ file: saved });
     } catch (err) {
+      if (err instanceof KbVlmQuotaExceededError) {
+        res.status(429).json({ error: err.message });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : '存入知识库失败' });
     }
   });

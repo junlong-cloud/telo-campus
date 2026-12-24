@@ -113,7 +113,11 @@ interface ChatWorkspaceProps {
   loadingMessages: boolean;
   streamingDraft: StreamingDraft | null;
   isStreaming: boolean;
+  streamingStartedAt?: number;
   streamError: string | null;
+  streamErrorIsQuota?: boolean;
+  hasFailedDraft?: boolean;
+  onRetryError?: () => void;
   approvals: ToolApprovalDTO[];
   resolvingApprovalIds: Record<string, boolean>;
   clarities?: ClarityRequestDTO[];
@@ -136,7 +140,7 @@ interface ChatWorkspaceProps {
   onOpenSearch: () => void;
   onRenameSession: (sessionId: string, title: string) => Promise<void>;
   onComposerTextChange: (next: string) => void;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string) => Promise<boolean> | boolean | void;
   onQueueMessage?: (text: string) => void;
   queuedPrompts?: QueuedPromptItem[];
   steeringQueueId?: string | null;
@@ -566,7 +570,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   loadingMessages,
   streamingDraft,
   isStreaming,
+  streamingStartedAt,
   streamError,
+  streamErrorIsQuota = false,
+  hasFailedDraft = false,
+  onRetryError,
   approvals,
   resolvingApprovalIds,
   clarities = [],
@@ -938,6 +946,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <WorkingStatusBar
             active={isStreaming}
             placement="top"
+            startedAt={streamingStartedAt}
             steps={liveCollabSteps}
           />
         )}
@@ -1143,19 +1152,54 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     )}
 
                     {msg.content && (
-                      <MarkdownContent
-                        content={msg.content}
-                        onClickFileRef={(fname) => (onClickFileRef ? onClickFileRef(fname) : onOpenRightPanel())}
-                        onClickWikiRef={(title) => {
-                          const found = wikiPages.find((w) => w.title === title);
-                          if (found && onOpenWikiPage) onOpenWikiPage(found.id);
-                        }}
-                        onClickCitation={
-                          onClickCitation
-                            ? (citation, quote) => onClickCitation({ citation, quote })
-                            : undefined
-                        }
-                      />
+                      msg.content.trim() === '（本次回复为空）' ? (
+                        <div
+                          className="telo-empty-reply-card"
+                          role="status"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: '10px 12px',
+                            borderRadius: 10,
+                            background: 'rgba(245, 158, 11, 0.08)',
+                            border: '1px solid rgba(245, 158, 11, 0.28)',
+                            color: 'var(--text-secondary)',
+                            fontSize: 13
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <AlertTriangle size={15} style={{ flexShrink: 0, color: '#d97706' }} />
+                            <span>本次回复为空（模型可能触发安全策略、思考步数耗尽或短暂波动），可尝试换个表述或重新生成。</span>
+                          </div>
+                          {latestAssistantMsg?.id === msg.id && !isStreaming && onRegenerateLast && (
+                            <button
+                              type="button"
+                              className="btn xs"
+                              style={{ flexShrink: 0 }}
+                              onClick={onRegenerateLast}
+                            >
+                              <RefreshCw size={11} />
+                              重新生成
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <MarkdownContent
+                          content={msg.content}
+                          onClickFileRef={(fname) => (onClickFileRef ? onClickFileRef(fname) : onOpenRightPanel())}
+                          onClickWikiRef={(title) => {
+                            const found = wikiPages.find((w) => w.title === title);
+                            if (found && onOpenWikiPage) onOpenWikiPage(found.id);
+                          }}
+                          onClickCitation={
+                            onClickCitation
+                              ? (citation, quote) => onClickCitation({ citation, quote })
+                              : undefined
+                          }
+                        />
+                      )
                     )}
 
                     <KbSourcesBar toolEvents={msg.toolEvents} onClickSource={onClickCitation} />
@@ -1216,10 +1260,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               alreadyConfirmed={hasLaterUserReply || Boolean(confirmedReviewMsgIds[msg.id])}
                               busy={isStreaming}
                               onPreviewFile={handlePreview}
-                              onConfirmNext={(prompt) => {
+                              onConfirmNext={async (prompt) => {
                                 setConfirmedReviewMsgIds((prev) => ({ ...prev, [msg.id]: true }));
                                 stickBottomRef.current = true;
-                                onSendMessage(prompt);
+                                const ok = await onSendMessage(prompt);
+                                if (ok === false) {
+                                  setConfirmedReviewMsgIds((prev) => {
+                                    if (!prev[msg.id]) return prev;
+                                    const next = { ...prev };
+                                    delete next[msg.id];
+                                    return next;
+                                  });
+                                }
                               }}
                               onReviseCurrent={(prefill) => {
                                 if (onPrefillComposer) {
@@ -1418,6 +1470,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           streamingDraft.toolEvents,
                           streamingDraft.delegateTraces
                         )}
+                        startedAt={streamingStartedAt}
                         steps={liveCollabSteps}
                       />
                     );
@@ -1426,48 +1479,64 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               )}
 
               {/* Stream Error Banner */}
-              {streamError && (
-                <div className="stream-error-banner" role="alert">
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
-                    <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
-                    <span>{streamError}</span>
-                  </div>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    {onRegenerateLast && (
+              {streamError && (() => {
+                const isQuotaErr =
+                  streamErrorIsQuota || /(?:额度|配额|上限|429)/.test(streamError);
+                const canRetry =
+                  hasFailedDraft ||
+                  (Boolean(onRetryError || onRegenerateLast) && messages.some((m) => m.role === 'user'));
+                return (
+                  <div className="stream-error-banner" role="alert">
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+                      <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                      <span>
+                        {streamError}
+                        {isQuotaErr ? '（请联系校级管理员扩容或稍后重试）' : ''}
+                      </span>
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      {canRetry && (
+                        <button
+                          type="button"
+                          className="btn xs"
+                          onClick={() => {
+                            if (onRetryError) {
+                              onRetryError();
+                            } else {
+                              onDismissError();
+                              onRegenerateLast?.();
+                            }
+                          }}
+                        >
+                          <RefreshCw size={11} />
+                          重试
+                        </button>
+                      )}
+                      {!isQuotaErr && (
+                        <button
+                          type="button"
+                          className="btn xs"
+                          onClick={() => {
+                            onDismissError();
+                            onOpenProviderSettings();
+                          }}
+                        >
+                          <Settings2 size={11} />
+                          配置服务商
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="btn xs"
-                        onClick={() => {
-                          onDismissError();
-                          onRegenerateLast();
-                        }}
+                        className="icon-btn"
+                        onClick={onDismissError}
+                        aria-label="关闭提示"
                       >
-                        <RefreshCw size={11} />
-                        重试
+                        <X size={14} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn xs"
-                      onClick={() => {
-                        onDismissError();
-                        onOpenProviderSettings();
-                      }}
-                    >
-                      <Settings2 size={11} />
-                      配置服务商
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      onClick={onDismissError}
-                      aria-label="关闭提示"
-                    >
-                      <X size={14} />
-                    </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         )}

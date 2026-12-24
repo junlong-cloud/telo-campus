@@ -46,8 +46,9 @@ import {
   executeRetryDelegationStep,
   listDelegationStepsForScope
 } from './telo-chief-tools.js';
-import type { PiRuntimeManager } from './pi-runtime.js';
+import { getPartialTokenStatsFromError, type PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
+import { sanitizeErrorMessage } from './ssrf.js';
 
 interface ChannelRow {
   id: string;
@@ -875,6 +876,18 @@ export function createChannelsRouter(
       return;
     }
     let pendingReservationId = tokenQuota.reservationId;
+    const releasePendingReservation = () => {
+      if (!pendingReservationId) return;
+      const id = pendingReservationId;
+      pendingReservationId = undefined;
+      try {
+        releaseTokenQuotaReservation(appDb, id);
+      } catch {
+        // Ignore if DB already closed during shutdown
+      }
+    };
+
+    try {
     const parentMessageId = body.parentMessageId ? String(body.parentMessageId).trim() : null;
     const replyToMessageId = body.replyToMessageId ? String(body.replyToMessageId).trim() : null;
     const mentionBotIds = Array.isArray(body.mentionBotIds) ? body.mentionBotIds.map(String) : [];
@@ -936,10 +949,7 @@ export function createChannelsRouter(
         }
       }
       if (lastUserIdx === -1) {
-        if (pendingReservationId) {
-          releaseTokenQuotaReservation(appDb, pendingReservationId);
-          pendingReservationId = undefined;
-        }
+        releasePendingReservation();
         res.status(400).json({ error: '暂无可重新生成的上一条提问' });
         return;
       }
@@ -1097,6 +1107,7 @@ export function createChannelsRouter(
       onAbort: () => {
         runtime.abortSession(runKey);
       },
+      onCleanup: releasePendingReservation,
       execute: async ({ emit, isAborted }) => {
         const botReplies: ChannelMessageDTO[] = [];
         let rollingSummary = row.group_summary || '';
@@ -1107,6 +1118,7 @@ export function createChannelsRouter(
         }
         runSet.add(runKey);
 
+        let lastModelId = settings.defaultModel || 'deepseek-flash';
         try {
           for (let botIdx = 0; botIdx < targets.length; botIdx += 1) {
             const targetBot = targets[botIdx]!;
@@ -1176,6 +1188,7 @@ export function createChannelsRouter(
                 ? body.permission
                 : settings.defaultPermission || 'accept-edits';
             const resolvedModelId = targetBot.model || settings.defaultModel || 'deepseek-flash';
+            lastModelId = resolvedModelId;
             const outcome = await runtime.runSessionTurn({
               user,
               sessionId: runKey,
@@ -1442,11 +1455,30 @@ export function createChannelsRouter(
             messages: botReplies,
             channel: mapChannelRow(appDb, user, refreshed)
           });
-        } finally {
-          if (pendingReservationId) {
-            releaseTokenQuotaReservation(appDb, pendingReservationId);
-            pendingReservationId = undefined;
+        } catch (err) {
+          const partial = getPartialTokenStatsFromError(err);
+          if (partial && partial.promptTokens + partial.completionTokens > 0) {
+            const usagePayload = {
+              tenantId: user.tenantId,
+              userId: user.id,
+              deptId: user.deptId ?? null,
+              majorId: user.majorId ?? null,
+              runId: partial.runId || null,
+              source: 'web_channel',
+              model: partial.model || lastModelId,
+              promptTokens: partial.promptTokens,
+              completionTokens: partial.completionTokens
+            };
+            if (pendingReservationId) {
+              settleTokenQuotaReservation(appDb, pendingReservationId, usagePayload);
+              pendingReservationId = undefined;
+            } else {
+              recordTokenUsageLedger(appDb, usagePayload);
+            }
           }
+          throw err;
+        } finally {
+          releasePendingReservation();
           const currentSet = activeChannelRunKeys.get(row.id);
           if (currentSet) {
             currentSet.delete(runKey);
@@ -1455,6 +1487,12 @@ export function createChannelsRouter(
         }
       }
     });
+    } catch (err) {
+      releasePendingReservation();
+      if (!res.headersSent) {
+        res.status(500).json({ error: sanitizeErrorMessage(err, 220) });
+      }
+    }
   });
 
   return router;
