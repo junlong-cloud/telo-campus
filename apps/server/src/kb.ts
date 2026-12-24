@@ -2890,6 +2890,15 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       .run(name, description, scope, nextVisibility, nextDeptId, nextMajorId, now, existing.id);
     mirrorKbRowById(appDb, existing.id);
 
+    if (scope === 'personal') {
+      const staleGrants = appDb.db
+        .prepare("SELECT id FROM campus_resource_grants WHERE tenant_id = ? AND resource_type = 'kb' AND resource_id = ?")
+        .all(user.tenantId, existing.id) as Array<{ id: string }>;
+      for (const g of staleGrants) {
+        deleteCampusResourceGrantRecord(appDb, user.tenantId, g.id);
+      }
+    }
+
     if (scope === 'shared' && priv?.isDeptAdmin) {
       const actorName = user.displayName || user.username;
       for (const adminDeptId of priv.adminDeptIds) {

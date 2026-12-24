@@ -22,6 +22,7 @@ import {
   canUserAccessScopedResource,
   canUserManageScopedResource,
   getUserOrgContext,
+  isCampusResourceAuthorizedForUser,
   normalizeVisibility,
   resolveAuthorizedResourceScope
 } from './campus-org.js';
@@ -1105,9 +1106,28 @@ export async function testMcpConnectorForUser(
   connectorId: string
 ): Promise<TestMcpConnectorResponse | null> {
   const row = appDb.db
-    .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
-    .get(connectorId, tenantId, userId) as McpConnectorRow | undefined;
+    .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ?')
+    .get(connectorId, tenantId) as McpConnectorRow | undefined;
   if (!row) return null;
+  const uRow = appDb.db
+    .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+    .get(userId, tenantId) as { role?: string } | undefined;
+  const userRef = {
+    id: userId,
+    tenantId,
+    role: (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student'
+  };
+  if (
+    !canUserManageScopedResource(appDb, userRef, {
+      tenantId: row.tenant_id,
+      ownerUserId: row.user_id,
+      visibility: row.visibility,
+      deptId: row.dept_id,
+      majorId: row.major_id
+    })
+  ) {
+    return null;
+  }
 
   const t0 = Date.now();
   const now = new Date().toISOString();
@@ -1119,13 +1139,13 @@ export async function testMcpConnectorForUser(
       .prepare(
         `UPDATE mcp_connectors
          SET status = 'connected', tools_json = ?, last_error = '', last_tested_at = ?, updated_at = ?
-         WHERE id = ? AND tenant_id = ? AND user_id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
-      .run(JSON.stringify(probe.tools), now, now, row.id, tenantId, userId);
+      .run(JSON.stringify(probe.tools), now, now, row.id, tenantId);
 
     const updated = appDb.db
-      .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
-      .get(row.id, tenantId, userId) as unknown as McpConnectorRow;
+      .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ?')
+      .get(row.id, tenantId) as unknown as McpConnectorRow;
     mirrorConnectorRow(appDb, updated);
     const dto = rowToConnectorDto(appDb, updated);
     return {
@@ -1146,13 +1166,13 @@ export async function testMcpConnectorForUser(
       .prepare(
         `UPDATE mcp_connectors
          SET status = 'error', last_error = ?, last_tested_at = ?, updated_at = ?
-         WHERE id = ? AND tenant_id = ? AND user_id = ?`
+         WHERE id = ? AND tenant_id = ?`
       )
-      .run(errMsg.slice(0, 500), now, now, row.id, tenantId, userId);
+      .run(errMsg.slice(0, 500), now, now, row.id, tenantId);
 
     const updated = appDb.db
-      .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ? AND user_id = ?')
-      .get(row.id, tenantId, userId) as unknown as McpConnectorRow;
+      .prepare('SELECT * FROM mcp_connectors WHERE id = ? AND tenant_id = ?')
+      .get(row.id, tenantId) as unknown as McpConnectorRow;
     mirrorConnectorRow(appDb, updated);
     const dto = rowToConnectorDto(appDb, updated);
     return {
@@ -1231,14 +1251,15 @@ export function buildConnectorToolsForUser(
        ORDER BY created_at ASC`
     )
     .all(tenantId, userId) as unknown as McpConnectorRow[];
-  const rows = candidateRows.filter((r) =>
-    canUserAccessScopedResource(appDb, userRef, {
-      tenantId: r.tenant_id,
-      ownerUserId: r.user_id,
-      visibility: r.visibility,
-      deptId: r.dept_id,
-      majorId: r.major_id
-    })
+  const rows = candidateRows.filter(
+    (r) =>
+      canUserAccessScopedResource(appDb, userRef, {
+        tenantId: r.tenant_id,
+        ownerUserId: r.user_id,
+        visibility: r.visibility,
+        deptId: r.dept_id,
+        majorId: r.major_id
+      }) && isCampusResourceAuthorizedForUser(appDb, userRef, 'connector', r.id)
   );
 
   const usedNames = new Set<string>();
@@ -1521,14 +1542,15 @@ export function resolveConfiguredSearchConnector(
     )
     .all(tenantId, userId, userId, userId, userId) as unknown as McpConnectorRow[];
 
-  const rows = candidateRows.filter((r) =>
-    canUserAccessScopedResource(appDb, userRef, {
-      tenantId: r.tenant_id,
-      ownerUserId: r.user_id,
-      visibility: r.visibility,
-      deptId: r.dept_id,
-      majorId: r.major_id
-    })
+  const rows = candidateRows.filter(
+    (r) =>
+      canUserAccessScopedResource(appDb, userRef, {
+        tenantId: r.tenant_id,
+        ownerUserId: r.user_id,
+        visibility: r.visibility,
+        deptId: r.dept_id,
+        majorId: r.major_id
+      }) && isCampusResourceAuthorizedForUser(appDb, userRef, 'connector', r.id)
   );
 
   const extractApiKey = (row: McpConnectorRow): string => {
@@ -1595,14 +1617,15 @@ export function listConnectorsForUser(
     )
     .all(tenantId, userId) as unknown as McpConnectorRow[];
   return candidateRows
-    .filter((r) =>
-      canUserAccessScopedResource(appDb, userRef, {
-        tenantId: r.tenant_id,
-        ownerUserId: r.user_id,
-        visibility: r.visibility,
-        deptId: r.dept_id,
-        majorId: r.major_id
-      })
+    .filter(
+      (r) =>
+        canUserAccessScopedResource(appDb, userRef, {
+          tenantId: r.tenant_id,
+          ownerUserId: r.user_id,
+          visibility: r.visibility,
+          deptId: r.dept_id,
+          majorId: r.major_id
+        }) && isCampusResourceAuthorizedForUser(appDb, userRef, 'connector', r.id)
     )
     .map((r) => rowToConnectorDto(appDb, r));
 }

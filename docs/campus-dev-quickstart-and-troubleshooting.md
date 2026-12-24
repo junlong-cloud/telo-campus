@@ -35,7 +35,7 @@ cp .env.example .env
 
 npm run db:init-mysql -- --verify-idempotent   # 自动建库并做两轮幂等校验（38 张表，0 告警）
 npm run build
-npm run start
+npm run start                                  # 启动时自动轻量加载仓库根目录 .env（命令行/Docker 显式环境变量优先）
 ```
 启动后检查健康状态与管理员数据库对账接口：
 ```bash
@@ -53,7 +53,7 @@ cp .env.example .env    # 务必完成下方「上线前 5 步安全检查」并
 docker compose up -d --build
 docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-campus 健康检查已校验 MySQL 就绪）
 ```
-- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 会自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
+- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 默认将内置 MySQL 端口仅绑定在 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306`（可通过 `MYSQL_BIND_HOST` 显式调整）防止公网暴露，并自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
 - **多实例/隔离联调**：未硬编码 `container_name`，可直接用 `PORT=3199 MYSQL_HOST_PORT=33099 TELO_HOST_DATA_DIR=/tmp/telo-staging docker compose -p telo-staging up -d --build` 在同机起独立验证栈，测完用 `docker compose -p telo-staging down -v --rmi local` 一键回收。
 - **宿主机 WeKnora 连通**：`.env.example` 默认注释 `WEKNORA_BASE_URL`，在 Docker Compose 内自动回退到 `http://host.docker.internal:8080`（已配置 `extra_hosts: host.docker.internal:host-gateway`）；未填 `WEKNORA_API_KEY` 或端口离线时自动安全降级至内建检索。
 
@@ -64,8 +64,8 @@ docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-
 进校部署前请按顺序逐项确认（完整 33 项审计明细见 [docs/reviews/redteam-audit-20261224.md](reviews/redteam-audit-20261224.md)）：
 1. **高熵随机密钥**：生产 `.env` 必须配置 32+ 位随机 `TELO_CAMPUS_SERVICE_KEY`、`TELO_CAMPUS_SSO_SECRET` 与 64 位十六进制 `TELO_MASTER_KEY`；`replace_with_*` / `change_me*` / `< 16` 位占位串会被 `isStrongConfiguredSecret` 自动拒绝。
 2. **初始强口令与首次改密**：首次初始化空库前务必配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（MySQL 或 `NODE_ENV=production` 未配置弱口令或配置过短口令时，启动会打印明确安全告警），首次登录后在管理后台复核或改密。
-3. **CORS、iframe 白名单与跨站 Cookie**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`），开启 HTTPS 反代并透传 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）；若若依与 Telo-Campus 跨站通过 HTTPS `<iframe>` 嵌入，**务必配置 `TELO_COOKIE_SAMESITE=none`**（服务端自动强制 `SameSite=None; Secure`）。
-4. **私网回调与服务头提权收口**：保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`（默认禁止 `X-Campus-Role: admin` 服务头提权）；仅在若依确实需要内网 Webhook 回调时设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1`（仅开放 RFC1918 校内私网段，云元数据 `169.254.169.254`/`100.100.100.200` 与本机回环永远硬拦截，且禁用重定向）。
+3. **CORS、iframe 白名单与跨站 Cookie**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`，`TELO_FRAME_ANCESTORS` 支持 `https://*.campus.edu.cn` 通配子域；两者均会自动剔除尾斜杠并在格式非法时打印告警日志），开启 HTTPS 反代并透传 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）；若若依与 Telo-Campus 跨站通过 HTTPS `<iframe>` 嵌入，**务必配置 `TELO_COOKIE_SAMESITE=none`**（服务端自动强制 `SameSite=None; Secure`）。
+4. **私网回调白名单与服务头提权收口**：保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`（默认禁止 `X-Campus-Role: admin` 服务头提权）；若依需要内网 Webhook 回调时设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1` 并建议配置 `TELO_ALLOWED_CALLBACK_HOSTS` 精确收窄允许回调的主机/域名白名单（如 `ruoyi.campus.edu.cn,10.0.0.12`；云元数据 `169.254.169.254`/`100.100.100.200` 与本机回环永远硬拦截，且禁用重定向）。
 5. **外部 WeKnora 历史库隔离**：将所有不希望被 Telo-Campus 展示或删改的外部 WeKnora 知识库 UUID 配入 `TELO_PROTECTED_EXTERNAL_KB_IDS`（逗号分隔，大小写不敏感）。
 
 ---

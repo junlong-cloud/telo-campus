@@ -20,6 +20,7 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import {
   ensureBotDefaultWorkspaceForUser,
   ensureTenantDefaultBots,
@@ -1267,7 +1268,11 @@ export function createChannelsRouter(
             ) {
               linkedTaskSessionId = newId('sess');
               linkedTaskAssistantMsgId = newId('msg');
-              const taskTitle = `[任务 · ${targetBot.name}] ${content.replace(/\s+/g, ' ').slice(0, 26)}`;
+              const taskTitle = `[任务 · ${targetBot.name}] ${content.replace(/\s+/g, ' ').slice(0, 26)}`.slice(0, 200);
+              const taskModel = outcome.model || settings.defaultModel || 'deepseek-flash';
+              const taskThinking = settings.thinkingLevel || 'default';
+              const taskKbIdsJson = JSON.stringify(Array.from(new Set([...channelKbIds, ...targetBot.kbIds])));
+              const taskExpertId = targetBot.roleAssetSlug ? targetBot.slug : null;
               appDb.db
                 .prepare(
                   `INSERT INTO chat_sessions
@@ -1280,13 +1285,30 @@ export function createChannelsRouter(
                   user.id,
                   effectiveProjectId,
                   taskTitle,
-                  outcome.model || settings.defaultModel || 'deepseek-flash',
-                  settings.thinkingLevel || 'default',
-                  JSON.stringify(Array.from(new Set([...channelKbIds, ...targetBot.kbIds]))),
-                  targetBot.roleAssetSlug ? targetBot.slug : null,
+                  taskModel,
+                  taskThinking,
+                  taskKbIdsJson,
+                  taskExpertId,
                   now,
                   doneAt
                 );
+              mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+                id: linkedTaskSessionId,
+                tenant_id: user.tenantId,
+                user_id: user.id,
+                project_id: effectiveProjectId,
+                title: taskTitle,
+                mode: 'agent',
+                permission: 'accept-edits',
+                model: taskModel,
+                thinking_level: taskThinking,
+                selected_kb_ids_json: taskKbIdsJson,
+                selected_expert_id: taskExpertId,
+                pinned: 0,
+                archived: 0,
+                created_at: now,
+                updated_at: doneAt
+              });
               appDb.db
                 .prepare(
                   `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)

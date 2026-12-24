@@ -361,6 +361,26 @@ const TABLE_KEY_COLUMNS: Record<string, string[]> = {
   kb_access_grants: ['kb_id']
 };
 
+export function buildSafeDeleteByIdSql(
+  table: string,
+  id: string,
+  tenantId?: string
+): { sql: string; params: Array<string | number | null> } {
+  if (!ALLOWED_MIRROR_TABLES.has(table)) {
+    throw new Error(`Unsupported MySQL mirror table: ${table}`);
+  }
+  const pkCol = TABLE_KEY_COLUMNS[table]?.[0] ?? 'id';
+  if (!SAFE_IDENT_RE.test(pkCol)) {
+    throw new Error(`Unsupported MySQL mirror key column: ${pkCol}`);
+  }
+  const useTenantFilter = Boolean(tenantId && pkCol !== 'tenant_id');
+  const sql = useTenantFilter
+    ? `DELETE FROM \`${table}\` WHERE \`${pkCol}\` = ? AND \`tenant_id\` = ?`
+    : `DELETE FROM \`${table}\` WHERE \`${pkCol}\` = ?`;
+  const params = useTenantFilter ? [id, tenantId!] : [id];
+  return { sql, params };
+}
+
 export function buildSafeUpsertSql(
   table: string,
   row: Record<string, string | number | null>,
@@ -696,14 +716,8 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
     },
 
     async deleteById(table, id, tenantId, conn) {
-      if (!ALLOWED_MIRROR_TABLES.has(table)) {
-        throw new Error(`Unsupported MySQL mirror table: ${table}`);
-      }
+      const { sql, params } = buildSafeDeleteByIdSql(table, id, tenantId);
       const executor = conn ?? pool;
-      const sql = tenantId
-        ? `DELETE FROM \`${table}\` WHERE \`id\` = ? AND \`tenant_id\` = ?`
-        : `DELETE FROM \`${table}\` WHERE \`id\` = ?`;
-      const params = tenantId ? [id, tenantId] : [id];
       const [res] = await executor.execute<ResultSetHeader>(sql, params);
       return Number(res.affectedRows ?? 0);
     },

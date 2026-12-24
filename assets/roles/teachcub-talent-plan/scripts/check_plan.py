@@ -18,12 +18,18 @@
 """
 import argparse
 import csv
+from decimal import Decimal, InvalidOperation
 import json
 import os
 import re
 import sys
 import zipfile
 import xml.etree.ElementTree as ET
+
+
+class InputError(Exception):
+    """输入文件缺失、格式损坏、缺列或参数非法（统一返回退出码 2）。"""
+    pass
 
 # 高职专科默认换算口径（100% 保持向后兼容）
 DEFAULT_HOURS_PER_CREDIT = 16.0
@@ -123,12 +129,45 @@ def _strip_ns(tag):
     return tag.split("}", 1)[1] if "}" in tag else tag
 
 
+def _normalize_xlsx_numeric_text(raw_val):
+    """规范化 stdlib-zipxml 数值单元格：去除 .0 并展开合法科学计数法（异常值保留原文本）。"""
+    s = raw_val.strip()
+    if not s:
+        return ""
+    try:
+        d = Decimal(s)
+        if not d.is_finite():
+            return raw_val
+        if abs(d.adjusted()) > 30:
+            return raw_val
+        d = d.normalize()
+        text = format(d, "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        if text == "-0":
+            text = "0"
+        return text
+    except (InvalidOperation, ValueError):
+        return raw_val
+
+
+def _parse_cell_ref(cell_ref):
+    m = re.fullmatch(r"([A-Za-z]+)(\d+)", cell_ref.strip())
+    if not m:
+        return None
+    return int(m.group(2)), _col_letters_to_index(m.group(1).upper())
+
+
 def read_xlsx_stdlib(path, sheet=None):
-    """纯标准库 zipfile + xml.etree.ElementTree 只读解析 .xlsx（零第三方依赖）。"""
-    with zipfile.ZipFile(path, "r") as zf:
+    """纯标准库 zipfile + xml.etree.ElementTree 只读解析 .xlsx（零第三方依赖，含合并单元格展开）。"""
+    try:
+        zf = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise InputError(f"无法打开 .xlsx 文件（压缩包已损坏或非标准 xlsx）：{os.path.basename(path)} ({exc})")
+    with zf:
         names = set(zf.namelist())
         if "xl/workbook.xml" not in names:
-            raise SystemExit(f"无效的 .xlsx 文件（缺少 xl/workbook.xml）：{path}")
+            raise InputError(f"无效的 .xlsx 文件（缺少 xl/workbook.xml）：{os.path.basename(path)}")
 
         wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
         rel_map = {}
@@ -161,7 +200,7 @@ def read_xlsx_stdlib(path, sheet=None):
                     sheets.append((sname, zpath))
 
         if not sheets:
-            raise SystemExit(f"工作簿内没有工作表：{path}")
+            raise InputError(f"工作簿内没有工作表：{os.path.basename(path)}")
 
         target_path = None
         if sheet:
@@ -171,12 +210,12 @@ def read_xlsx_stdlib(path, sheet=None):
                     break
             if target_path is None:
                 avail = "、".join(s for s, _ in sheets)
-                raise SystemExit(f"未找到指定工作表『{sheet}』（可用工作表：{avail}）。")
+                raise InputError(f"未找到指定工作表『{sheet}』（可用工作表：{avail}）。")
         else:
             target_path = sheets[0][1]
 
         if target_path not in names:
-            raise SystemExit(f"无法读取工作表数据：{target_path}")
+            raise InputError(f"无法读取工作表数据：{target_path}")
 
         shared_strings = []
         if "xl/sharedStrings.xml" in names:
@@ -229,9 +268,36 @@ def read_xlsx_stdlib(path, sheet=None):
                 else:
                     v_el = next((ch for ch in c_el if _strip_ns(ch.tag) == "v"), None)
                     if v_el is not None and v_el.text is not None:
-                        val = v_el.text
+                        val = _normalize_xlsx_numeric_text(v_el.text) if ctype in ("", "n") else v_el.text
                 cells[col_idx] = val
             row_map[r_num] = cells
+
+        # 完整解析 <mergeCells> 并回填合并区域值（防止纵向合并的课程类别/课程性质从第 2 行起丢失）
+        for el in ws_root.iter():
+            if _strip_ns(el.tag) != "mergeCell":
+                continue
+            ref = el.attrib.get("ref", "")
+            if ":" not in ref:
+                continue
+            start_ref, end_ref = ref.split(":", 1)
+            start_pos = _parse_cell_ref(start_ref)
+            end_pos = _parse_cell_ref(end_ref)
+            if not start_pos or not end_pos:
+                continue
+            r1, c1 = start_pos
+            r2, c2 = end_pos
+            if r1 > r2 or c1 > c2 or (r2 - r1 + 1) * (c2 - c1 + 1) > 100000:
+                continue
+            top_val = row_map.get(r1, {}).get(c1, "")
+            if top_val == "":
+                continue
+            max_row = max(max_row, r2)
+            max_col = max(max_col, c2 + 1)
+            for rr in range(r1, r2 + 1):
+                rcells = row_map.setdefault(rr, {})
+                for cc in range(c1, c2 + 1):
+                    if cc not in rcells or rcells[cc] == "":
+                        rcells[cc] = top_val
 
         raw = []
         for r_idx in range(1, max_row + 1):
@@ -247,12 +313,36 @@ def read_rows(path, sheet=None, force_stdlib_xlsx=False):
         if not force_stdlib_xlsx:
             try:
                 from openpyxl import load_workbook
-                wb = load_workbook(path, data_only=True, read_only=True)
+                wb = load_workbook(path, data_only=True, read_only=False)
+                if sheet and sheet not in wb.sheetnames:
+                    avail = "、".join(wb.sheetnames)
+                    wb.close()
+                    raise InputError(f"未找到指定工作表『{sheet}』（可用工作表：{avail}）。")
                 ws = wb[sheet] if sheet else wb[wb.sheetnames[0]]
                 raw = [list(r) for r in ws.iter_rows(values_only=True)]
+                for rng in ws.merged_cells.ranges:
+                    r1, c1, r2, c2 = rng.min_row, rng.min_col, rng.max_row, rng.max_col
+                    if (r2 - r1 + 1) * (c2 - c1 + 1) > 100000:
+                        continue
+                    if r1 - 1 >= len(raw) or c1 - 1 >= len(raw[r1 - 1]):
+                        continue
+                    top_val = raw[r1 - 1][c1 - 1]
+                    if top_val is None or str(top_val).strip() == "":
+                        continue
+                    for rr in range(r1 - 1, min(r2, len(raw))):
+                        row_list = raw[rr]
+                        if len(row_list) < c2:
+                            row_list.extend([None] * (c2 - len(row_list)))
+                        for cc in range(c1 - 1, c2):
+                            if row_list[cc] is None or str(row_list[cc]).strip() == "":
+                                row_list[cc] = top_val
                 wb.close()
             except ImportError:
                 raw = None
+            except InputError:
+                raise
+            except Exception as exc:
+                raise InputError(f"无法读取 .xlsx 文件：{os.path.basename(path)} ({exc})")
         if raw is None:
             raw = read_xlsx_stdlib(path, sheet=sheet)
     else:
@@ -266,12 +356,12 @@ def read_rows(path, sheet=None, force_stdlib_xlsx=False):
             hdr_idx = i
             break
     if hdr_idx is None:
-        raise SystemExit("未找到表头行（需含『课程名称』列）。请检查文件或加 --sheet 指定工作表。")
+        raise InputError("未找到表头行（需含『课程名称』列）。请检查文件或加 --sheet 指定工作表。")
 
     header = [norm(c) for c in raw[hdr_idx]]
     missing = [c for c in REQUIRED_COLS if c not in header]
     if missing:
-        raise SystemExit(f"缺少必需列：{'、'.join(missing)}")
+        raise InputError(f"缺少必需列：{'、'.join(missing)}")
 
     rows, skipped = [], 0
     for offset, r in enumerate(raw[hdr_idx + 1:], start=hdr_idx + 2):
@@ -279,7 +369,7 @@ def read_rows(path, sheet=None, force_stdlib_xlsx=False):
             continue
         rec = {header[i]: (r[i] if i < len(r) else "") for i in range(len(header))}
         name = norm(rec.get("课程名称", ""))
-        if not name or name in ("合计", "小计", "总计") or name.startswith("注"):
+        if not name or name in ("合计", "小计", "总计") or bool(re.match(r"^注[：:\s\d（(]", name)):
             skipped += 1
             continue
         rec["_row_num"] = offset
@@ -294,7 +384,7 @@ def normalize_major_prefix(prefix):
     if p.startswith("BK"):
         p = p[2:]
     if not re.fullmatch(r"\d{4}", p):
-        raise SystemExit(f"--major-prefix 参数格式错误（应为 4 位院系+专业码，如 0401 或 BK0401）：{prefix}")
+        raise InputError(f"--major-prefix 参数格式错误（应为 4 位院系+专业码，如 0401 或 BK0401）：{prefix}")
     return p
 
 
@@ -1106,12 +1196,16 @@ def main():
         print(f"文件不存在：{args.path}", file=sys.stderr)
         return 2
 
-    rows, skipped, header = read_rows(args.path, args.sheet, force_stdlib_xlsx=args.stdlib_xlsx)
-    if not rows:
-        print("没有读到有效课程行。", file=sys.stderr)
+    try:
+        rows, skipped, header = read_rows(args.path, args.sheet, force_stdlib_xlsx=args.stdlib_xlsx)
+        if not rows:
+            print("没有读到有效课程行。", file=sys.stderr)
+            return 2
+        res = analyze(rows, args, header=header)
+    except (InputError, zipfile.BadZipFile, ET.ParseError, OSError, ValueError) as exc:
+        print(f"输入错误：{exc}", file=sys.stderr)
         return 2
 
-    res = analyze(rows, args, header=header)
     res["summary"]["skipped_rows"] = skipped
     md = render_md(res, args.path)
 

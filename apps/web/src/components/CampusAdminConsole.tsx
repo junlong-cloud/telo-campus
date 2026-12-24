@@ -797,6 +797,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                     <th>所属院系</th>
                     <th>所属专业</th>
                     <th>组织角色</th>
+                    <th style={{ textAlign: 'right' }}>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -806,6 +807,20 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                       <td>{mem.deptName || '—'}</td>
                       <td>{mem.majorName || '—'}</td>
                       <td><code>{mem.orgRole}</code></td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="移除归属"
+                          onClick={() => {
+                            const label = mem.displayName || mem.username || mem.userId;
+                            if (!window.confirm(`确认移除成员「${label}」的该条院系/专业归属？`)) return;
+                            void runAction(() => api.deleteCampusOrgMember(mem.id), '已移除成员归属', '移除成员归属失败');
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>

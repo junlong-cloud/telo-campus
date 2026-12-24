@@ -1,8 +1,9 @@
 -- ============================================================================
 -- Telo-Campus v0.19 Production Schema (MySQL 8.0+ / Dameng Compatible)
 -- Engine: InnoDB | Charset: utf8mb4_unicode_ci
--- Idempotent: every statement is CREATE TABLE IF NOT EXISTS; column/index drift on
--- existing tables is reconciled by mysql-adapter.ts ensureSchema() (ADD COLUMN / ADD INDEX).
+-- Idempotent: every statement is CREATE TABLE IF NOT EXISTS (safe to re-run via
+-- mysql-adapter.ts ensureSchema() with 0 non-benign warnings; schema changes on
+-- pre-existing production tables should be applied via explicit ALTER migrations).
 -- Integer columns avoid display width (MySQL 8.0.17+ deprecation warning 1681).
 -- ============================================================================
 

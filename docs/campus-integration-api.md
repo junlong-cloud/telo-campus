@@ -41,12 +41,15 @@ TELO_CAMPUS_ALLOW_HEADER_ADMIN=0      # 默认禁止 X-Campus-Role: admin 服务
 
 # CORS、iframe 嵌入白名单与 Cookie 安全属性
 TELO_ALLOWED_ORIGINS=https://ruoyi.campus.edu.cn
-TELO_FRAME_ANCESTORS=https://ruoyi.campus.edu.cn
+TELO_FRAME_ANCESTORS=https://ruoyi.campus.edu.cn   # 支持 https://*.campus.edu.cn 通配子域，自动剔除尾斜杠
 TELO_COOKIE_SECURE=1
 TELO_COOKIE_SAMESITE=none             # 跨站 HTTPS iframe 嵌入若依必配 none（自动强制 Secure）；同站或本地 HTTP 开发保持默认 lax
 
 # 开放任务回调与并发预占配置
 TELO_ALLOW_PRIVATE_CALLBACKS=1        # 仅放行 RFC1918 校内网段；云元数据与本机回环永久硬拦截，Webhook 禁重定向
+TELO_ALLOWED_CALLBACK_HOSTS=          # 可选回调主机/域名白名单（逗号分隔，支持精确主机、.domain、*.domain）；配置后仅放行命中主机
+TELO_MAX_CONCURRENT_CAMPUS_TASKS=50   # 全局最大并发开放任务数（默认 50，范围 1–500）
+TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER=5 # 单用户最大并发开放任务数（默认 5，范围 1–20）
 TELO_QUOTA_RESERVE_TOKENS=2000        # SQLite 默认 2000 / CampusMysqlRepository 默认 256，结算多退少补
 
 # 可选：Office 双层视觉质检 Layer B 渲染器与 WeKnora 外部保护库
@@ -154,10 +157,10 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
   }'
 ```
 
-- 成功返回 `202 Accepted` 及初始 `task` 对象（含 `taskId`）；单用户并发上限 5，全局默认上限 50（`TELO_MAX_CONCURRENT_CAMPUS_TASKS`）。
-- 并发配额拦截：提交时立即执行原子在途预占（`token_quota_reservations`），超限直接返回 `429 Too Many Requests` 并写入 `ai_audit_logs`；非校级管理员禁止伪造他人院系/专业 `deptId`/`majorId`，且强制校验技能与 Bot 授权范围。
+- 成功返回 `202 Accepted` 及初始 `task` 对象（含 `taskId`）；单用户并发上限默认 5（`TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`，范围 1–20），全局并发上限默认 50（`TELO_MAX_CONCURRENT_CAMPUS_TASKS`，范围 1–500）。
+- 并发配额拦截：提交时立即执行原子在途预占（`token_quota_reservations`），超限直接返回 `429 Too Many Requests` 并写入 `ai_audit_logs`；非校级管理员禁止伪造他人院系/专业 `deptId`/`majorId`，且强制校验技能、Bot 与模型授权范围。
 - 知识库鉴权与跨阶段保留：传入的 `selectedKbIds` 会严格按当前用户的可访问知识库与 `TELO_PROTECTED_EXTERNAL_KB_IDS` 过滤，无权或受保护外部库 ID 会被静默剥离（不泄漏他人私库存在性）；校验后的 `selectedKbIds` 会随任务持久化，在 `/confirm` 阶段续跑与 `/retry` 重试时自动还原（`/confirm` 也支持传入新的 `selectedKbIds` 按需覆盖并重新鉴权）。
-- 回调 SSRF 防护：提交时即校验 `callbackUrl`（非法返回 `400`）；`TELO_ALLOW_PRIVATE_CALLBACKS=1` 仅放行 RFC1918 校内网段，云元数据与本机回环永远硬拦截，推送严格禁用重定向（`maxRedirects: 0`）。
+- 回调 SSRF 防护：提交时即校验 `callbackUrl`（非法返回 `400`）；`TELO_ALLOW_PRIVATE_CALLBACKS=1` 仅放行 RFC1918 校内网段，可叠加 `TELO_ALLOWED_CALLBACK_HOSTS` 进一步收窄回调主机白名单；云元数据与本机回环永远硬拦截，推送严格禁用重定向（`maxRedirects: 0`）；非管理员读取 `callback_failed` 日志时自动隐去内网 IP/端口与底层网络异常细节。
 
 ### 2. 查询任务列表与详情：`GET /api/v1/tasks` & `GET /api/v1/tasks/:taskId`
 

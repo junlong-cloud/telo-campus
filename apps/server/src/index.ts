@@ -1,3 +1,4 @@
+import './load-env.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from './app.js';
@@ -51,14 +52,16 @@ async function gracefulShutdown(signal?: string) {
         resolve();
       }
     });
-    await bundle.closeAsync(5_000);
+    // 1. Drain in-flight HTTP requests first while SQLite & MySQL pools remain open
     await Promise.race([
       serverClosed,
       new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, 1_500);
+        const t = setTimeout(resolve, 3_000);
         t.unref?.();
       })
     ]);
+    // 2. Then stop background services, flush MySQL mirror queue, and close SQLite
+    await bundle.closeAsync(4_000);
   } catch (err) {
     console.error('[Telo-Campus Server] 优雅停机收尾异常:', err);
   } finally {

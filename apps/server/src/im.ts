@@ -17,6 +17,7 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { maskApiKey, newId } from './crypto.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 import type { WeChatILinkManager } from './wechat-ilink.js';
 import { canUserIdAccessProject } from './files.js';
@@ -571,6 +572,8 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         : null;
 
     try {
+      const imSessionTitle = `[IM·${row.name}] ${text.slice(0, 22)}`.slice(0, 200);
+      const imKbIdsJson = JSON.stringify(selectedKbIds);
       appDb.db
         .prepare(
           `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
@@ -581,13 +584,30 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
           row.tenant_id,
           row.user_id,
           safeProjectId,
-          `[IM·${row.name}] ${text.slice(0, 22)}`,
+          imSessionTitle,
           modelId,
-          JSON.stringify(selectedKbIds),
+          imKbIdsJson,
           row.expert_id,
           now,
           now
         );
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+        id: sessionId,
+        tenant_id: row.tenant_id,
+        user_id: row.user_id,
+        project_id: safeProjectId,
+        title: imSessionTitle,
+        mode: 'agent',
+        permission: 'accept-edits',
+        model: modelId,
+        thinking_level: 'default',
+        selected_kb_ids_json: imKbIdsJson,
+        selected_expert_id: row.expert_id ?? null,
+        pinned: 0,
+        archived: 0,
+        created_at: now,
+        updated_at: now
+      });
 
       appDb.db
         .prepare(
@@ -1045,6 +1065,8 @@ export function createImRouter(
 
     let outcome;
     try {
+      const testSessionTitle = `[IM测试·${existing.name}]`.slice(0, 200);
+      const testKbIdsJson = JSON.stringify(selectedKbIds);
       appDb.db
         .prepare(
           `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
@@ -1055,13 +1077,30 @@ export function createImRouter(
           user.tenantId,
           user.id,
           safeProjectId,
-          `[IM测试·${existing.name}]`,
+          testSessionTitle,
           modelId,
-          JSON.stringify(selectedKbIds),
+          testKbIdsJson,
           existing.expert_id,
           now,
           now
         );
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+        id: sessionId,
+        tenant_id: user.tenantId,
+        user_id: user.id,
+        project_id: safeProjectId,
+        title: testSessionTitle,
+        mode: 'agent',
+        permission: 'accept-edits',
+        model: modelId,
+        thinking_level: 'default',
+        selected_kb_ids_json: testKbIdsJson,
+        selected_expert_id: existing.expert_id ?? null,
+        pinned: 0,
+        archived: 0,
+        created_at: now,
+        updated_at: now
+      });
 
       appDb.db
         .prepare(

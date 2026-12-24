@@ -134,11 +134,15 @@ public final class TeloWebhookVerifier {
         } catch (NumberFormatException e) {
             return VerifyResult.fail("X-Telo-Timestamp 不是合法的 Unix 秒级时间戳");
         }
+        if (parsedTs <= 0L) {
+            return VerifyResult.fail("X-Telo-Timestamp 必须为正整数 Unix 秒级时间戳");
+        }
 
         long allowedSkew = Math.max(1L, maxSkewSeconds);
-        long skew = Math.abs(nowEpochSeconds - parsedTs);
-        if (skew > allowedSkew) {
-            return VerifyResult.fail("Webhook 时间戳超出防重放窗口（偏差 " + skew + "s > " + allowedSkew + "s）");
+        long minAllowed = nowEpochSeconds > Long.MIN_VALUE + allowedSkew ? nowEpochSeconds - allowedSkew : Long.MIN_VALUE;
+        long maxAllowed = nowEpochSeconds < Long.MAX_VALUE - allowedSkew ? nowEpochSeconds + allowedSkew : Long.MAX_VALUE;
+        if (parsedTs < minAllowed || parsedTs > maxAllowed) {
+            return VerifyResult.fail("Webhook 时间戳超出防重放窗口（允许偏差 ±" + allowedSkew + "s）");
         }
 
         String provided = signatureHeader.trim().toLowerCase(Locale.ROOT);

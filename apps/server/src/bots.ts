@@ -45,7 +45,7 @@ import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-ad
 
 const BUILTIN_PROMPT_VERSION = 19;
 
-interface BotRow {
+export interface BotRow {
   id: string;
   tenant_id: string;
   slug: string;
@@ -1491,6 +1491,7 @@ export function ensureBotDefaultWorkspaceForUser(
 
   const projectId = newId('proj');
   const projectName = `${bot.name} · 工作区`;
+  const projectDesc = `${bot.name} 的默认专属工作区，存放未指定项目时生成的文稿、表格、演示稿与网页产物。`;
   const now = new Date().toISOString();
   appDb.db
     .prepare(
@@ -1502,10 +1503,26 @@ export function ensureBotDefaultWorkspaceForUser(
       user.tenantId,
       user.id,
       projectName,
-      `${bot.name} 的默认专属工作区，存放未指定项目时生成的文稿、表格、演示稿与网页产物。`,
+      projectDesc,
       bot.id,
       now
     );
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'projects', {
+    id: projectId,
+    tenant_id: user.tenantId,
+    user_id: user.id,
+    group_id: null,
+    name: projectName,
+    description: projectDesc,
+    is_bot_workspace: 1,
+    owner_bot_id: bot.id,
+    local_path: null,
+    pinned: 0,
+    visibility: 'private',
+    dept_id: null,
+    major_id: null,
+    created_at: now
+  });
 
   return { projectId, projectName, created: true };
 }
@@ -1564,7 +1581,7 @@ export function getAccessibleBotForUser(
   return visible.find((b) => b.id === target || b.slug === target) ?? null;
 }
 
-function canUserMutateBotRow(appDb: AppDatabase, user: UserDTO, raw: BotRow): boolean {
+export function canUserMutateBotRow(appDb: AppDatabase, user: UserDTO, raw: BotRow): boolean {
   if (raw.tenant_id !== user.tenantId) return false;
   if (user.role === 'admin') return true;
   if (raw.is_builtin || !raw.created_by) return false;
@@ -1685,17 +1702,26 @@ export function installBotTeamForUser(
   const reused: BotDTO[] = [];
 
   for (const m of seed.memberSlugs) {
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, m.slug);
-    if (!bot) continue;
-    if (bot.installed) {
-      reused.push(bot);
+    if (user.role === 'admin') {
+      const bot = getBotByIdOrSlug(appDb, user.tenantId, m.slug);
+      if (!bot) continue;
+      if (bot.installed && bot.enabled) {
+        reused.push(bot);
+      } else {
+        appDb.db
+          .prepare('UPDATE bots SET installed = 1, enabled = 1, updated_at = ? WHERE id = ? AND tenant_id = ?')
+          .run(now, bot.id, user.tenantId);
+        mirrorBotRowById(appDb, bot.id);
+        const refreshed = getBotByIdOrSlug(appDb, user.tenantId, bot.id);
+        if (refreshed) installedNow.push(refreshed);
+      }
     } else {
-      appDb.db
-        .prepare('UPDATE bots SET installed = 1, enabled = 1, updated_at = ? WHERE id = ?')
-        .run(now, bot.id);
-      mirrorBotRowById(appDb, bot.id);
-      const refreshed = getBotByIdOrSlug(appDb, user.tenantId, bot.id);
-      if (refreshed) installedNow.push(refreshed);
+      // Non-admin users MUST NOT mutate tenant-wide bots.installed / bots.enabled switches;
+      // only reuse bots that are already enabled, installed, visible and authorized for the caller.
+      const bot = getAccessibleBotForUser(appDb, user, m.slug);
+      if (bot && bot.installed && bot.enabled) {
+        reused.push(bot);
+      }
     }
   }
 

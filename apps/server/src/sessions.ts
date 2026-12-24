@@ -26,6 +26,7 @@ import type { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
 import { getTenantGovernance, getUserPolicyRow, getUserTodayMessageCount } from './admin.js';
 import {
+  isCampusResourceAuthorizedForUser,
   recordAiAuditLog,
   releaseTokenQuotaReservation,
   reserveTokenQuotaForUser,
@@ -236,6 +237,26 @@ export function createSessionsRouter(
       .get(sessionId, tenantId, userId) as SessionRow | undefined;
   }
 
+  function mirrorSessionRow(row: SessionRow): void {
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+      id: row.id,
+      tenant_id: row.tenant_id,
+      user_id: row.user_id,
+      project_id: row.project_id ?? null,
+      title: row.title,
+      mode: row.mode,
+      permission: row.permission,
+      model: row.model,
+      thinking_level: row.thinking_level,
+      selected_kb_ids_json: row.selected_kb_ids_json || '[]',
+      selected_expert_id: row.selected_expert_id ?? null,
+      pinned: row.pinned ? 1 : 0,
+      archived: row.archived ? 1 : 0,
+      created_at: row.created_at,
+      updated_at: row.updated_at
+    });
+  }
+
   router.get('/sessions/active-runs', (req: AuthedRequest, res) => {
     const user = req.authUser!;
     res.json({ runs: runManager.listActiveRunsForUser(user.tenantId, user.id, 'session') });
@@ -286,10 +307,14 @@ export function createSessionsRouter(
 
     const id = newId('sess');
     const now = new Date().toISOString();
-    const title = (body.title || '').trim() || '新建任务';
+    const title = ((body.title || '').trim() || '新建任务').slice(0, 200);
     const mode = body.mode || settings.defaultMode;
     const permission = body.permission || settings.defaultPermission;
     const model = body.model || settings.defaultModel;
+    if (body.model && !isCampusResourceAuthorizedForUser(appDb, user, 'model', body.model)) {
+      res.status(403).json({ error: '所选模型未向您所在院系或专业分发授权' });
+      return;
+    }
     const thinkingLevel = body.thinkingLevel || settings.thinkingLevel;
 
     appDb.db
@@ -301,23 +326,7 @@ export function createSessionsRouter(
       .run(id, user.tenantId, user.id, projectId, title, mode, permission, model, thinkingLevel, now, now);
 
     const created = loadSessionRow(user.tenantId, user.id, id)!;
-    mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
-      id: created.id,
-      tenant_id: created.tenant_id,
-      user_id: created.user_id,
-      project_id: created.project_id ?? null,
-      title: created.title,
-      mode: created.mode,
-      permission: created.permission,
-      model: created.model,
-      thinking_level: created.thinking_level,
-      selected_kb_ids_json: created.selected_kb_ids_json || '[]',
-      selected_expert_id: created.selected_expert_id ?? null,
-      pinned: created.pinned ? 1 : 0,
-      archived: created.archived ? 1 : 0,
-      created_at: created.created_at,
-      updated_at: created.updated_at
-    });
+    mirrorSessionRow(created);
     res.status(201).json({ session: mapSession(created) });
   });
 
@@ -352,7 +361,7 @@ export function createSessionsRouter(
     }
 
     const body = (req.body || {}) as UpdateSessionRequest;
-    const title = body.title !== undefined ? body.title.trim() || row.title : row.title;
+    const title = (body.title !== undefined ? body.title.trim() || row.title : row.title).slice(0, 200);
     const projectId = body.projectId !== undefined ? body.projectId : row.project_id;
     if (projectId) {
       const owned = appDb.db
@@ -365,6 +374,10 @@ export function createSessionsRouter(
     }
     const mode = body.mode ?? row.mode;
     const permission = body.permission ?? row.permission;
+    if (body.model !== undefined && body.model && !isCampusResourceAuthorizedForUser(appDb, user, 'model', body.model)) {
+      res.status(403).json({ error: '所选模型未向您所在院系或专业分发授权' });
+      return;
+    }
     const model = body.model ?? row.model;
     const thinkingLevel = body.thinkingLevel ?? row.thinking_level;
     const kbJson = body.selectedKbIds !== undefined ? JSON.stringify(body.selectedKbIds) : row.selected_kb_ids_json;
@@ -421,23 +434,7 @@ export function createSessionsRouter(
       );
 
     const updated = loadSessionRow(user.tenantId, user.id, row.id)!;
-    mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
-      id: updated.id,
-      tenant_id: updated.tenant_id,
-      user_id: updated.user_id,
-      project_id: updated.project_id ?? null,
-      title: updated.title,
-      mode: updated.mode,
-      permission: updated.permission,
-      model: updated.model,
-      thinking_level: updated.thinking_level,
-      selected_kb_ids_json: updated.selected_kb_ids_json || '[]',
-      selected_expert_id: updated.selected_expert_id ?? null,
-      pinned: updated.pinned ? 1 : 0,
-      archived: updated.archived ? 1 : 0,
-      created_at: updated.created_at,
-      updated_at: updated.updated_at
-    });
+    mirrorSessionRow(updated);
     res.json({ session: mapSession(updated) });
   });
 
@@ -580,6 +577,8 @@ export function createSessionsRouter(
     appDb.db
       .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
       .run(new Date().toISOString(), row.id);
+    const compactedRow = loadSessionRow(user.tenantId, user.id, row.id);
+    if (compactedRow) mirrorSessionRow(compactedRow);
 
     res.json({
       ok: true,
@@ -727,6 +726,8 @@ export function createSessionsRouter(
       appDb.db
         .prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?')
         .run(now, row.id);
+      const touchedRow = loadSessionRow(user.tenantId, user.id, row.id);
+      if (touchedRow) mirrorSessionRow(touchedRow);
 
       userMsg = {
         id: userMsgId,
@@ -764,7 +765,7 @@ export function createSessionsRouter(
                   originalTitle === '新建任务'
                     ? extractSessionPreviewText(content).slice(0, 18) || originalTitle
                     : originalTitle;
-                const resolvedTitle = (smartTitle || fallbackTitle || '').trim();
+                const resolvedTitle = (smartTitle || fallbackTitle || '').trim().slice(0, 200);
                 if (!resolvedTitle || resolvedTitle === originalTitle) return;
                 const latest = loadSessionRow(user.tenantId, user.id, row.id);
                 if (!latest || latest.title !== originalTitle) return;
@@ -772,12 +773,11 @@ export function createSessionsRouter(
                 appDb.db
                   .prepare('UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?')
                   .run(resolvedTitle, titledAt, row.id);
+                const refreshed = loadSessionRow(user.tenantId, user.id, row.id);
+                if (refreshed) mirrorSessionRow(refreshed);
                 nextTitle = resolvedTitle;
-                if (!runEnded) {
-                  const refreshed = loadSessionRow(user.tenantId, user.id, row.id);
-                  if (refreshed) {
-                    emit('session_updated', { session: mapSession(refreshed) });
-                  }
+                if (!runEnded && refreshed) {
+                  emit('session_updated', { session: mapSession(refreshed) });
                 }
               })
               .catch(() => {
@@ -908,6 +908,8 @@ export function createSessionsRouter(
           );
         attachMessageIdToDelegationSteps(appDb, outcome.runId, asstId);
         appDb.db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(doneAt, row.id);
+        const doneRow = loadSessionRow(user.tenantId, user.id, row.id);
+        if (doneRow) mirrorSessionRow(doneRow);
 
         const asstMsg: MessageDTO = {
           id: asstId,

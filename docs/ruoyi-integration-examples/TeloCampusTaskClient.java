@@ -352,11 +352,20 @@ public final class TeloCampusTaskClient {
                 .append('"');
         if (overrideSelectedKbIds != null) {
             json.append(",\"selectedKbIds\":[");
-            for (int i = 0; i < overrideSelectedKbIds.size(); i++) {
-                if (i > 0) {
+            int written = 0;
+            for (String kbId : overrideSelectedKbIds) {
+                if (kbId == null) {
+                    continue;
+                }
+                String trimmed = kbId.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                if (written > 0) {
                     json.append(',');
                 }
-                json.append('"').append(escapeJson(overrideSelectedKbIds.get(i))).append('"');
+                json.append('"').append(escapeJson(trimmed)).append('"');
+                written++;
             }
             json.append(']');
         }
@@ -403,12 +412,24 @@ public final class TeloCampusTaskClient {
         return new ApiResult(resp.statusCode(), resp.body());
     }
 
+    private static String requireAsciiHeaderValue(String headerName, String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch < 0x20 || ch > 0x7E) {
+                throw new IllegalArgumentException(
+                        headerName + " 仅支持可见 ASCII 字符（检测到非 ASCII 或控制字符）；中文姓名请通过 displayName 传入"
+                );
+            }
+        }
+        return value;
+    }
+
     private void applyCampusHeaders(HttpRequest.Builder builder, CampusIdentity id) {
         Objects.requireNonNull(id, "identity must not be null");
         builder.header("X-Campus-Service-Key", serviceKey);
-        builder.header("X-Campus-User-Id", id.userId);
+        builder.header("X-Campus-User-Id", requireAsciiHeaderValue("X-Campus-User-Id", id.userId));
         if (!id.username.isEmpty()) {
-            builder.header("X-Campus-Username", id.username);
+            builder.header("X-Campus-Username", requireAsciiHeaderValue("X-Campus-Username", id.username));
         }
         if (!id.displayName.isEmpty()) {
             builder.header("X-Campus-Display-Name", urlEncode(id.displayName));

@@ -12,6 +12,7 @@ import {
   deleteCampusResourceGrantRecord,
   deleteDepartmentRecord,
   deleteMajorRecord,
+  deleteOrgMemberRecord,
   deleteTokenQuotaPolicyRecord,
   listAiAuditLogs,
   listCampusResourceGrants,
@@ -374,6 +375,57 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '保存成员归属失败' });
     }
+  });
+
+  router.delete('/admin/campus/org/members/:id', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    const memberId = req.params.id;
+    const member = appDb.db
+      .prepare(
+        `SELECT gm.id, gm.user_id, gm.dept_id, gm.major_id, gm.org_role,
+                u.username, u.display_name
+         FROM org_group_members gm
+         LEFT JOIN users u ON u.id = gm.user_id
+         WHERE gm.id = ? AND gm.tenant_id = ?
+         LIMIT 1`
+      )
+      .get(memberId, admin.tenantId) as
+      | {
+          id: string;
+          user_id: string;
+          dept_id: string | null;
+          major_id: string | null;
+          org_role: string;
+          username?: string | null;
+          display_name?: string | null;
+        }
+      | undefined;
+    if (!member) {
+      res.status(404).json({ error: '未找到该成员归属记录' });
+      return;
+    }
+    deleteOrgMemberRecord(appDb, admin.tenantId, memberId);
+    const memberLabel = member.display_name
+      ? `${member.display_name}（${member.username || member.user_id}）`
+      : member.user_id;
+    recordAiAuditLog(appDb, {
+      tenantId: admin.tenantId,
+      userId: admin.id,
+      deptId: member.dept_id ?? null,
+      majorId: member.major_id ?? null,
+      actorName: admin.displayName,
+      action: 'org_member_delete',
+      targetType: 'org_member',
+      targetId: member.id,
+      summary: `移除成员组织归属：${memberLabel}（角色 ${member.org_role}，院系 ${member.dept_id || '未指定'}，专业 ${member.major_id || '未指定'}）`,
+      meta: {
+        memberUserId: member.user_id,
+        deptId: member.dept_id ?? null,
+        majorId: member.major_id ?? null,
+        orgRole: member.org_role
+      }
+    });
+    res.json({ ok: true });
   });
 
   // Token quota policies & consumption ledger

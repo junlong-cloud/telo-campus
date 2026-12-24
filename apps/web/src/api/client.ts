@@ -1764,6 +1764,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body)
     }),
+  deleteCampusOrgMember: (id: string) =>
+    requestJson<{ ok: true }>(`/api/admin/campus/org/members/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listCampusQuotas: () =>
     requestJson<{ policies: TokenQuotaPolicyDTO[] }>('/api/admin/campus/quotas'),
   upsertCampusQuota: (body: UpsertTokenQuotaPolicyRequest) =>
