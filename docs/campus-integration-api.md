@@ -52,9 +52,10 @@ TELO_MAX_CONCURRENT_CAMPUS_TASKS=50   # 全局最大并发开放任务数（默�
 TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER=5 # 单用户最大并发开放任务数（默认 5，范围 1–20）
 TELO_QUOTA_RESERVE_TOKENS=2000        # SQLite 默认 2000 / CampusMysqlRepository 默认 256，结算多退少补
 
-# 可选：Office 双层视觉质检 Layer B 渲染器与 WeKnora 外部保护库
+# 可选：Office 双层视觉质检 Layer B 渲染器与 WeKnora 外部保护库 / 熔断窗口
 TELO_OFFICE_RENDERER_BIN=             # 留空自动探测 LibreOffice，无渲染器时 Layer A 零依赖质检正常运行
 TELO_PROTECTED_EXTERNAL_KB_IDS=       # 逗号分隔，大小写不敏感
+TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000 # WeKnora 检索断网/超时/5xx 短路熔断窗口（毫秒，默认 30000；设 0 关闭熔断）
 ```
 
 ### MySQL 8.0 / 达梦兼容架构与全异步仓储
@@ -101,8 +102,8 @@ https://<telo-campus-host>/?embed=campus-admin&campusToken=<一次性campusToken
 安全行为规范与跨站 HTTPS iframe 必配项：
 - **跨站 HTTPS iframe 必配 `TELO_COOKIE_SAMESITE=none`**：若若依管理后台与 Telo-Campus 不在同一站点（如 `https://ruoyi.school.edu.cn` 嵌入 `https://telo.school.edu.cn`），必须在 Telo-Campus 服务端配置 `TELO_COOKIE_SAMESITE=none`（同时配齐 `TELO_FRAME_ANCESTORS`、`TELO_ALLOWED_ORIGINS` 并确保经 HTTPS 反向代理访问）；服务端会自动强制附加 `SameSite=None; Secure`，且登录、SSO 换票与登出清除均保持完全一致的 Cookie 属性，彻底避免浏览器丢弃跨站 `SameSite=Lax` Cookie 引发 401 死循环；
 - 前端在发起换票前**同步**通过 `history.replaceState` 剥离 URL 中的 `campusToken`，避免泄露至 Referer 或浏览器历史；
-- 服务端 `POST /api/auth/campus-sso/exchange` 校验 `exp`/`nbf`/`HS256` 签名后，**单次消费该令牌**（同一令牌或相同 `jti` 二次重放立即返回 `401`），签发 `HttpOnly` 会话 Cookie；
-- 业务接口已禁用 URL 查询参数 `?campusToken=` 直连鉴权；嵌入页需在 `.env` 配置 `TELO_FRAME_ANCESTORS` 放行若依父域名；
+- 服务端 `POST /api/auth/campus-sso/exchange` 校验 `exp`/`nbf`/`HS256` 签名后，**单次消费该令牌**（同一令牌或相同 `jti` 二次重放立即返回 `401`），签发 `HttpOnly` 会话 Cookie；**已消费的一次性 `campusToken` 同步禁止作为 `Authorization: Bearer` 复用访问任何业务 API**（后端服务间直调统一走 `X-Campus-Service-Key`）；
+- 业务接口已禁用 URL 查询参数 `?campusToken=` 直连鉴权；嵌入页需在 `.env` 配置 `TELO_FRAME_ANCESTORS` 放行若依父域名（支持 `https://*.campus.edu.cn` 子域通配，与 `TELO_ALLOWED_ORIGINS` 均会自动剔除尾斜杠并在格式非法时输出启动告警）；
 - **父窗口监听 `telo:auth-expired` 自动刷新票据**：当嵌入态下 SSO 换票失败、跨站 Cookie 被拦截或会话中途 401 过期时，Telo-Campus 嵌入页会安全向父窗口发送 `postMessage({ type: 'telo:auth-expired', source: 'telo-campus', reason }, targetOrigin)`（载荷绝不携带任何 Token/密钥），同时在嵌入区展示重登引导卡片。若依前端父页面推荐监听示例：
 
 ```javascript
@@ -188,7 +189,10 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 
 - 澄清问题提交：`{ "action": "resolve_clarity", "clarityId": "...", "answers": { "q1": ["选项A"] } }`
 - 工具权限审批：`{ "action": "approve", "approvalId": "..." }`
-- 分批调研人工审定后继续下一批：`{ "action": "continue", "message": "第1批A1-A3已核定无误，请继续生成第2批产业与岗位附件。" }`（自动重置阶段步数与时钟、复检 Token 额度，并自动保留原任务已鉴权的 `selectedKbIds`；如需切换知识库可传 `"selectedKbIds": ["kb_xxx"]` 重新鉴权覆盖）
+- 分批调研人工审定后继续下一批：`{ "action": "continue", "message": "第1批A1-A3已核定无误，请继续生成第2批产业与岗位附件。" }`（自动重置阶段步数与时钟，并保留原任务已鉴权的 `selectedKbIds`；如需切换知识库可传 `"selectedKbIds": ["kb_xxx"]` 重新鉴权覆盖）
+- **续跑安全与状态守卫**：
+  - 已取消（`cancelled`）、已失败/超时（`failed` / `timed_out`）或仍在执行中的任务均拒绝续跑并返回 `409`（失败或超时任务请改调 `/retry`）；
+  - 阶段续跑同样受全局/单用户并发上限（`TELO_MAX_CONCURRENT_CAMPUS_TASKS` / `TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`，超限返回 `429`）、Bot/Skill 组织分发授权复检（无权返回 `403`）以及 Token 额度在途预占（超额返回 `429`）约束。
 
 ### 5. 取消与重试
 
@@ -251,8 +255,8 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 
 - `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型指标、近期审计
 - `GET /api/admin/campus/db-health`：MySQL 连接池健康快照、镜像队列指标；传 `?reconcile=1` 触发 SQLite ↔ MySQL 全量逐表对账，传 `?reconcile=1&repair=1` 自动补齐 MySQL 缺失行
-- `GET/POST/DELETE /api/admin/campus/org/departments` & `/org/majors` & `/org/members`：院系/专业/成员管理（全量增删改镜像同步 MySQL）
+- `GET/POST/DELETE /api/admin/campus/org/departments` & `/org/majors` & `/org/members`（含 **`DELETE /api/admin/campus/org/members/:id`** 解除成员院系/专业归属并同步清理 `users.dept_id/major_id` 与镜像删除 MySQL；院系/专业删前若仍有关联成员或专业返回 `409`）
 - `GET/PUT/DELETE /api/admin/campus/quotas`：共享 Token 额度池策略（支持 `campus / dept / major / user` × `daily / weekly / monthly`，非法参数返回 400）
 - `GET /api/admin/campus/ledger`：Token 消费与预估成本账本
-- `GET/POST/DELETE /api/admin/campus/resources/distribute`：模型/技能/助手/连接器/知识库统一分发
+- `GET/POST/DELETE /api/admin/campus/resources/distribute`：模型（`model`）、技能（`skill`）、助手（`bot`）、连接器（`connector`）、知识库（`kb`）5 类资产统一分发——**5 类资源全部已在运行时真生效**（含模型列表/路由解析、连接器调用/搜索与管理员联调测试），且共享知识库撤销分发授权后受 `visibility / dept_id / major_id` 硬兜底保护，**绝不 Fail-Open**（知识库退回 `personal` 时自动清理旧授权）
 - `GET /api/admin/campus/audit` & `/tasks`：AI 审计日志与全校开放任务监控

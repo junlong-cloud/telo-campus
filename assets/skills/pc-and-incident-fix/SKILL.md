@@ -8,8 +8,8 @@ description: 排查和修复 Windows 本机电脑、软件与开发环境报错�
 
 目标：不靠猜、不瞎折腾，先拿真实证据找到根因，用最小代价修好并亲自复验确认恢复；全程用大白话告诉用户发生了什么、影响什么、准备怎么修。
 
-## 1. 先只读取证（桌面端默认静默执行）
-修改任何配置前，先调用 `run_local_command` 跑只读命令拿现场数据：
+## 1. 先只读取证（桌面端默认静默执行；Web 服务端用沙箱或请用户提供日志）
+修改任何配置前，先只读取证拿现场数据：桌面端调用 `run_local_command`（仅桌面端可用）跑只读命令；Web 服务端不挂载 `run_local_command`，改用 `run_project_script` 检查项目内脚本/文件，或请用户在终端执行下列只读命令并提供输出/日志：
 - **卡顿 / 高占用**：查 CPU/内存前 15 进程（`Get-Process | Sort-Object CPU -Descending | Select-Object -First 15`）。
 - **磁盘告急**：查卷空间（`Get-Volume`）及大文件夹占用，绝不直接删文件。
 - **端口占用 / 服务起不来**：`Get-NetTCPConnection -LocalPort <端口>` + `Get-Process -Id <PID>`。
