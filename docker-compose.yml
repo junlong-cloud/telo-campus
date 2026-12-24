@@ -40,8 +40,8 @@ services:
       MYSQL_USER: "${MYSQL_USER:-telo_campus}"
       MYSQL_PASSWORD: "${MYSQL_PASSWORD:-change_me_campus_pwd}"
       MYSQL_DATABASE: "${MYSQL_DATABASE:-telo_campus}"
-      TELO_CAMPUS_SERVICE_KEY: "${TELO_CAMPUS_SERVICE_KEY:-replace_with_32char_service_key}"
-      TELO_CAMPUS_SSO_SECRET: "${TELO_CAMPUS_SSO_SECRET:-replace_with_32char_sso_secret}"
+      TELO_CAMPUS_SERVICE_KEY: "${TELO_CAMPUS_SERVICE_KEY:-}"
+      TELO_CAMPUS_SSO_SECRET: "${TELO_CAMPUS_SSO_SECRET:-}"
       TELO_ALLOW_PRIVATE_CALLBACKS: "${TELO_ALLOW_PRIVATE_CALLBACKS:-1}"
       WEKNORA_BASE_URL: "${WEKNORA_BASE_URL:-http://host.docker.internal:8080}"
     extra_hosts:

@@ -23,21 +23,79 @@ export interface CampusSsoIdentityPayload {
   majorName?: string;
   orgRole?: string;
   exp?: number;
+  nbf?: number;
+  jti?: string;
+  alg?: string;
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const hashA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hashB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+const WEAK_PLACEHOLDER_PATTERNS = [
+  /^replace_with_/i,
+  /^change_?me/i,
+  /^请替换/,
+  /^your[_-]/i,
+  /^example/i,
+  /^default[_-]?secret/i,
+  /^secret$/i,
+  /^test$/i
+];
+
+export function isStrongConfiguredSecret(raw: string): boolean {
+  const s = raw.trim();
+  if (s.length < 16) return false;
+  return !WEAK_PLACEHOLDER_PATTERNS.some((re) => re.test(s));
 }
 
 function getConfiguredServiceKey(): string {
-  return String(process.env.TELO_CAMPUS_SERVICE_KEY || '').trim();
+  const raw = String(process.env.TELO_CAMPUS_SERVICE_KEY || '').trim();
+  return isStrongConfiguredSecret(raw) ? raw : '';
 }
 
 function getConfiguredSsoSecret(): string {
-  return String(process.env.TELO_CAMPUS_SSO_SECRET || process.env.TELO_CAMPUS_SERVICE_KEY || '').trim();
+  const raw = String(process.env.TELO_CAMPUS_SSO_SECRET || process.env.TELO_CAMPUS_SERVICE_KEY || '').trim();
+  return isStrongConfiguredSecret(raw) ? raw : '';
+}
+
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const MAX_REPLAY_CACHE_ENTRIES = 10_000;
+const exchangedTokenDigests = new Map<string, number>();
+
+function pruneReplayCache(nowSec: number): void {
+  for (const [k, expSec] of exchangedTokenDigests.entries()) {
+    if (expSec <= nowSec) exchangedTokenDigests.delete(k);
+  }
+  while (exchangedTokenDigests.size >= MAX_REPLAY_CACHE_ENTRIES) {
+    const oldest = exchangedTokenDigests.keys().next().value;
+    if (!oldest) break;
+    exchangedTokenDigests.delete(oldest);
+  }
+}
+
+function markSsoTokenExchanged(token: string, jti: string | undefined, expSec: number): boolean {
+  const nowSec = Math.floor(Date.now() / 1000);
+  pruneReplayCache(nowSec);
+  const key = jti ? `jti:${jti}` : `sha:${hashToken(token)}`;
+  const prevExp = exchangedTokenDigests.get(key);
+  if (prevExp !== undefined && prevExp > nowSec) {
+    return false;
+  }
+  exchangedTokenDigests.set(key, Math.max(expSec, nowSec + 60));
+  return true;
+}
+
+export function isSecureCookieRequest(req: Request): boolean {
+  if (process.env.TELO_COOKIE_SECURE === '1') return true;
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  return proto === 'https';
 }
 
 /**
@@ -59,20 +117,39 @@ export function signCampusSsoToken(
 }
 
 export function verifyCampusSsoToken(token: string, secret: string): CampusSsoIdentityPayload | null {
-  if (!secret || !token.startsWith('campus.')) return null;
+  if (!isStrongConfiguredSecret(secret) || !token.startsWith('campus.')) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [, encoded, sig] = parts;
-  if (!encoded || !sig) return null;
+  if (!encoded || !sig || !BASE64URL_RE.test(encoded) || !BASE64URL_RE.test(sig)) return null;
   const expected = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
   if (!timingSafeEqualStr(sig, expected)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as CampusSsoIdentityPayload;
-    if (typeof parsed.exp === 'number' && parsed.exp < Math.floor(Date.now() / 1000)) {
+    const rawJson = Buffer.from(encoded, 'base64url').toString('utf8');
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (
+      Object.prototype.hasOwnProperty.call(parsed, '__proto__') ||
+      Object.prototype.hasOwnProperty.call(parsed, 'constructor') ||
+      Object.prototype.hasOwnProperty.call(parsed, 'prototype')
+    ) {
       return null;
     }
-    if (!parsed.username && !parsed.sub) return null;
-    return parsed;
+    const payload = parsed as CampusSsoIdentityPayload;
+    // Reject algorithm-confusion attempts (only absent or HS256 permitted)
+    if (payload.alg !== undefined && String(payload.alg).toUpperCase() !== 'HS256') {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    // Require explicit finite expiration timestamp
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
+      return null;
+    }
+    if (typeof payload.nbf === 'number' && (!Number.isFinite(payload.nbf) || payload.nbf > nowSec + 60)) {
+      return null;
+    }
+    if (!payload.username && !payload.sub) return null;
+    return payload;
   } catch {
     return null;
   }
@@ -82,13 +159,13 @@ export function provisionOrSyncCampusUser(
   appDb: AppDatabase,
   identity: CampusSsoIdentityPayload,
   tenantId = DEFAULT_TENANT_ID
-): UserDTO {
+): UserDTO | null {
   const externalUserId = String(identity.sub || identity.username || '').trim().slice(0, 128);
   const rawUsername = String(identity.username || identity.sub || '')
     .trim()
     .replace(/[^a-zA-Z0-9._@-]/g, '_')
     .slice(0, 64);
-  const username = rawUsername || `sso_${externalUserId.slice(0, 16)}`;
+  let username = rawUsername || `sso_${externalUserId.slice(0, 16)}`;
   const displayName = String(identity.displayName || username).trim().slice(0, 128);
   const role: UserRole =
     identity.role === 'admin' || identity.role === 'student' || identity.role === 'teacher'
@@ -113,27 +190,55 @@ export function provisionOrSyncCampusUser(
     }
   }
 
+  type ProvisionRow = {
+    id: string;
+    tenant_id: string;
+    username: string;
+    display_name: string;
+    role: string;
+    auth_source: string;
+    disabled?: number;
+    dept_id?: string | null;
+    major_id?: string | null;
+    external_user_id?: string | null;
+    created_at: string;
+  };
+
+  // Match strictly by external_user_id first; only match by username on existing SSO accounts
+  // to prevent an external SSO login with username='admin' from hijacking a local super-admin account.
   let row = appDb.db
     .prepare(
-      `SELECT id, tenant_id, username, display_name, role, auth_source, dept_id, major_id, external_user_id, created_at
+      `SELECT id, tenant_id, username, display_name, role, auth_source, disabled, dept_id, major_id, external_user_id, created_at
        FROM users
-       WHERE tenant_id = ? AND (external_user_id = ? OR username = ?)
+       WHERE tenant_id = ? AND external_user_id = ?
        LIMIT 1`
     )
-    .get(tenantId, externalUserId, username) as
-    | {
-        id: string;
-        tenant_id: string;
-        username: string;
-        display_name: string;
-        role: string;
-        auth_source: string;
-        dept_id?: string | null;
-        major_id?: string | null;
-        external_user_id?: string | null;
-        created_at: string;
+    .get(tenantId, externalUserId) as ProvisionRow | undefined;
+
+  if (!row) {
+    const byUsername = appDb.db
+      .prepare(
+        `SELECT id, tenant_id, username, display_name, role, auth_source, disabled, dept_id, major_id, external_user_id, created_at
+         FROM users
+         WHERE tenant_id = ? AND username = ?
+         LIMIT 1`
+      )
+      .get(tenantId, username) as ProvisionRow | undefined;
+    if (byUsername) {
+      if (byUsername.auth_source === 'sso' && (!byUsername.external_user_id || byUsername.external_user_id === externalUserId)) {
+        row = byUsername;
+      } else {
+        // Collision with a local account or another SSO external_user_id -> never hijack; isolate username
+        const suffix = hashToken(externalUserId).slice(0, 8);
+        username = `sso_${username.slice(0, 48)}_${suffix}`;
       }
-    | undefined;
+    }
+  }
+
+  // Disabled users MUST NOT authenticate through SSO or service-key headers
+  if (row && Number(row.disabled ?? 0) !== 0) {
+    return null;
+  }
 
   const now = new Date().toISOString();
   if (!row) {
@@ -176,6 +281,7 @@ export function provisionOrSyncCampusUser(
       display_name: displayName,
       role,
       auth_source: 'sso',
+      disabled: 0,
       dept_id: deptId,
       major_id: majorId,
       external_user_id: externalUserId,
@@ -196,12 +302,21 @@ export function provisionOrSyncCampusUser(
     row.major_id = nextMajorId;
   }
 
+  const effectiveRole: UserRole =
+    row.role === 'admin' || row.role === 'student' ? (row.role as UserRole) : 'teacher';
+
   if (deptId || majorId) {
+    // Prevent non-admin users from self-escalating org_role to campus_admin via identity claim
+    const requestedOrgRole = String(identity.orgRole || '').trim().toLowerCase();
+    let safeOrgRole = requestedOrgRole || (effectiveRole === 'admin' ? 'campus_admin' : effectiveRole);
+    if (safeOrgRole === 'campus_admin' && effectiveRole !== 'admin') {
+      safeOrgRole = effectiveRole;
+    }
     upsertOrgMember(appDb, tenantId, {
       userId: row.id,
       deptId: deptId ?? row.dept_id ?? null,
       majorId: majorId ?? row.major_id ?? null,
-      orgRole: identity.orgRole || (role === 'admin' ? 'campus_admin' : role)
+      orgRole: safeOrgRole
     });
   }
 
@@ -210,7 +325,7 @@ export function provisionOrSyncCampusUser(
     tenantId: row.tenant_id,
     username: row.username,
     displayName: row.display_name,
-    role: (row.role === 'admin' || row.role === 'student' ? row.role : 'teacher') as UserRole,
+    role: effectiveRole,
     authSource: row.auth_source === 'sso' ? 'sso' : 'local',
     deptId: row.dept_id || null,
     majorId: row.major_id || null,
@@ -222,7 +337,8 @@ export function provisionOrSyncCampusUser(
 /**
  * Resolve an authenticated Campus user from either:
  * 1) Trusted RuoYi/School backend headers (`X-Campus-Service-Key` + `X-Campus-User-Id`/`X-Campus-Username`);
- * 2) Signed HMAC-SHA256 Campus SSO token (`Authorization: Bearer campus.<payload>.<sig>` or `?campusToken=...`).
+ * 2) Signed HMAC-SHA256 Campus SSO token (`Authorization: Bearer campus.<payload>.<sig>`).
+ * NOTE: URL query `?campusToken=...` is intentionally NOT accepted on API endpoints (use POST /api/auth/campus-sso/exchange).
  */
 export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserDTO | null {
   const configuredServiceKey = getConfiguredServiceKey();
@@ -232,10 +348,13 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
     const rawUsername = String(req.headers['x-campus-username'] || rawUid).trim();
     if (rawUsername) {
       const roleHeader = String(req.headers['x-campus-role'] || '').trim().toLowerCase();
-      const role: UserRole =
-        roleHeader === 'admin' || roleHeader === 'student' || roleHeader === 'teacher'
+      const allowHeaderAdmin = process.env.TELO_CAMPUS_ALLOW_HEADER_ADMIN === '1';
+      let role: UserRole =
+        roleHeader === 'student' || roleHeader === 'teacher'
           ? (roleHeader as UserRole)
-          : 'teacher';
+          : roleHeader === 'admin' && allowHeaderAdmin
+            ? 'admin'
+            : 'teacher';
       const decodeHeader = (val: unknown): string => {
         const s = String(val || '').trim();
         if (!s) return '';
@@ -245,6 +364,13 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
           return s;
         }
       };
+      let rawOrgRole = decodeHeader(req.headers['x-campus-org-role']) || undefined;
+      if (!allowHeaderAdmin && rawOrgRole && rawOrgRole.toLowerCase() === 'campus_admin') {
+        rawOrgRole = 'teacher';
+      }
+      if (roleHeader === 'admin' && !allowHeaderAdmin) {
+        role = 'teacher';
+      }
       return provisionOrSyncCampusUser(appDb, {
         sub: rawUid || rawUsername,
         username: rawUsername,
@@ -254,7 +380,7 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
         deptName: decodeHeader(req.headers['x-campus-dept-name']) || undefined,
         majorCode: decodeHeader(req.headers['x-campus-major-code']) || undefined,
         majorName: decodeHeader(req.headers['x-campus-major-name']) || undefined,
-        orgRole: decodeHeader(req.headers['x-campus-org-role']) || undefined
+        orgRole: rawOrgRole
       });
     }
   }
@@ -263,10 +389,8 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
   if (ssoSecret) {
     const authHeader = String(req.headers.authorization || '').trim();
     const bearerToken = authHeader.startsWith('Bearer campus.') ? authHeader.slice(7).trim() : '';
-    const queryToken = typeof req.query.campusToken === 'string' ? req.query.campusToken.trim() : '';
-    const candidate = bearerToken || queryToken;
-    if (candidate) {
-      const payload = verifyCampusSsoToken(candidate, ssoSecret);
+    if (bearerToken) {
+      const payload = verifyCampusSsoToken(bearerToken, ssoSecret);
       if (payload) {
         return provisionOrSyncCampusUser(appDb, payload);
       }
@@ -279,9 +403,11 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
 export function createCampusSsoRouter(appDb: AppDatabase, sessionCookieName: string): Router {
   const router = Router();
   router.post('/campus-sso/exchange', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
     const secret = getConfiguredSsoSecret();
     if (!secret) {
-      res.status(503).json({ error: '服务器尚未配置 TELO_CAMPUS_SSO_SECRET 或 TELO_CAMPUS_SERVICE_KEY' });
+      res.status(503).json({ error: '服务器尚未配置安全强度的 TELO_CAMPUS_SSO_SECRET 或 TELO_CAMPUS_SERVICE_KEY' });
       return;
     }
     const token = String((req.body as { token?: string })?.token || '').trim();
@@ -290,7 +416,15 @@ export function createCampusSsoRouter(appDb: AppDatabase, sessionCookieName: str
       res.status(401).json({ error: '高校单点登录令牌无效或已过期' });
       return;
     }
+    if (!markSsoTokenExchanged(token, payload.jti, Number(payload.exp))) {
+      res.status(401).json({ error: '该高校单点登录令牌已被使用，请重新发起单点登录' });
+      return;
+    }
     const user = provisionOrSyncCampusUser(appDb, payload);
+    if (!user) {
+      res.status(403).json({ error: '该账号已被停用，请联系校级管理员' });
+      return;
+    }
     const sessionToken = generateSessionToken();
     const now = new Date();
     const expires = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
@@ -304,6 +438,7 @@ export function createCampusSsoRouter(appDb: AppDatabase, sessionCookieName: str
     res.cookie(sessionCookieName, sessionToken, {
       httpOnly: true,
       sameSite: 'lax',
+      secure: isSecureCookieRequest(req),
       path: '/',
       maxAge: 14 * 24 * 60 * 60 * 1000
     });

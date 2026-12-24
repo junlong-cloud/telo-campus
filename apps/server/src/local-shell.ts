@@ -83,8 +83,8 @@ const HARD_BLOCK_RULES: Array<{ re: RegExp; reason: string }> = [
     reason: '永久拦截：禁止关闭系统防病毒或防火墙安全防护。'
   },
   {
-    re: /\bteachcub\.db\b|[\\/]\.ssh[\\/]id_|[\\/]\.aws[\\/]credentials\b|Login\s+Data\b|\breg\s+(?:save|export)\s+HKLM\\(?:SAM|SECURITY|SYSTEM)\b|\bmimikatz\b|\bsekurlsa\b/i,
-    reason: '永久拦截：禁止读取 Telo 数据库、SSH/云私钥、浏览器凭据或系统安全注册表。'
+    re: /\bteachcub\.db\b|\.master-key\b|(?:^|[\s\\/'"`])\.env(?:\b|$)|[\\/]\.ssh[\\/]id_|[\\/]\.aws[\\/]credentials\b|Login\s+Data\b|\breg\s+(?:save|export)\s+HKLM\\(?:SAM|SECURITY|SYSTEM)\b|\bmimikatz\b|\bsekurlsa\b/i,
+    reason: '永久拦截：禁止读取 Telo 数据库、主密钥、环境凭据、SSH/云私钥、浏览器凭据或系统安全注册表。'
   },
   {
     re: /(?:^|\s)-(?:enc|encodedcommand)\b/i,
@@ -447,7 +447,7 @@ export function classifyLocalCommand(
 
 function buildSafeShellEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  const blockedKeyRe = /(?:^TEACHCUB_|^MIRASIM_|API_KEY$|_SECRET$|_TOKEN$|PASSWORD$|PRIVATE_KEY$)/i;
+  const blockedKeyRe = /(?:^TEACHCUB_|^TELO_|^MIRASIM_|^MYSQL_|^WEKNORA_|API_KEY$|_KEY$|_SECRET$|_TOKEN$|PASSWORD$|PRIVATE_KEY$|DATABASE_URL$)/i;
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (blockedKeyRe.test(k)) continue;

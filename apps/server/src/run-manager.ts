@@ -271,7 +271,7 @@ export class BackgroundRunManager {
   startRun(opts: StartManagedRunOptions): string {
     const runId = newId('bgrun');
     const userKey = `${opts.tenantId}:${opts.userId}`;
-    const scopeKey = `${opts.scopeType}:${opts.scopeId}`;
+    const scopeKey = `${opts.tenantId}:${opts.userId}:${opts.scopeType}:${opts.scopeId}`;
 
     const run: ManagedRunRecord = {
       runId,
@@ -350,7 +350,7 @@ export class BackgroundRunManager {
     res: Response,
     afterSeq = 0
   ): boolean {
-    const scopeKey = `${scopeType}:${scopeId}`;
+    const scopeKey = `${tenantId}:${userId}:${scopeType}:${scopeId}`;
     const run = this.latestRunByScope.get(scopeKey);
     if (!run || run.tenantId !== tenantId || run.userId !== userId) {
       this.setupSseHeaders(res);
@@ -364,7 +364,7 @@ export class BackgroundRunManager {
 
   abortScope(tenantId: string, userId: string, scopeType: 'channel' | 'session', scopeId: string): boolean {
     let abortedAny = false;
-    const scopeKey = `${scopeType}:${scopeId}`;
+    const scopeKey = `${tenantId}:${userId}:${scopeType}:${scopeId}`;
     for (const run of this.runsById.values()) {
       if (
         run.scopeKey === scopeKey &&

@@ -36,6 +36,8 @@ import type {
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
 import {
+  canUserIdAccessProject,
+  canUserIdManageProject,
   getProjectWorkspaceDir,
   listProjectFilesForUser,
   readProjectFileBufferByNameForUser,
@@ -3880,6 +3882,13 @@ export class PiRuntimeManager {
           additionalProperties: false
         },
         execute: async (_id, params: { name: string; content: string }) => {
+          if (!canUserIdManageProject(this.appDb, user.tenantId, user.id, projectId)) {
+            return {
+              content: [{ type: 'text', text: '无权向他人只读共享项目写入文件，请先复制至自己的项目空间。' }],
+              details: {},
+              isError: true
+            };
+          }
           const saved = upsertProjectFileForUser(
             this.appDb,
             user.tenantId,
@@ -5519,7 +5528,11 @@ export class PiRuntimeManager {
         ? 'off'
         : rawThinking;
     const effectiveSkipPersonalMemory = skipPersonalMemory || delegateDepth > 0;
-    const effectiveProjectId = projectId || bot?.defaultProjectId || null;
+    const rawProjectId = projectId || bot?.defaultProjectId || null;
+    const effectiveProjectId =
+      rawProjectId && canUserIdAccessProject(this.appDb, user.tenantId, user.id, rawProjectId)
+        ? rawProjectId
+        : null;
     const effectiveKbIds = Array.from(new Set([...selectedKbIds, ...(bot?.kbIds || [])]));
 
     const runId = createAgentRun(this.appDb, {
@@ -5737,7 +5750,13 @@ export class PiRuntimeManager {
 
     // v0.15.0: Built-in Bots use the unified 3-layer progressive skill system (retiring the broken dual-track roleAssetSlug loader);
     // standalone sessions without a Bot retain selectedExpertId support.
-    const expertCtx = !bot && selectedExpertId ? loadExpertPromptContext(this.appDb.repoRoot, selectedExpertId) : null;
+    const govForExpert = user.role === 'admin' ? null : getTenantGovernance(this.appDb, user.tenantId);
+    const expertAllowed =
+      !selectedExpertId ||
+      user.role === 'admin' ||
+      !govForExpert?.disabledExpertIds.includes(selectedExpertId);
+    const expertCtx =
+      !bot && selectedExpertId && expertAllowed ? loadExpertPromptContext(this.appDb.repoRoot, selectedExpertId) : null;
     const activeValidatorName = bot?.validatorName || null;
 
     // v0.10.0: All bots and sessions inherit all enabled general cross-cutting skills by default,

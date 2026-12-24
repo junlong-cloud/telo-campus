@@ -14,6 +14,8 @@ import {
   readProjectTextFileForUser,
   upsertProjectFileForUser
 } from './files.js';
+import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync } from './ssrf.js';
+import { isLocalMcpAllowed } from './connectors.js';
 
 export const PLUGIN_WRITE_TOOLS = new Set([
   'edit_project_file',
@@ -316,30 +318,17 @@ export function buildPluginWorkspaceTools(
         additionalProperties: false
       },
       execute: async (_id, params: { url: string }) => {
-        let parsed: URL;
-        try {
-          parsed = new URL(String(params.url || '').trim());
-        } catch {
-          return { content: [{ type: 'text', text: '无效的 URL 地址。' }], details: {}, isError: true };
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          return { content: [{ type: 'text', text: '仅支持读取 http:// 或 https:// 网页。' }], details: {}, isError: true };
-        }
-        if (isBlockedSsrfHost(parsed.hostname)) {
-          return {
-            content: [{ type: 'text', text: '安全策略已拦截对本机或内网地址的访问。' }],
-            details: {},
-            isError: true
-          };
+        const rawUrl = String(params.url || '').trim();
+        const checked = validateUrlSync(rawUrl, { allowPrivateCampusLan: false, allowLoopback: false });
+        if (!checked.ok) {
+          return { content: [{ type: 'text', text: checked.error }], details: {}, isError: true };
         }
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
-          const resp = await fetch(parsed.toString(), {
-            headers: { 'User-Agent': 'TeachCub-WebReader/0.4' },
-            signal: controller.signal
-          });
-          clearTimeout(timer);
+          const resp = await fetchWithSsrfGuard(
+            checked.url.toString(),
+            { headers: { 'User-Agent': 'TeachCub-WebReader/0.4' } },
+            { allowPrivateCampusLan: false, allowLoopback: false, maxRedirects: 3, timeoutMs: 8000 }
+          );
           if (!resp.ok) {
             return {
               content: [{ type: 'text', text: `网页请求返回 HTTP ${resp.status}` }],
@@ -352,11 +341,11 @@ export function buildPluginWorkspaceTools(
           const snippet = text.slice(0, 6000);
           return {
             content: [{ type: 'text', text: `${title ? `【网页标题】${title}\n\n` : ''}${snippet || '（未提取到正文内容）'}` }],
-            details: { title, url: parsed.toString(), length: snippet.length }
+            details: { title, url: checked.url.toString(), length: snippet.length }
           };
         } catch (err) {
           return {
-            content: [{ type: 'text', text: `读取网页失败：${err instanceof Error ? err.message : '网络超时'}` }],
+            content: [{ type: 'text', text: `读取网页失败：${sanitizeErrorMessage(err, 180)}` }],
             details: {},
             isError: true
           };
@@ -712,18 +701,23 @@ export function buildPluginWorkspaceTools(
         },
         execute: async (_id, params: { query: string }) => {
           try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 8000);
-            const resp = await fetch(cfg.endpointUrl, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(cfg.authToken ? { Authorization: `Bearer ${cfg.authToken}` } : {})
+            const resp = await fetchWithSsrfGuard(
+              cfg.endpointUrl,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(cfg.authToken ? { Authorization: `Bearer ${cfg.authToken}` } : {})
+                },
+                body: JSON.stringify({ query: params.query })
               },
-              body: JSON.stringify({ query: params.query }),
-              signal: controller.signal
-            });
-            clearTimeout(timer);
+              {
+                allowPrivateCampusLan: isLocalMcpAllowed(),
+                allowLoopback: isLocalMcpAllowed(),
+                maxRedirects: 0,
+                timeoutMs: 8000
+              }
+            );
             const txt = await resp.text();
             return {
               content: [{ type: 'text', text: txt.slice(0, 4000) || `HTTP ${resp.status}` }],
@@ -732,7 +726,7 @@ export function buildPluginWorkspaceTools(
             };
           } catch (err) {
             return {
-              content: [{ type: 'text', text: `连接器调用失败：${err instanceof Error ? err.message : '网络异常'}` }],
+              content: [{ type: 'text', text: `连接器调用失败：${sanitizeErrorMessage(err, 180)}` }],
               details: {},
               isError: true
             };
@@ -767,6 +761,16 @@ export function createPluginsRouter(appDb: AppDatabase): Router {
       endpointUrl: (body.endpointUrl || '').trim(),
       authToken: (body.authToken || '').trim()
     };
+    if (cfg.endpointUrl) {
+      const checked = validateUrlSync(cfg.endpointUrl, {
+        allowPrivateCampusLan: isLocalMcpAllowed(),
+        allowLoopback: isLocalMcpAllowed()
+      });
+      if (!checked.ok) {
+        res.status(400).json({ error: checked.error });
+        return;
+      }
+    }
     const configEnc =
       cfg.endpointUrl || cfg.authToken ? appDb.secretBox.encrypt(JSON.stringify(cfg)) : '';
     const now = new Date().toISOString();
@@ -800,6 +804,16 @@ export function createPluginsRouter(appDb: AppDatabase): Router {
       authToken:
         body.authToken !== undefined && body.authToken.trim() ? body.authToken.trim() : prevCfg.authToken
     };
+    if (nextCfg.endpointUrl) {
+      const checked = validateUrlSync(nextCfg.endpointUrl, {
+        allowPrivateCampusLan: isLocalMcpAllowed(),
+        allowLoopback: isLocalMcpAllowed()
+      });
+      if (!checked.ok) {
+        res.status(400).json({ error: checked.error });
+        return;
+      }
+    }
     const configEnc =
       nextCfg.endpointUrl || nextCfg.authToken ? appDb.secretBox.encrypt(JSON.stringify(nextCfg)) : '';
     const enabled = body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled;
@@ -844,20 +858,25 @@ export function createPluginsRouter(appDb: AppDatabase): Router {
       return;
     }
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      const resp = await fetch(cfg.endpointUrl, {
-        method: 'GET',
-        headers: cfg.authToken ? { Authorization: `Bearer ${cfg.authToken}` } : {},
-        signal: controller.signal
-      });
-      clearTimeout(timer);
+      const resp = await fetchWithSsrfGuard(
+        cfg.endpointUrl,
+        {
+          method: 'GET',
+          headers: cfg.authToken ? { Authorization: `Bearer ${cfg.authToken}` } : {}
+        },
+        {
+          allowPrivateCampusLan: isLocalMcpAllowed(),
+          allowLoopback: isLocalMcpAllowed(),
+          maxRedirects: 0,
+          timeoutMs: 5000
+        }
+      );
       res.json({
         ok: resp.status < 500,
         message: resp.status < 500 ? `连接器端点可达（HTTP ${resp.status}）` : `连接器返回 HTTP ${resp.status}`
       });
     } catch (err) {
-      res.json({ ok: false, message: `无法连接到端点：${err instanceof Error ? err.message : '网络超时'}` });
+      res.json({ ok: false, message: `无法连接到端点：${sanitizeErrorMessage(err, 180)}` });
     }
   });
 

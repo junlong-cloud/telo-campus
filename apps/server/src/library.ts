@@ -26,7 +26,8 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { maskApiKey, newId } from './crypto.js';
-import { canUserAccessScopedResource } from './campus-org.js';
+import { canUserAccessScopedResource, canUserManageScopedResource } from './campus-org.js';
+import { fetchWithSsrfGuard, sanitizeErrorMessage } from './ssrf.js';
 import { getUserSettings } from './settings.js';
 import { scoreTextByMemoryTokens, tokenizeMemoryQuery } from './memories.js';
 import { resolveProjectFileAbsPath } from './files.js';
@@ -1155,16 +1156,16 @@ export function createLibraryRouter(appDb: AppDatabase): Router {
         storage_rel_path: row.storage_rel_path
       }) || path.resolve(appDb.uploadsDir, row.storage_rel_path);
     const folderPath = path.dirname(absPath);
+    const isDesktop = process.env.TELO_RUNTIME_TARGET === 'desktop';
     res.json({
       ok: true,
-      mode: process.env.TELO_RUNTIME_TARGET === 'desktop' ? 'desktop' : 'web',
+      mode: isDesktop ? 'desktop' : 'web',
       projectId: row.project_id,
       projectName: row.project_name,
       fileName: row.name,
       sourceType: row.source_type,
       sourceId: row.source_id,
-      absPath,
-      folderPath
+      ...(isDesktop ? { absPath, folderPath } : {})
     });
   });
 
@@ -1222,6 +1223,18 @@ export function createLibraryRouter(appDb: AppDatabase): Router {
       })
     ) {
       res.status(404).json({ error: '未找到该项目' });
+      return;
+    }
+    if (
+      !canUserManageScopedResource(appDb, user, {
+        tenantId: proj.tenant_id,
+        ownerUserId: proj.user_id,
+        visibility: proj.visibility,
+        deptId: proj.dept_id,
+        majorId: proj.major_id
+      })
+    ) {
+      res.status(403).json({ error: '仅项目创建者或院系/校级管理员可修改共享项目的交接记录' });
       return;
     }
     const content = String((req.body as { content?: string })?.content || '').slice(0, 20000);
@@ -1671,14 +1684,20 @@ export function createLibraryRouter(appDb: AppDatabase): Router {
 
     const t0 = Date.now();
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
       const testUrl = `${baseUrl.replace(/\/+$/, '')}/models`;
-      const resp = await fetch(testUrl, {
-        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-        signal: controller.signal
-      });
-      clearTimeout(timer);
+      const isAdminOrDesktop = user.role === 'admin' || process.env.TELO_RUNTIME_TARGET === 'desktop';
+      const resp = await fetchWithSsrfGuard(
+        testUrl,
+        {
+          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}
+        },
+        {
+          allowPrivateCampusLan: isAdminOrDesktop,
+          allowLoopback: isAdminOrDesktop,
+          maxRedirects: 0,
+          timeoutMs: 5000
+        }
+      );
       const latencyMs = Date.now() - t0;
       if (resp.ok) {
         res.json({ ok: true, latencyMs, message: `连接成功（${latencyMs}ms），模型「${model}」已就绪` });
@@ -1689,7 +1708,7 @@ export function createLibraryRouter(appDb: AppDatabase): Router {
       res.json({
         ok: false,
         latencyMs: Date.now() - t0,
-        message: `无法连接接口：${err instanceof Error ? err.message : '网络超时'}`
+        message: `无法连接接口：${sanitizeErrorMessage(err, 180)}`
       });
     }
   });

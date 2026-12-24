@@ -15,8 +15,15 @@ import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
 import { getUserSettings } from './settings.js';
 import { dispatchScheduledNotificationToIm } from './im.js';
-import { getBotByIdOrSlug } from './bots.js';
+import { getAccessibleBotForUser } from './bots.js';
 import { postScheduledReportToTeloDm } from './channels.js';
+import { canUserIdAccessProject } from './files.js';
+import {
+  recordAiAuditLog,
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  tryReserveTokenQuotaForUser
+} from './campus-org.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 
 interface TaskRow {
@@ -735,12 +742,45 @@ export async function executeScheduledTask(
     )
     .run(newId('msg'), user.tenantId, user.id, sessionId, row.prompt, startedAt);
 
+  const quota = tryReserveTokenQuotaForUser(appDb, user);
+  if (!quota.allowed) {
+    const finishedAt = new Date().toISOString();
+    const errMsg = quota.reason || 'Token 配额已达上限，本次定时任务已跳过';
+    appDb.db
+      .prepare(
+        `UPDATE scheduled_task_runs
+         SET status = 'error', error_message = ?, session_id = ?, duration_ms = ?, finished_at = ?
+         WHERE id = ?`
+      )
+      .run(errMsg, sessionId, Date.now() - startedMs, finishedAt, runId);
+    appDb.db
+      .prepare("UPDATE scheduled_tasks SET last_status = 'error', last_run_at = ?, updated_at = ? WHERE id = ?")
+      .run(finishedAt, finishedAt, row.id);
+    recordAiAuditLog(appDb, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      actorName: user.displayName,
+      action: 'quota_blocked',
+      targetType: 'scheduled_task',
+      targetId: row.id,
+      status: 'blocked',
+      summary: errMsg
+    });
+    const finalRun = appDb.db.prepare('SELECT * FROM scheduled_task_runs WHERE id = ?').get(runId) as unknown as RunRow;
+    const finalTask = loadTaskRow(appDb, row.id)!;
+    return { run: mapRunRow(finalRun), task: mapTaskRow(finalTask) };
+  }
+
   try {
-    const bot = row.expert_id ? getBotByIdOrSlug(appDb, user.tenantId, row.expert_id) : null;
+    const bot = row.expert_id ? getAccessibleBotForUser(appDb, user, row.expert_id) : null;
+    const safeProjectId =
+      row.project_id && canUserIdAccessProject(appDb, user.tenantId, user.id, row.project_id)
+        ? row.project_id
+        : null;
     const outcome = await runtime.runSessionTurn({
       user,
       sessionId,
-      projectId: row.project_id,
+      projectId: safeProjectId,
       selectedExpertId: row.expert_id,
       selectedKbIds,
       mode: 'plan', // Scheduled automated runs default to read-safe plan mode unless explicitly interactive
@@ -756,6 +796,18 @@ export async function executeScheduledTask(
         // Headless scheduled execution
       }
     });
+
+    if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
+      recordTokenUsageLedger(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        runId: outcome.runId || null,
+        source: 'scheduled_task',
+        model: outcome.model || modelId,
+        promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
+        completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
+      });
+    }
 
     const finishedAt = new Date().toISOString();
     const durationMs = Date.now() - startedMs;
@@ -846,6 +898,8 @@ export async function executeScheduledTask(
     } catch {
       // Non-fatal in-app DM report
     }
+  } finally {
+    releaseTokenQuotaReservation(quota.reservationId);
   }
 
   const finalRun = appDb.db.prepare('SELECT * FROM scheduled_task_runs WHERE id = ?').get(runId) as unknown as RunRow;
@@ -953,6 +1007,17 @@ export function createScheduledTasksRouter(appDb: AppDatabase, runtime: PiRuntim
       : describeSchedule(cronExpr, body.scheduleLabel, normalizedConfig);
     const kbIds = Array.isArray(body.selectedKbIds) ? body.selectedKbIds.map(String) : [];
 
+    const reqProjectId = body.projectId ? String(body.projectId).trim() : null;
+    if (reqProjectId && !canUserIdAccessProject(appDb, user.tenantId, user.id, reqProjectId)) {
+      res.status(403).json({ error: '指定的项目空间不存在或无权绑定' });
+      return;
+    }
+    const reqExpertId = body.expertId ? String(body.expertId).trim() : null;
+    if (reqExpertId && reqExpertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, reqExpertId)) {
+      res.status(403).json({ error: '指定的助手不存在或无权访问' });
+      return;
+    }
+
     appDb.db
       .prepare(
         `INSERT INTO scheduled_tasks
@@ -968,8 +1033,8 @@ export function createScheduledTasksRouter(appDb: AppDatabase, runtime: PiRuntim
         scheduleConfigJson,
         scheduleLabel,
         prompt,
-        body.projectId || null,
-        body.expertId || null,
+        reqProjectId,
+        reqExpertId,
         JSON.stringify(kbIds),
         body.model || settings.defaultModel,
         enabled,
@@ -1014,8 +1079,26 @@ export function createScheduledTasksRouter(appDb: AppDatabase, runtime: PiRuntim
     }
 
     const prompt = body.prompt !== undefined ? body.prompt.trim() || existing.prompt : existing.prompt;
-    const projectId = body.projectId !== undefined ? body.projectId : existing.project_id;
-    const expertId = body.expertId !== undefined ? body.expertId : existing.expert_id;
+    const projectId =
+      body.projectId !== undefined
+        ? body.projectId
+          ? String(body.projectId).trim()
+          : null
+        : existing.project_id;
+    if (projectId && !canUserIdAccessProject(appDb, user.tenantId, user.id, projectId)) {
+      res.status(403).json({ error: '指定的项目空间不存在或无权绑定' });
+      return;
+    }
+    const expertId =
+      body.expertId !== undefined
+        ? body.expertId
+          ? String(body.expertId).trim()
+          : null
+        : existing.expert_id;
+    if (expertId && expertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, expertId)) {
+      res.status(403).json({ error: '指定的助手不存在或无权访问' });
+      return;
+    }
     const kbJson =
       body.selectedKbIds !== undefined ? JSON.stringify(body.selectedKbIds.map(String)) : existing.selected_kb_ids_json;
     const model = body.model !== undefined ? body.model || existing.model : existing.model;

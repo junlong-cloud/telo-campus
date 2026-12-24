@@ -30,26 +30,37 @@ import {
   extractEmbeddedJpegsFromPdf
 } from './doc-extract.js';
 
+import { isCloudMetadataHostOrIp } from './ssrf.js';
+
 /**
  * HARD ISOLATION GUARD:
  * Telo-Campus ONLY reads/writes knowledge bases recorded in its own `knowledge_bases` table.
  * Existing external WeKnora KB IDs that must never be touched can be configured via env var
  * `TELO_PROTECTED_EXTERNAL_KB_IDS` (comma-separated UUIDs).
  */
+let cachedProtectedRaw: string | undefined;
+let cachedProtectedSet: Set<string> = new Set();
+
 export function getProtectedExternalKbIds(): Set<string> {
   const raw = String(process.env.TELO_PROTECTED_EXTERNAL_KB_IDS || '').trim();
-  if (!raw) return new Set();
-  return new Set(
+  if (raw === cachedProtectedRaw) return cachedProtectedSet;
+  cachedProtectedRaw = raw;
+  if (!raw) {
+    cachedProtectedSet = new Set();
+    return cachedProtectedSet;
+  }
+  cachedProtectedSet = new Set(
     raw
       .split(/[,;\s]+/)
-      .map((s) => s.trim())
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
   );
+  return cachedProtectedSet;
 }
 
 function isProtectedExternalKbId(kbId: string | null | undefined): boolean {
   if (!kbId) return false;
-  return getProtectedExternalKbIds().has(kbId);
+  return getProtectedExternalKbIds().has(String(kbId).trim().toLowerCase());
 }
 
 interface KbRow {
@@ -490,6 +501,9 @@ function validateExternalEngineUrl(
   if (parsed.username || parsed.password) {
     return { ok: false, error: '服务地址中不允许内嵌账号或密码，请通过密钥字段单独配置' };
   }
+  if (isCloudMetadataHostOrIp(parsed.hostname)) {
+    return { ok: false, error: '安全策略禁止指向云元数据或链路本地地址' };
+  }
   return { ok: true, normalized: trimmed };
 }
 
@@ -540,8 +554,10 @@ function fetchCandidateChunksForKeywordSearch(
     }
   }
 
-  // 2. Indexed SQL instr prefilter for 2-char CJK terms (or fallback when FTS5 yields 0 hits)
-  const instrTerms = seen.size === 0 ? cleanTerms.slice(0, 10) : shortTerms.slice(0, 8);
+  // 2. Indexed SQL instr prefilter for standalone 2-char CJK terms (or fallback when FTS5 yields 0 hits).
+  // Skip redundant full-table scans for 2-char bigrams already covered by matched >=3-char FTS5 terms.
+  const uncoveredShortTerms = shortTerms.filter((st) => !longTerms.some((lt) => lt.includes(st)));
+  const instrTerms = seen.size === 0 ? cleanTerms.slice(0, 10) : uncoveredShortTerms.slice(0, 8);
   if (instrTerms.length > 0 && seen.size < limit) {
     const conds = instrTerms
       .map(() => '(instr(lower(content), ?) > 0 OR instr(lower(file_name), ?) > 0)')
@@ -1280,6 +1296,7 @@ function getAccessibleKb(appDb: AppDatabase, tenantId: string, userId: string, k
     )
     .get(kbId, tenantId, userId) as unknown as KbRow | undefined;
   if (!row) return null;
+  if (row.external_kb_id && isProtectedExternalKbId(row.external_kb_id)) return null;
   if (row.scope === 'shared' && row.user_id !== userId) {
     const uRow = appDb.db.prepare('SELECT role FROM users WHERE id = ?').get(userId) as { role?: string } | undefined;
     const role = (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student';
@@ -1404,15 +1421,16 @@ export function listAccessibleKbIdsForUser(
   const role = (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student';
   const rows = appDb.db
     .prepare(
-      `SELECT id, scope, user_id FROM knowledge_bases
+      `SELECT id, scope, user_id, external_kb_id FROM knowledge_bases
        WHERE tenant_id = ? AND (user_id = ? OR scope = 'shared')
        ORDER BY updated_at DESC`
     )
-    .all(tenantId, userId) as unknown as Array<{ id: string; scope: string; user_id: string }>;
+    .all(tenantId, userId) as unknown as Array<{ id: string; scope: string; user_id: string; external_kb_id?: string | null }>;
   return rows
     .filter(
       r =>
         !isProtectedExternalKbId(r.id) &&
+        !isProtectedExternalKbId(r.external_kb_id) &&
         (r.scope !== 'shared' || r.user_id === userId || canUserAccessSharedKb(appDb, tenantId, userId, role, r.id))
     )
     .map(r => r.id);
@@ -2551,7 +2569,10 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       .all(user.tenantId, user.id) as unknown as KbRow[];
 
     const visible = rows.filter(
-      r => r.scope !== 'shared' || canUserAccessSharedKb(appDb, user.tenantId, user.id, user.role, r.id)
+      r =>
+        !isProtectedExternalKbId(r.id) &&
+        !isProtectedExternalKbId(r.external_kb_id) &&
+        (r.scope !== 'shared' || canUserAccessSharedKb(appDb, user.tenantId, user.id, user.role, r.id))
     );
     const engine = await getKbEngineStatus(appDb, user.tenantId);
     res.json({
@@ -2802,12 +2823,13 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       res.status(404).json({ error: '未找到该知识库文档' });
       return;
     }
-    const absPath = path.resolve(appDb.uploadsDir, row.storage_rel_path);
+    const uploadsRoot = path.resolve(appDb.uploadsDir);
+    const absPath = path.resolve(uploadsRoot, row.storage_rel_path);
     const ext = (row.ext || '').toLowerCase();
     const isPlainEditableText = ['.md', '.markdown', '.txt', '.json', '.csv', '.yaml', '.yml', '.xml', '.ts', '.js', '.py'].includes(ext);
     const isText = isPlainEditableText || ext === '.html' || ext === '.htm';
     let content = '';
-    if (fs.existsSync(absPath)) {
+    if (absPath.startsWith(uploadsRoot + path.sep) && fs.existsSync(absPath)) {
       const buf = fs.readFileSync(absPath);
       content = isPlainEditableText ? decodeTextBufferSmart(buf) : await extractTextForIndexingAsync(row.name, buf);
     }
@@ -2852,7 +2874,12 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
 
     const body = (req.body || {}) as { content?: string };
     const nextContent = typeof body.content === 'string' ? body.content : '';
-    const absPath = path.resolve(appDb.uploadsDir, row.storage_rel_path);
+    const uploadsRoot = path.resolve(appDb.uploadsDir);
+    const absPath = path.resolve(uploadsRoot, row.storage_rel_path);
+    if (!absPath.startsWith(uploadsRoot + path.sep)) {
+      res.status(400).json({ error: '文档存储路径非法' });
+      return;
+    }
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
     const buf = Buffer.from(nextContent, 'utf8');
     fs.writeFileSync(absPath, buf);
@@ -3002,8 +3029,9 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       res.status(404).json({ error: '未找到该知识库文件' });
       return;
     }
-    const fullPath = path.join(appDb.uploadsDir, fileRow.storage_rel_path);
-    if (fs.existsSync(fullPath)) {
+    const uploadsRoot = path.resolve(appDb.uploadsDir);
+    const fullPath = path.resolve(uploadsRoot, fileRow.storage_rel_path);
+    if (fullPath.startsWith(uploadsRoot + path.sep) && fs.existsSync(fullPath)) {
       fs.unlinkSync(fullPath);
     }
     appDb.db.prepare('DELETE FROM kb_chunk_embeddings WHERE file_id = ? AND tenant_id = ?').run(fileRow.id, user.tenantId);

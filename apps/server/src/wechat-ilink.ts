@@ -11,7 +11,14 @@ import type {
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
 import { getUserSettings } from './settings.js';
-import { getBotByIdOrSlug } from './bots.js';
+import { getAccessibleBotForUser } from './bots.js';
+import { canUserIdAccessProject } from './files.js';
+import {
+  recordAiAuditLog,
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  tryReserveTokenQuotaForUser
+} from './campus-org.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 
 const DEFAULT_ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com';
@@ -673,7 +680,7 @@ export class WeChatILinkManager {
       });
       return;
     }
-    if (botRow.access_mode === 'allowlist' && allowlist.length > 0 && !allowlist.includes(fromUserId)) {
+    if (botRow.access_mode === 'allowlist' && (allowlist.length === 0 || !allowlist.includes(fromUserId))) {
       this.recordLog({
         tenantId: botRow.tenant_id,
         userId: botRow.user_id,
@@ -688,7 +695,7 @@ export class WeChatILinkManager {
     }
 
     const ownerRow = this.appDb.db
-      .prepare('SELECT id, tenant_id, username, display_name, role, auth_source, created_at FROM users WHERE id = ?')
+      .prepare('SELECT id, tenant_id, username, display_name, role, auth_source, disabled, created_at FROM users WHERE id = ?')
       .get(botRow.user_id) as
       | {
           id: string;
@@ -697,10 +704,11 @@ export class WeChatILinkManager {
           display_name: string;
           role: string;
           auth_source: string;
+          disabled?: number;
           created_at: string;
         }
       | undefined;
-    if (!ownerRow) return;
+    if (!ownerRow || ownerRow.disabled) return;
 
     const ownerUser: UserDTO = {
       id: ownerRow.id,
@@ -711,6 +719,21 @@ export class WeChatILinkManager {
       authSource: ownerRow.auth_source === 'sso' ? 'sso' : 'local',
       createdAt: ownerRow.created_at
     };
+
+    const quota = tryReserveTokenQuotaForUser(this.appDb, ownerUser);
+    if (!quota.allowed) {
+      recordAiAuditLog(this.appDb, {
+        tenantId: ownerUser.tenantId,
+        userId: ownerUser.id,
+        actorName: ownerUser.displayName,
+        action: 'quota_blocked',
+        targetType: 'wechat_ilink',
+        targetId: botRow.id,
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（微信通道）'
+      });
+      return;
+    }
 
     const settings = getUserSettings(this.appDb, ownerUser.id);
     const modelId = (botRow.model || '').trim() || settings.defaultModel || '';
@@ -786,12 +809,16 @@ export class WeChatILinkManager {
     try {
       // Attach bound Bot or default to Telo Bot (space coordinator) so WeChat users can delegate to all specialists
       const wechatBot =
-        (botRow.expert_id ? getBotByIdOrSlug(this.appDb, ownerUser.tenantId, botRow.expert_id) : null) ||
-        getBotByIdOrSlug(this.appDb, ownerUser.tenantId, 'telo-bot');
+        (botRow.expert_id ? getAccessibleBotForUser(this.appDb, ownerUser, botRow.expert_id) : null) ||
+        getAccessibleBotForUser(this.appDb, ownerUser, 'telo-bot');
+      const safeProjectId =
+        botRow.project_id && canUserIdAccessProject(this.appDb, ownerUser.tenantId, ownerUser.id, botRow.project_id)
+          ? botRow.project_id
+          : null;
       const outcome = await this.runtime.runSessionTurn({
         user: ownerUser,
         sessionId,
-        projectId: botRow.project_id,
+        projectId: safeProjectId,
         selectedExpertId: wechatBot ? null : botRow.expert_id,
         bot: wechatBot,
         selectedKbIds,
@@ -808,6 +835,18 @@ export class WeChatILinkManager {
         sourceType: 'im',
         sourceTitle: `微信 · ${botRow.name}`
       });
+
+      if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
+        recordTokenUsageLedger(this.appDb, {
+          tenantId: ownerUser.tenantId,
+          userId: ownerUser.id,
+          runId: outcome.runId || null,
+          source: 'wechat_ilink',
+          model: outcome.model || modelId,
+          promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
+          completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
+        });
+      }
 
       const replyText = (outcome.content || '').trim() || '收到消息，当前暂未生成有效回复，请稍后重试。';
       const doneAt = new Date().toISOString();
@@ -868,6 +907,8 @@ export class WeChatILinkManager {
       } catch {
         // ignore secondary send error
       }
+    } finally {
+      releaseTokenQuotaReservation(quota.reservationId);
     }
   }
 

@@ -1,5 +1,3 @@
-import dns from 'node:dns/promises';
-import net from 'node:net';
 import { Router, type Response } from 'express';
 import type {
   CampusTaskArtifactDTO,
@@ -15,17 +13,20 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
-import { getBotByIdOrSlug, ensureTenantDefaultBots } from './bots.js';
+import { getAccessibleBotForUser, ensureTenantDefaultBots } from './bots.js';
 import { getUserSettings } from './settings.js';
 import {
   canUserAccessScopedResource,
-  checkTokenQuotaForUser,
   getUserOrgContext,
+  isCampusResourceAuthorizedForUser,
   recordAiAuditLog,
-  recordTokenUsageLedger
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  tryReserveTokenQuotaForUser
 } from './campus-org.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { resolveDelegationModelId, type DelegationModelTier, type PiRuntimeManager } from './pi-runtime.js';
+import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync } from './ssrf.js';
 
 interface CampusTaskRow {
   id: string;
@@ -72,6 +73,17 @@ interface CampusTaskLogRow {
 }
 
 const TERMINAL_STATUSES = new Set<CampusTaskStatus>(['completed', 'failed', 'timed_out', 'cancelled']);
+const MAX_PROMPT_CHARS = 50_000;
+const MAX_INPUT_CONTEXT_CHARS = 65_536;
+const MAX_SELECTED_KB_IDS = 20;
+const MAX_SSE_PER_TASK = 10;
+const MAX_SSE_GLOBAL = 200;
+const MAX_ACTIVE_TASKS_GLOBAL = 50;
+
+function getMaxConcurrentTasksPerUser(): number {
+  const n = Number(process.env.TELO_MAX_CONCURRENT_CAMPUS_TASKS || '');
+  return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : 5;
+}
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -82,38 +94,11 @@ function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-function isPrivateIp(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const parts = ip.split('.').map(Number);
-    const [a, b] = parts;
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    return false;
-  }
-  const low = ip.toLowerCase();
-  return low === '::1' || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('fe80:');
-}
-
-async function isCallbackUrlSafe(rawUrl: string): Promise<boolean> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  if (process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1') return true;
-  const host = parsed.hostname.toLowerCase();
-  if (host === 'localhost' || host.endsWith('.local')) return false;
-  if (net.isIP(host)) return !isPrivateIp(host);
-  try {
-    const addrs = await dns.lookup(host, { all: true });
-    return addrs.length > 0 && addrs.every((a) => !isPrivateIp(a.address));
-  } catch {
-    return false;
-  }
+export function validateCallbackUrlSync(rawUrl: string): { ok: true; url: URL } | { ok: false; error: string } {
+  return validateUrlSync(rawUrl, {
+    allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+    allowLoopback: false
+  });
 }
 
 function mapTaskRow(row: CampusTaskRow, logs?: CampusTaskLogDTO[]): CampusTaskDTO {
@@ -157,12 +142,38 @@ function mapTaskRow(row: CampusTaskRow, logs?: CampusTaskLogDTO[]): CampusTaskDT
 
 export class CampusTaskService {
   private readonly subscribers = new Map<string, Set<Response>>();
-  private readonly activeControllers = new Map<string, { controller: AbortController; sessionId: string }>();
+  private readonly subscriberHeartbeats = new Map<Response, NodeJS.Timeout>();
+  private readonly activeControllers = new Map<
+    string,
+    { controller: AbortController; sessionId: string; userId: string; timer?: NodeJS.Timeout }
+  >();
+  private totalSubscriberCount = 0;
 
   constructor(
     private readonly appDb: AppDatabase,
     private readonly runtime: PiRuntimeManager
   ) {}
+
+  public close(): void {
+    for (const [taskId, active] of this.activeControllers.entries()) {
+      if (active.timer) clearTimeout(active.timer);
+      try {
+        active.controller.abort();
+        this.runtime.abortSession(active.sessionId);
+      } catch {
+        // ignore
+      }
+      this.activeControllers.delete(taskId);
+    }
+    for (const taskId of Array.from(this.subscribers.keys())) {
+      this.closeSubscribers(taskId);
+    }
+    for (const [res, hb] of this.subscriberHeartbeats.entries()) {
+      clearInterval(hb);
+      this.subscriberHeartbeats.delete(res);
+    }
+    this.totalSubscriberCount = 0;
+  }
 
   private writeSse(res: Response, seq: number, event: string, data: unknown): void {
     if (res.writableEnded || res.destroyed) return;
@@ -207,11 +218,33 @@ export class CampusTaskService {
     return entry;
   }
 
+  private detachSubscriber(taskId: string, res: Response): void {
+    const hb = this.subscriberHeartbeats.get(res);
+    if (hb) {
+      clearInterval(hb);
+      this.subscriberHeartbeats.delete(res);
+    }
+    const set = this.subscribers.get(taskId);
+    if (set && set.delete(res)) {
+      this.totalSubscriberCount = Math.max(0, this.totalSubscriberCount - 1);
+      if (set.size === 0) {
+        this.subscribers.delete(taskId);
+      }
+    }
+  }
+
   private closeSubscribers(taskId: string): void {
     const subs = this.subscribers.get(taskId);
     if (!subs) return;
-    for (const res of subs) {
-      if (!res.writableEnded) res.end();
+    for (const res of Array.from(subs)) {
+      this.detachSubscriber(taskId, res);
+      if (!res.writableEnded) {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      }
     }
     this.subscribers.delete(taskId);
   }
@@ -247,11 +280,16 @@ export class CampusTaskService {
     if (taskRow.tenant_id !== user.tenantId) return false;
     if (user.role === 'admin' || taskRow.user_id === user.id) return true;
     const org = getUserOrgContext(this.appDb, user.tenantId, user.id, user.role);
-    if (taskRow.dept_id && org.deptIds.has(taskRow.dept_id) && org.orgRoles.has('dept_admin')) return true;
+    if (taskRow.dept_id && org.adminDeptIds.has(taskRow.dept_id)) return true;
     return false;
   }
 
   public attachSseStream(taskId: string, res: Response, afterSeq = 0): void {
+    const existingSet = this.subscribers.get(taskId);
+    if ((existingSet?.size ?? 0) >= MAX_SSE_PER_TASK || this.totalSubscriberCount >= MAX_SSE_GLOBAL) {
+      res.status(429).json({ error: '当前任务实时流订阅连接数已达上限，请稍后再试' });
+      return;
+    }
     if (!res.headersSent) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -278,9 +316,23 @@ export class CampusTaskService {
       this.subscribers.set(taskId, set);
     }
     set.add(res);
-    res.on('close', () => {
-      set?.delete(res);
-    });
+    this.totalSubscriberCount += 1;
+    const hb = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        this.detachSubscriber(taskId, res);
+        return;
+      }
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        this.detachSubscriber(taskId, res);
+      }
+    }, 30_000);
+    hb.unref?.();
+    this.subscriberHeartbeats.set(res, hb);
+    const cleanup = () => this.detachSubscriber(taskId, res);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
   }
 
   private mirrorTaskRow(taskId: string): void {
@@ -296,29 +348,46 @@ export class CampusTaskService {
     if (!prompt) {
       return { error: '请提供任务执行指令 prompt', statusCode: 400 };
     }
+    if (prompt.length > MAX_PROMPT_CHARS) {
+      return { error: `任务指令 prompt 超出长度上限（最多 ${MAX_PROMPT_CHARS} 字符）`, statusCode: 400 };
+    }
 
-    const quota = checkTokenQuotaForUser(this.appDb, user);
-    if (!quota.allowed) {
-      recordAiAuditLog(this.appDb, {
-        tenantId: user.tenantId,
-        userId: user.id,
-        deptId: user.deptId ?? null,
-        majorId: user.majorId ?? null,
-        actorName: user.displayName,
-        action: 'quota_blocked',
-        targetType: 'campus_task',
-        targetId: '',
-        status: 'blocked',
-        summary: quota.reason || 'Token 配额超限拦截'
-      });
-      return { error: quota.reason || 'Token 配额已达上限', statusCode: 429 };
+    const inputContextJson = JSON.stringify(reqBody.inputContext || {});
+    if (inputContextJson.length > MAX_INPUT_CONTEXT_CHARS) {
+      return { error: 'inputContext 结构化上下文体积超出 64KB 上限', statusCode: 400 };
+    }
+
+    const callbackUrl = String(reqBody.callbackUrl || '').trim().slice(0, 512);
+    if (callbackUrl) {
+      const cbCheck = validateCallbackUrlSync(callbackUrl);
+      if (!cbCheck.ok) {
+        return { error: `回调地址 callbackUrl 不安全：${cbCheck.error}`, statusCode: 400 };
+      }
+    }
+
+    // Active concurrency cap (per-user & global)
+    let userActiveCount = 0;
+    for (const active of this.activeControllers.values()) {
+      if (active.userId === user.id) userActiveCount += 1;
+    }
+    if (userActiveCount >= getMaxConcurrentTasksPerUser() || this.activeControllers.size >= MAX_ACTIVE_TASKS_GLOBAL) {
+      return { error: '当前并发执行任务数已达上限，请等待已有任务完成后再提交', statusCode: 429 };
     }
 
     const org = getUserOrgContext(this.appDb, user.tenantId, user.id, user.role);
-    const deptId = reqBody.deptId ?? org.primaryDeptId ?? null;
-    const majorId = reqBody.majorId ?? org.primaryMajorId ?? null;
-    const projectId = reqBody.projectId ? String(reqBody.projectId).trim() : null;
+    const isCampusAdmin = user.role === 'admin' || org.orgRoles.has('campus_admin');
+    const deptId = reqBody.deptId ? String(reqBody.deptId).trim() : org.primaryDeptId ?? null;
+    const majorId = reqBody.majorId ? String(reqBody.majorId).trim() : org.primaryMajorId ?? null;
+    if (!isCampusAdmin) {
+      if (reqBody.deptId && deptId && !org.deptIds.has(deptId)) {
+        return { error: '无权代表非所属院系提交任务或计入他人额度池', statusCode: 403 };
+      }
+      if (reqBody.majorId && majorId && !org.majorIds.has(majorId)) {
+        return { error: '无权代表非所属专业提交任务', statusCode: 403 };
+      }
+    }
 
+    const projectId = reqBody.projectId ? String(reqBody.projectId).trim() : null;
     if (projectId) {
       const proj = this.appDb.db
         .prepare('SELECT id, tenant_id, user_id, visibility, dept_id, major_id FROM projects WHERE id = ?')
@@ -348,12 +417,38 @@ export class CampusTaskService {
 
     ensureTenantDefaultBots(this.appDb, user.tenantId);
     const botSlug = String(reqBody.targetBot || 'telo-bot').trim() || 'telo-bot';
+    const accessibleBot = getAccessibleBotForUser(this.appDb, user, botSlug);
+    if (!accessibleBot) {
+      return { error: '指定的数字助手不存在或未向您所在组织分发授权', statusCode: 403 };
+    }
     const skillSlug = String(reqBody.skillSlug || '').trim();
+    if (skillSlug && !isCampusResourceAuthorizedForUser(this.appDb, user, 'skill', skillSlug)) {
+      return { error: '指定的专业技能未向您所在院系/专业授权分发', statusCode: 403 };
+    }
+
+    const quota = tryReserveTokenQuotaForUser(this.appDb, user);
+    if (!quota.allowed) {
+      recordAiAuditLog(this.appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId,
+        majorId,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'campus_task',
+        targetId: '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截'
+      });
+      return { error: quota.reason || 'Token 配额已达上限', statusCode: 429 };
+    }
+
     const modelTier: DelegationModelTier =
       reqBody.modelTier === 'fast' || reqBody.modelTier === 'strong' ? reqBody.modelTier : 'default';
-    const title = String(reqBody.title || prompt.replace(/\s+/g, ' ').slice(0, 60)).trim();
-    const inputContextJson = JSON.stringify(reqBody.inputContext || {});
-    const callbackUrl = String(reqBody.callbackUrl || '').trim().slice(0, 512);
+    const title = String(reqBody.title || prompt.replace(/\s+/g, ' ').slice(0, 60)).trim().slice(0, 200);
+    const selectedKbIds = Array.isArray(reqBody.selectedKbIds)
+      ? reqBody.selectedKbIds.map(String).slice(0, MAX_SELECTED_KB_IDS)
+      : [];
     const taskId = newId('ctask');
     const sessionId = newId('csess');
     const now = new Date().toISOString();
@@ -408,10 +503,11 @@ export class CampusTaskService {
       skillSlug,
       explicitModel: reqBody.model,
       modelTier,
-      selectedKbIds: Array.isArray(reqBody.selectedKbIds) ? reqBody.selectedKbIds.map(String) : [],
+      selectedKbIds,
       inputContext: reqBody.inputContext,
       timeoutMs: reqBody.timeoutMs,
-      callbackUrl
+      callbackUrl,
+      quotaReservationId: quota.reservationId
     });
 
     const created = this.getTask(taskId, true)!;
@@ -433,23 +529,27 @@ export class CampusTaskService {
       inputContext?: Record<string, unknown>;
       timeoutMs?: number;
       callbackUrl?: string;
+      quotaReservationId?: string;
     }
   ): void {
     const controller = new AbortController();
-    this.activeControllers.set(taskId, { controller, sessionId: opts.sessionId });
-
     const startedAt = Date.now();
-    const timeoutMs = Math.max(15_000, Math.min(600_000, Number(opts.timeoutMs || 180_000)));
+    const rawTimeout = Number(opts.timeoutMs);
+    const timeoutMs = Number.isFinite(rawTimeout)
+      ? Math.max(15_000, Math.min(600_000, Math.floor(rawTimeout)))
+      : 180_000;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
       this.runtime.abortSession(opts.sessionId);
     }, timeoutMs);
+    timer.unref?.();
+    this.activeControllers.set(taskId, { controller, sessionId: opts.sessionId, userId: user.id, timer });
 
     void (async () => {
       try {
-        const bot = getBotByIdOrSlug(this.appDb, user.tenantId, opts.botSlug) || undefined;
+        const bot = getAccessibleBotForUser(this.appDb, user, opts.botSlug) || undefined;
         const settings = getUserSettings(this.appDb, user.id);
         const fallbackModel = (opts.explicitModel || settings.defaultModel || 'deepseek-flash').trim();
         const resolvedModel = opts.explicitModel
@@ -622,7 +722,7 @@ export class CampusTaskService {
         if (current?.status === 'cancelled') {
           return;
         }
-        const errMsg = err instanceof Error ? err.message : String(err);
+        const errMsg = sanitizeErrorMessage(err, 600);
         const nextStatus: CampusTaskStatus = timedOut ? 'timed_out' : 'failed';
         const phase = timedOut ? `任务执行超时（>${Math.round(timeoutMs / 1000)}s）` : '执行异常失败';
         const now = new Date().toISOString();
@@ -634,9 +734,9 @@ export class CampusTaskService {
                  updated_at = ?, finished_at = ?
              WHERE id = ?`
           )
-          .run(nextStatus, phase, elapsedMs, errMsg.slice(0, 1000), now, now, taskId);
+          .run(nextStatus, phase, elapsedMs, errMsg.slice(0, 600), now, now, taskId);
         this.mirrorTaskRow(taskId);
-        this.appendLog(taskId, nextStatus, errMsg.slice(0, 400));
+        this.appendLog(taskId, nextStatus, errMsg.slice(0, 300));
         recordAiAuditLog(this.appDb, {
           tenantId: user.tenantId,
           userId: user.id,
@@ -651,6 +751,7 @@ export class CampusTaskService {
         });
       } finally {
         clearTimeout(timer);
+        releaseTokenQuotaReservation(opts.quotaReservationId);
         this.activeControllers.delete(taskId);
         this.closeSubscribers(taskId);
       }
@@ -678,22 +779,24 @@ export class CampusTaskService {
   }
 
   private async sendCallback(callbackUrl: string, task: CampusTaskDTO): Promise<void> {
-    if (!(await isCallbackUrlSafe(callbackUrl))) return;
     try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 8_000);
-      try {
-        await fetch(callbackUrl, {
+      const resp = await fetchWithSsrfGuard(
+        callbackUrl,
+        {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ event: 'campus.task.finished', task }),
-          signal: controller.signal
-        });
-      } finally {
-        clearTimeout(t);
-      }
+          body: JSON.stringify({ event: 'campus.task.finished', task })
+        },
+        {
+          allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+          allowLoopback: false,
+          maxRedirects: 0,
+          timeoutMs: 8_000
+        }
+      );
+      void resp.body?.cancel?.();
     } catch {
-      // Non-fatal webhook delivery error
+      // Non-fatal webhook delivery error (including SSRF/redirect rejection)
     }
   }
 
@@ -741,9 +844,25 @@ export class CampusTaskService {
     }
 
     // Staged human-in-the-loop continuation (e.g. batch attachments reviewed -> proceed to next stage)
-    const followUp = String(body.message || '').trim() || '上一批内容已人工审阅确认无误，请继续推进下一阶段。';
+    const followUp = String(body.message || '').trim().slice(0, MAX_PROMPT_CHARS) || '上一批内容已人工审阅确认无误，请继续推进下一阶段。';
     if (this.activeControllers.has(taskId)) {
       return { error: '该任务仍在执行中，无需重复触发续跑', statusCode: 409 };
+    }
+    const quota = tryReserveTokenQuotaForUser(this.appDb, user);
+    if (!quota.allowed) {
+      recordAiAuditLog(this.appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: row.dept_id,
+        majorId: row.major_id,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'campus_task',
+        targetId: taskId,
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（阶段续跑）'
+      });
+      return { error: quota.reason || 'Token 配额已达上限', statusCode: 429 };
     }
     this.updateTaskStatus(taskId, 'queued', '已收到人工审定意见，启动下一阶段执行', { finished_at: null, error_message: '' });
     this.appendLog(taskId, 'stage_confirmed', `人工审定继续：${followUp.slice(0, 120)}`);
@@ -767,7 +886,8 @@ export class CampusTaskService {
       modelTier: (row.model_tier === 'fast' || row.model_tier === 'strong' ? row.model_tier : 'default') as DelegationModelTier,
       selectedKbIds: [],
       inputContext: safeParseJson<Record<string, unknown>>(row.input_context_json, {}),
-      callbackUrl: row.callback_url
+      callbackUrl: row.callback_url,
+      quotaReservationId: quota.reservationId
     });
 
     return { task: this.getTask(taskId, true)! };
@@ -782,6 +902,7 @@ export class CampusTaskService {
     }
     const active = this.activeControllers.get(taskId);
     if (active) {
+      if (active.timer) clearTimeout(active.timer);
       active.controller.abort();
       this.runtime.abortSession(active.sessionId);
       this.activeControllers.delete(taskId);
@@ -838,7 +959,8 @@ export class CampusTaskService {
     user: UserDTO,
     opts?: { status?: string; deptId?: string; majorId?: string; limit?: number; allTenant?: boolean }
   ): CampusTaskDTO[] {
-    const limit = Math.max(1, Math.min(200, Number(opts?.limit ?? 50)));
+    const rawLimit = Number(opts?.limit ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
     const clauses = ['tenant_id = ?'];
     const params: Array<string | number> = [user.tenantId];
     if (!(opts?.allTenant && user.role === 'admin')) {
