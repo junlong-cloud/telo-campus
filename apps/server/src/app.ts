@@ -32,13 +32,14 @@ import {
   createBrowserExtAdminRouter,
   createBrowserExtPublicRouter
 } from './browser-ext-bridge.js';
-import { createCampusTasksRouter } from './campus-tasks.js';
+import { createCampusTasksRouter, type CampusTaskServiceOptions } from './campus-tasks.js';
 import { createCampusAdminRouter } from './campus-admin.js';
 import { sanitizeErrorMessage } from './ssrf.js';
 
 export interface CreateServerOptions {
   dataDir?: string;
   repoRoot?: string;
+  campusTaskOptions?: CampusTaskServiceOptions;
 }
 
 export interface ServerBundle {
@@ -172,7 +173,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   apiRouter.use(createBotsRouter(appDb));
   apiRouter.use(createChannelsRouter(appDb, runtime, runManager));
   apiRouter.use(createSessionsRouter(appDb, runtime, runManager));
-  const campusTasks = createCampusTasksRouter(appDb, runtime);
+  const campusTasks = createCampusTasksRouter(appDb, runtime, options?.campusTaskOptions);
   apiRouter.use(campusTasks.router);
   apiRouter.use(createCampusAdminRouter(appDb, campusTasks.taskService));
   apiRouter.use(createBrowserRouter(browserEngine, appDb));

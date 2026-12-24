@@ -58,7 +58,7 @@ export function getProtectedExternalKbIds(): Set<string> {
   return cachedProtectedSet;
 }
 
-function isProtectedExternalKbId(kbId: string | null | undefined): boolean {
+export function isProtectedExternalKbId(kbId: string | null | undefined): boolean {
   if (!kbId) return false;
   return getProtectedExternalKbIds().has(String(kbId).trim().toLowerCase());
 }

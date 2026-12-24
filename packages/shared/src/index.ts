@@ -2395,6 +2395,7 @@ export interface CampusTaskDTO {
   prompt: string;
   modelTier: 'default' | 'fast' | 'strong';
   modelUsed: string;
+  selectedKbIds?: string[];
   status: CampusTaskStatus;
   currentPhase: string;
   stepCount: number;
@@ -2426,6 +2427,7 @@ export interface CampusTaskConfirmRequest {
   customNotes?: Record<string, string>;
   message?: string;
   skip?: boolean;
+  selectedKbIds?: string[];
 }
 
 export type TokenQuotaScope = 'campus' | 'dept' | 'major' | 'user';
