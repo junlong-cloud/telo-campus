@@ -16,7 +16,7 @@ const bundle = createServer({
   dataDir: process.env.TEACHCUB_DATA_DIR || undefined
 });
 
-bundle.app.listen(PORT, HOST, () => {
+const server = bundle.app.listen(PORT, HOST, () => {
   console.log(`[Telo-Campus Server v0.19.0] listening on http://${HOST}:${PORT} (web · db=${bundle.appDb.dbDriver})`);
   const hasCustomAdminPwd = String(process.env.TELO_INITIAL_ADMIN_PASSWORD || '').trim().length >= 8;
   if (hasCustomAdminPwd) {
@@ -31,12 +31,45 @@ bundle.app.listen(PORT, HOST, () => {
 });
 
 let shuttingDown = false;
-function gracefulShutdown() {
+async function gracefulShutdown(signal?: string) {
   if (shuttingDown) return;
   shuttingDown = true;
-  bundle.close();
-  process.exit(0);
+  const forceExitTimer = setTimeout(() => {
+    console.warn(`[Telo-Campus Server] 优雅停机超过 8000ms 硬超时（${signal || 'SIGNAL'}），强制退出`);
+    process.exit(0);
+  }, 8_000);
+  forceExitTimer.unref?.();
+
+  try {
+    const serverClosed = new Promise<void>((resolve) => {
+      try {
+        server.close(() => resolve());
+        if (typeof server.closeIdleConnections === 'function') {
+          server.closeIdleConnections();
+        }
+      } catch {
+        resolve();
+      }
+    });
+    await bundle.closeAsync(5_000);
+    await Promise.race([
+      serverClosed,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1_500);
+        t.unref?.();
+      })
+    ]);
+  } catch (err) {
+    console.error('[Telo-Campus Server] 优雅停机收尾异常:', err);
+  } finally {
+    clearTimeout(forceExitTimer);
+    process.exit(0);
+  }
 }
 
-process.on('SIGINT', gracefulShutdown);
-process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', () => {
+  void gracefulShutdown('SIGINT');
+});
+process.on('SIGTERM', () => {
+  void gracefulShutdown('SIGTERM');
+});

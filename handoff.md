@@ -1,6 +1,6 @@
 # Telo-Campus 项目交接文档（handoff.md）
 
-> 最后更新：2026-12-25 | 当前版本：v0.19.0（高校垂域 Web 专版 · A+B+C1+C2+T6b/c/d+T10+T11 全合体交付基线）
+> 最后更新：2026-12-25 | 当前版本：v0.19.0（高校垂域 Web 专版 · A+B+C1+C2+T6b/c/d+T10+T11+T12 全合体交付基线）
 
 ## 一、已落地核心能力（全部经编译、单测、评测、真实浏览器 E2E 与 Linux Docker 核验）
 
@@ -41,11 +41,16 @@
    - 在 `apps/server/src/db.ts`（`ensureSchema()` 就绪后自动把初始/已有 `tenants` 与 `users` 排入镜像队列并刷盘）、`apps/server/src/auth.ts`（注册）、`apps/server/src/admin.ts`（后台建/改/删用户与 `tenants.sso_enabled`）、`apps/server/src/campus-sso.ts`（SSO 开通与信息同步）和 `apps/server/src/campus-org.ts`（`upsertOrgMember` 同步 `users.dept_id/major_id`）全链路补齐 MySQL 写穿镜像（严禁明文口令），并将 `'tenants'`、`'users'` 纳入 `DEFAULT_RECONCILE_TABLES`（14 张全校核心对账表）；
    - `apps/server/src/campus-admin.ts` 新增院系/专业删前关联保护（院系仍关联专业或成员归属、专业仍关联成员归属时返回 HTTP `409` 及精确中文数量提示，清空后删除返回 200），并补齐 `org_member_upsert`、`org_dept_delete`、`org_major_delete`、`quota_policy_delete`、`resource_distribute_delete` 5 处中文审计日志，配套 `apps/server/src/campus-mysql-users-and-audit.test.ts`；
    - 在独立真机 Linux Docker 双容器栈（MySQL 8.0 + `node:22-slim`，无 `openpyxl`）实测验通：`/api/health`（`ok: true, dbDriver: "mysql", mysqlReady: true`）、`npm run smoke:campus`、容器内 `python3` 执行 `check_plan.py --profile vocational-bachelor` 与 `check_provincial_7tables.py --stdlib-xlsx`（零 `ENOENT`、零 `openpyxl` 崩溃）、线上 409 删前护栏，以及 `GET /api/admin/campus/db-health?reconcile=1` 全 14 张对账表（含 `tenants` 与 `users`）**`inSync: true` 零漂移**（MySQL 8.0 38 张表实库核验一致），测完彻底清理 0 容器/卷/镜像残留。
+10. **优雅异步停机、共享知识库/搜索连接器真隔离与 18 表 MySQL 零漂移（T12）**：
+   - **优雅异步停机防丢数**：在 `mysql-adapter.ts`、`db.ts`、`app.ts` 新增幂等 `closeAsync(timeoutMs)`（先停调度器/IM/任务/扩展桥/运行器，再并发关闭浏览器引擎与等待 `mysqlPool.close()` 完成镜像队列刷盘及 `pool.end()`，最后安全关闭 SQLite），`index.ts` 在 `SIGINT`/`SIGTERM` 先停接新连接并等待 `bundle.closeAsync(5_000)`（外层 `8_000ms` `.unref()` 硬超时兜底），保留同步 `close()` 兼容既有测试；
+   - **共享知识库权限与 `campus_resource_grants` 真接通**：`admin.ts` `canUserAccessSharedKb()` 叠加 `isCampusResourceAuthorizedForUser(..., 'kb', kbId)` 实现按院系/专业精准隔离（`kb_official_*` 保持零配置全校可用）；`kb.ts` 禁止普通教师/学生创建或升级 `scope: 'shared'`（返回 403），`dept_admin` 创建/更新共享库自动写入本院系 `campus_resource_grants` 与审计日志，补齐 `users` 查询 `tenant_id` 隔离及全部 WeKnora `fetch` `finally { clearTimeout(timer) }` 降级保护；`/api/auth/me` 透出 `orgRoles` 对齐前端 `CreateKbDialog` 与 `LibraryPage` 权限展示；
+   - **共享搜索连接器生效与 Bot 范围校验**：`connectors.ts` `resolveConfiguredSearchConnector()` 放通并按 `canUserAccessScopedResource` 严格隔离 `campus_shared` / `dept_shared` / `major_shared` 博查/Tavily 搜索连接器（优先个人已连通、其次已授权共享已连通）；`bots.ts` `POST /bots` 与 `PATCH /bots/:id` 接通 `resolveAuthorizedResourceScope` 校验并落库 `dept_id`/`major_id`；
+   - **18 张核心表零漂移对账**：补齐 `knowledge_bases`、`kb_files`、`mcp_connectors`（仅写加密密文 `secret_enc`/`custom_headers_enc`）与 `bots` 全链路 MySQL 写穿镜像与删除同步，将四表纳入 `DEFAULT_RECONCILE_TABLES`（14 → 18 张表），配套 `apps/server/src/campus-kb-search-shutdown.test.ts` 全项验证。
 
 ## 二、数据库运行架构与运维边界（团队对齐真相）
 
-- **建表与仓储现状**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **38 张**表；`apps/server/src/db/campus-mysql-repo.ts`（`CampusMysqlRepository`）已完整实现并挂载至 `appDb.mysqlRepo`，支持多节点并发安全配额预占、异步 CRUD 与 SQLite ↔ MySQL 14 张核心表（含 `tenants`/`users`）自动对账补齐。
-- **默认单实例运行态**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署默认通过本地 SQLite 承载低延迟同步读，同时经 `mysql-adapter.ts` 有界重试队列向 MySQL 写穿镜像同步（含 `tenants`/`users`/组织/任务/审计/项目/会话的新增、更新与删除）并周期探活自愈；运维可随时调用 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 核验双库一致性与自动补齐。如后续需要多节点无本地盘水平扩展，直接将对应路由入口切换调用已就绪的 `appDb.mysqlRepo` 异步方法即可，表结构与仓储层均已就绪。
+- **建表与仓储现状**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **38 张**表；`apps/server/src/db/campus-mysql-repo.ts`（`CampusMysqlRepository`）已完整实现并挂载至 `appDb.mysqlRepo`，支持多节点并发安全配额预占、异步 CRUD 与 SQLite ↔ MySQL 18 张核心表（含 `tenants`/`users`/`knowledge_bases`/`kb_files`/`mcp_connectors`/`bots`）自动对账补齐。
+- **默认单实例运行态**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署默认通过本地 SQLite 承载低延迟同步读，同时经 `mysql-adapter.ts` 有界重试队列向 MySQL 写穿镜像同步（含 `tenants`/`users`/组织/任务/审计/项目/会话/知识库/连接器/助手的新增、更新与删除）并周期探活自愈，优雅停机自动刷盘；运维可随时调用 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 核验双库一致性与自动补齐。如后续需要多节点无本地盘水平扩展，直接将对应路由入口切换调用已就绪的 `appDb.mysqlRepo` 异步方法即可，表结构与仓储层均已就绪。
 
 ## 三、团队开箱联调与进校部署指引
 

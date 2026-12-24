@@ -242,9 +242,23 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
       ? { ...baseActiveKb, ...activeKbFresh }
       : baseActiveKb;
 
+  const canManageSharedScope = useMemo(
+    () =>
+      Boolean(
+        user.role === 'admin' ||
+          user.orgRoles?.includes('campus_admin') ||
+          user.orgRoles?.includes('dept_admin')
+      ),
+    [user.role, user.orgRoles]
+  );
+
   const canWriteKb = useCallback(
     (kb: KnowledgeBaseDTO | null) =>
-      Boolean(kb && (!kb.isOfficial || user.role === 'admin') && (kb.scope === 'personal' || user.role === 'admin')),
+      Boolean(
+        kb &&
+          (!kb.isOfficial || user.role === 'admin') &&
+          (kb.scope === 'personal' || user.role === 'admin' || Boolean(kb.isOwner))
+      ),
     [user.role]
   );
 
@@ -426,7 +440,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
       const res = await api.updateKnowledgeBase(editingKb.id, {
         name: editKbName.trim(),
         description: editKbDesc.trim(),
-        scope: user.role === 'admin' ? editKbScope : editingKb.scope
+        scope: canManageSharedScope ? editKbScope : editingKb.scope
       });
       if (activeKbId === editingKb.id && res.knowledgeBase) {
         setActiveKbFresh(res.knowledgeBase);
@@ -1072,7 +1086,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                   maxLength={200}
                 />
               </label>
-              {user.role === 'admin' && (
+              {canManageSharedScope ? (
                 <label className="field-label">
                   <span>可见范围</span>
                   <select
@@ -1081,9 +1095,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                     onChange={(e) => setEditKbScope(e.target.value as KbScope)}
                   >
                     <option value="personal">个人库（仅自己可见）</option>
-                    <option value="shared">团队共享（全空间成员可用）</option>
+                    <option value="shared">团队共享（管理员 / 本院系共享）</option>
                   </select>
                 </label>
+              ) : (
+                <div style={{ fontSize: 12, color: 'var(--ds-text-muted)', lineHeight: 1.5 }}>
+                  可见范围：{editingKb.scope === 'shared' ? '共享知识库' : '个人库'}（共享知识库需管理员权限）
+                </div>
               )}
               <div className="dialog-foot" style={{ padding: '10px 0 0', borderTop: 'none' }}>
                 <button

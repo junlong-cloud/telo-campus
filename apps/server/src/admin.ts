@@ -14,6 +14,7 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { hashPassword, maskApiKey, newId } from './crypto.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
+import { isCampusResourceAuthorizedForUser } from './campus-org.js';
 import { listSkillsForUser } from './catalog.js';
 import { getSkillHealthSummary } from './harness.js';
 
@@ -176,13 +177,25 @@ export function canUserAccessSharedKb(
   const grant = appDb.db
     .prepare('SELECT access_mode, allowed_user_ids_json FROM kb_access_grants WHERE kb_id = ? AND tenant_id = ?')
     .get(kbId, tenantId) as unknown as { access_mode: string; allowed_user_ids_json: string } | undefined;
-  if (!grant || grant.access_mode !== 'restricted') return true;
-  try {
-    const allowed = JSON.parse(grant.allowed_user_ids_json) as string[];
-    return Array.isArray(allowed) && allowed.includes(userId);
-  } catch {
-    return false;
+  if (grant && grant.access_mode === 'restricted') {
+    try {
+      const allowed = JSON.parse(grant.allowed_user_ids_json) as string[];
+      if (!Array.isArray(allowed) || !allowed.includes(userId)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
   }
+  if (kbId.startsWith('kb_official_')) {
+    return true;
+  }
+  return isCampusResourceAuthorizedForUser(
+    appDb,
+    { id: userId, tenantId, role: userRole },
+    'kb',
+    kbId
+  );
 }
 
 export function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {

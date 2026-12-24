@@ -563,6 +563,7 @@ interface CreateKbDialogProps {
   title?: string;
   submitLabel?: string;
   subtitle?: string;
+  canCreateSharedKb?: boolean;
   onClose: () => void;
   onSubmit: (payload: CreateKbRequest) => Promise<void>;
 }
@@ -572,6 +573,7 @@ export const CreateKbDialog: React.FC<CreateKbDialogProps> = ({
   title = '新建知识库',
   submitLabel = '创建知识库',
   subtitle,
+  canCreateSharedKb = false,
   onClose,
   onSubmit
 }) => {
@@ -607,7 +609,7 @@ export const CreateKbDialog: React.FC<CreateKbDialogProps> = ({
     try {
       await onSubmit({
         name: trimmed,
-        scope,
+        scope: canCreateSharedKb ? scope : 'personal',
         description: description.trim() || undefined
       });
       onClose();
@@ -663,13 +665,20 @@ export const CreateKbDialog: React.FC<CreateKbDialogProps> = ({
             <select
               id="new-kb-scope"
               className="field-select"
-              value={scope}
+              value={canCreateSharedKb ? scope : 'personal'}
               onChange={(e) => setScope(e.target.value as KbScope)}
-              disabled={saving}
+              disabled={saving || !canCreateSharedKb}
             >
               <option value="personal">个人知识库（仅自己可见与检索）</option>
-              <option value="shared">共享知识库（院系与团队协作共享）</option>
+              {canCreateSharedKb && (
+                <option value="shared">共享知识库（院系与团队协作共享）</option>
+              )}
             </select>
+            {!canCreateSharedKb && (
+              <div style={{ fontSize: 12, color: 'var(--ds-text-muted)', marginTop: 4 }}>
+                共享知识库需管理员权限，普通教师与学生默认创建个人知识库。
+              </div>
+            )}
           </div>
 
           <div>

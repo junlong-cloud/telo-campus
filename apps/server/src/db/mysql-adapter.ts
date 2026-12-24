@@ -85,7 +85,7 @@ export interface CampusMysqlPool {
   startHealthMonitor(intervalMs?: number): void;
   stopHealthMonitor(): void;
   getHealthSnapshot(): MysqlHealthSnapshot;
-  close(): Promise<void>;
+  close(timeoutMs?: number): Promise<void>;
 }
 
 const ALLOWED_MIRROR_TABLES = new Set([
@@ -446,6 +446,7 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
   let draining = false;
   let activeDrainPromise: Promise<{ flushed: number; failed: number }> | null = null;
   let closed = false;
+  let closePromise: Promise<void> | null = null;
   let healthTimer: NodeJS.Timeout | null = null;
   let retryTimer: NodeJS.Timeout | null = null;
   let lastTableCount: number | null = null;
@@ -810,19 +811,37 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
       };
     },
 
-    async close() {
+    async close(timeoutMs = 5_000) {
+      if (closePromise) return closePromise;
       if (closed) return;
-      adapter.stopHealthMonitor();
-      if (adapter.ready && mirrorQueue.length > 0) {
-        try {
-          await adapter.flushMirrorQueue(1_500);
-        } catch {
-          // Best-effort flush before teardown
+      closePromise = (async () => {
+        adapter.stopHealthMonitor();
+        const flushTimeout = Math.max(
+          100,
+          Math.min(Number.isFinite(timeoutMs) ? timeoutMs : 5_000, 5_000)
+        );
+        if (adapter.ready && (mirrorQueue.length > 0 || draining || activeDrainPromise !== null)) {
+          try {
+            await Promise.race([
+              adapter.flushMirrorQueue(flushTimeout),
+              new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, flushTimeout);
+                t.unref?.();
+              })
+            ]);
+          } catch {
+            // Best-effort flush before teardown
+          }
         }
-      }
-      closed = true;
-      adapter.ready = false;
-      await pool.end();
+        closed = true;
+        adapter.ready = false;
+        try {
+          await pool.end();
+        } catch {
+          // Ignore if pool was already closed
+        }
+      })();
+      return closePromise;
     }
   };
 

@@ -38,6 +38,7 @@ export interface UserDTO {
   authSource: AuthSource;
   deptId?: string | null;
   majorId?: string | null;
+  orgRoles?: CampusOrgRole[];
   externalUserId?: string | null;
   createdAt: string;
 }
@@ -511,6 +512,7 @@ export interface KnowledgeBaseDTO {
   fileCount: number;
   engine: 'weknora' | 'local';
   isOfficial?: boolean;
+  isOwner?: boolean;
   vectorChunkCount?: number;
   totalChunkCount?: number;
   vectorModel?: string;
@@ -1110,7 +1112,14 @@ export * from './avatar.js';
 import type { BotAvatarConfig } from './avatar.js';
 
 export type BotRoleType = 'coordinator' | 'specialist';
-export type BotVisibility = 'all' | 'admins' | 'owner';
+export type BotVisibility =
+  | 'all'
+  | 'admins'
+  | 'owner'
+  | 'private'
+  | 'major_shared'
+  | 'dept_shared'
+  | 'campus_shared';
 export type BotAvatarStyle =
   | 'bot-blue'
   | 'star-amber'
@@ -1262,6 +1271,8 @@ export interface BotDTO {
   thinkingLevel: ThinkingLevel | 'default';
   creditSource: 'auto' | 'space' | 'personal';
   visibility: BotVisibility;
+  deptId?: string | null;
+  majorId?: string | null;
   defaultProjectId: string | null;
   allowedDelegateBotIds: string[];
   skillIds: string[];
@@ -1320,6 +1331,8 @@ export interface CreateBotRequest {
   thinkingLevel?: ThinkingLevel | 'default';
   creditSource?: 'auto' | 'space' | 'personal';
   visibility?: BotVisibility;
+  deptId?: string | null;
+  majorId?: string | null;
   defaultProjectId?: string | null;
   allowedDelegateBotIds?: string[];
   skillIds?: string[];

@@ -58,6 +58,7 @@ export interface AppDatabase {
   defaultAgentPrompt: string;
   ensureUserDefaults(tenantId: string, userId: string): void;
   close(): void;
+  closeAsync(timeoutMs?: number): Promise<void>;
 }
 
 function loadDefaultAgentMd(repoRoot: string): string {
@@ -1697,7 +1698,20 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
       });
   }
 
-  return {
+  let sqliteClosed = false;
+  let mysqlCloseStarted = false;
+  let closeAsyncPromise: Promise<void> | null = null;
+  const safeCloseSqlite = () => {
+    if (sqliteClosed) return;
+    sqliteClosed = true;
+    try {
+      db.close();
+    } catch {
+      // Ignore if SQLite handle was already closed
+    }
+  };
+
+  const appDb: AppDatabase = {
     db,
     dbDriver,
     mysqlPool,
@@ -1710,11 +1724,44 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     defaultAgentPrompt,
     ensureUserDefaults,
     close() {
-      if (mysqlPool) {
-        mysqlPool.stopHealthMonitor();
-        void mysqlPool.close().catch(() => {});
+      const activeMysqlPool = appDb.mysqlPool;
+      if (activeMysqlPool && !mysqlCloseStarted) {
+        mysqlCloseStarted = true;
+        try {
+          activeMysqlPool.stopHealthMonitor();
+        } catch {
+          // ignore
+        }
+        void activeMysqlPool.close().catch(() => {});
       }
-      db.close();
+      safeCloseSqlite();
+    },
+    closeAsync(timeoutMs = 5_000): Promise<void> {
+      if (closeAsyncPromise) return closeAsyncPromise;
+      closeAsyncPromise = (async () => {
+        const activeMysqlPool = appDb.mysqlPool;
+        if (activeMysqlPool && !mysqlCloseStarted) {
+          mysqlCloseStarted = true;
+          const flushTimeout = Math.max(
+            100,
+            Math.min(Number.isFinite(timeoutMs) ? timeoutMs : 5_000, 5_000)
+          );
+          try {
+            activeMysqlPool.stopHealthMonitor();
+          } catch {
+            // ignore
+          }
+          try {
+            await activeMysqlPool.close(flushTimeout);
+          } catch {
+            // Best-effort MySQL pool flush & teardown
+          }
+        }
+        safeCloseSqlite();
+      })();
+      return closeAsyncPromise;
     }
   };
+
+  return appDb;
 }

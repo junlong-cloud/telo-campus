@@ -35,7 +35,13 @@ import {
   updateBotNoteForUser,
   upsertBotNoteForUser
 } from './bot-intelligence.js';
-import { canUserAccessScopedResource, canUserManageScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
+import {
+  canUserAccessScopedResource,
+  canUserManageScopedResource,
+  isCampusResourceAuthorizedForUser,
+  resolveAuthorizedResourceScope
+} from './campus-org.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
 const BUILTIN_PROMPT_VERSION = 19;
 
@@ -75,6 +81,7 @@ interface BotRow {
   enabled: number;
   installed: number;
   is_builtin: number;
+  deprecated?: number;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -1156,6 +1163,59 @@ function safeParseMcpPolicy(raw: string | undefined): BotMcpPolicy {
   }
 }
 
+function mirrorBotRow(appDb: AppDatabase, row: BotRow | undefined | null): void {
+  if (!row || !appDb.mysqlPool) return;
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'bots', {
+    id: row.id,
+    tenant_id: row.tenant_id,
+    slug: row.slug,
+    name: row.name,
+    short_title: row.short_title ?? '',
+    avatar_style: row.avatar_style || 'bot-blue',
+    avatar_text: row.avatar_text || 'T',
+    avatar_config_json: row.avatar_config_json ?? '',
+    role_type: row.role_type || 'specialist',
+    duty: row.duty ?? '',
+    background_notes: row.background_notes ?? '',
+    workflow_hint: row.workflow_hint ?? '',
+    model: row.model ?? '',
+    thinking_level: row.thinking_level || 'default',
+    credit_source: row.credit_source || 'auto',
+    visibility: row.visibility || 'all',
+    dept_id: row.dept_id ?? null,
+    major_id: row.major_id ?? null,
+    default_project_id: row.default_project_id ?? null,
+    allowed_delegate_ids_json: row.allowed_delegate_ids_json ?? '[]',
+    skill_ids_json: row.skill_ids_json ?? '[]',
+    tool_mode: row.tool_mode || 'all',
+    tool_ids_json: row.tool_ids_json ?? '[]',
+    kb_ids_json: row.kb_ids_json ?? '[]',
+    validator_name: row.validator_name ?? null,
+    role_asset_slug: row.role_asset_slug ?? null,
+    max_turns: Number(row.max_turns ?? 12),
+    enabled: Number(row.enabled ?? 1),
+    installed: Number(row.installed ?? 0),
+    is_builtin: Number(row.is_builtin ?? 0),
+    deprecated: Number(row.deprecated ?? 0),
+    required_premises: row.required_premises ?? '',
+    done_means: row.done_means ?? '',
+    prompt_version: Number(row.prompt_version ?? 0),
+    capability_policy_json: row.capability_policy_json ?? '',
+    mcp_policy_json: row.mcp_policy_json ?? '',
+    created_by: row.created_by ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  });
+}
+
+export function mirrorBotRowById(appDb: AppDatabase, botId: string): void {
+  if (!appDb.mysqlPool) return;
+  const row = appDb.db
+    .prepare('SELECT * FROM bots WHERE id = ? LIMIT 1')
+    .get(botId) as BotRow | undefined;
+  mirrorBotRow(appDb, row);
+}
+
 function mapBotRow(r: BotRow): BotDTO {
   const avatarStyle = (r.avatar_style as BotAvatarStyle) || 'bot-blue';
   const roleType = (r.role_type as BotRoleType) || 'specialist';
@@ -1179,6 +1239,8 @@ function mapBotRow(r: BotRow): BotDTO {
     thinkingLevel: (r.thinking_level as ThinkingLevel | 'default') || 'default',
     creditSource: (r.credit_source as BotDTO['creditSource']) || 'auto',
     visibility: (r.visibility as BotVisibility) || 'all',
+    deptId: r.dept_id ?? null,
+    majorId: r.major_id ?? null,
     defaultProjectId: r.default_project_id,
     allowedDelegateBotIds: safeParseArr(r.allowed_delegate_ids_json),
     skillIds: safeParseArr(r.skill_ids_json),
@@ -1226,6 +1288,7 @@ export function ensureTenantDefaultBots(appDb: AppDatabase, tenantId: string): v
       appDb.db
         .prepare('UPDATE bots SET deprecated = 1, installed = 0, enabled = 0, updated_at = ? WHERE id = ? AND tenant_id = ?')
         .run(now, row.id, tenantId);
+      mirrorBotRowById(appDb, row.id);
     }
   }
 
@@ -1333,6 +1396,7 @@ export function ensureTenantDefaultBots(appDb: AppDatabase, tenantId: string): v
             existing.id,
             tenantId
           );
+        mirrorBotRowById(appDb, existing.id);
       }
       continue;
     }
@@ -1376,6 +1440,7 @@ export function ensureTenantDefaultBots(appDb: AppDatabase, tenantId: string): v
         now,
         now
       );
+    mirrorBotRowById(appDb, id);
     bySlug.set(seed.slug, {
       slug: seed.slug,
       id,
@@ -1566,6 +1631,7 @@ export function resetBuiltInBotForUser(appDb: AppDatabase, tenantId: string, idO
       existing.id,
       tenantId
     );
+  mirrorBotRowById(appDb, existing.id);
   return getBotByIdOrSlug(appDb, tenantId, existing.id)!;
 }
 
@@ -1627,6 +1693,7 @@ export function installBotTeamForUser(
       appDb.db
         .prepare('UPDATE bots SET installed = 1, enabled = 1, updated_at = ? WHERE id = ?')
         .run(now, bot.id);
+      mirrorBotRowById(appDb, bot.id);
       const refreshed = getBotByIdOrSlug(appDb, user.tenantId, bot.id);
       if (refreshed) installedNow.push(refreshed);
     }
@@ -1848,9 +1915,50 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
     const initCapPolicy = normalizeBotCapabilityPolicy(body.capabilityPolicy, DEFAULT_BOT_CAPABILITY_POLICY);
     const initMcpPolicy = normalizeBotMcpPolicy(body.mcpPolicy);
-    // Restrict visibility for non-admin users so teachers cannot inject campus-wide bots
-    let requestedVis = String(body.visibility || (user.role === 'admin' ? 'all' : 'owner')).trim();
-    if (user.role !== 'admin' && (requestedVis === 'all' || requestedVis === 'campus_shared')) {
+    // Restrict visibility & org scope for non-admin users so teachers cannot spoof campus/other-dept bots
+    const rawVis = String(body.visibility || (user.role === 'admin' ? 'all' : 'owner')).trim();
+    const isScopedVis =
+      rawVis === 'campus_shared' ||
+      rawVis === 'dept_shared' ||
+      rawVis === 'major_shared' ||
+      rawVis === 'private';
+    const hasOrgScopeInput = isScopedVis || body.deptId !== undefined || body.majorId !== undefined;
+    let requestedVis = rawVis;
+    let deptId: string | null = null;
+    let majorId: string | null = null;
+
+    if (hasOrgScopeInput) {
+      const scopeVis =
+        rawVis === 'all'
+          ? 'campus_shared'
+          : rawVis === 'owner' || rawVis === 'admins'
+            ? 'private'
+            : rawVis;
+      const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
+        visibility: scopeVis,
+        deptId: body.deptId,
+        majorId: body.majorId
+      });
+      if (!scopeRes.ok) {
+        res.status(403).json({ error: scopeRes.error });
+        return;
+      }
+      if (rawVis === 'all' || rawVis === 'owner' || rawVis === 'admins') {
+        requestedVis = user.role !== 'admin' && rawVis === 'all' ? 'owner' : rawVis;
+      } else {
+        requestedVis = scopeRes.visibility;
+      }
+      deptId = scopeRes.deptId;
+      majorId = scopeRes.majorId;
+      if (requestedVis === 'dept_shared' && !deptId) {
+        res.status(400).json({ error: '请先绑定所属院系或指定有效的院系共享范围' });
+        return;
+      }
+      if (requestedVis === 'major_shared' && !majorId) {
+        res.status(400).json({ error: '请先绑定所属专业或指定有效的专业共享范围' });
+        return;
+      }
+    } else if (user.role !== 'admin' && requestedVis === 'all') {
       requestedVis = 'owner';
     }
     const defaultProjectId = body.defaultProjectId ? String(body.defaultProjectId).trim() : null;
@@ -1868,11 +1976,11 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         `INSERT INTO bots (
           id, tenant_id, slug, name, short_title, avatar_style, avatar_text, avatar_config_json,
           role_type, duty, required_premises, done_means, background_notes, workflow_hint, model, thinking_level,
-          credit_source, visibility, default_project_id, allowed_delegate_ids_json,
+          credit_source, visibility, dept_id, major_id, default_project_id, allowed_delegate_ids_json,
           skill_ids_json, tool_mode, tool_ids_json, capability_policy_json, mcp_policy_json, kb_ids_json, validator_name,
           role_asset_slug, max_turns, enabled, installed, is_builtin, created_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, 1, 0, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 1, 1, 0, ?, ?, ?)`
       )
       .run(
         id,
@@ -1892,6 +2000,8 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         body.thinkingLevel || 'default',
         body.creditSource || 'auto',
         requestedVis,
+        deptId,
+        majorId,
         defaultProjectId,
         JSON.stringify(Array.isArray(body.allowedDelegateBotIds) ? body.allowedDelegateBotIds : []),
         JSON.stringify(Array.isArray(body.skillIds) ? body.skillIds : []),
@@ -1906,6 +2016,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         now,
         now
       );
+    mirrorBotRowById(appDb, id);
     const bot = getBotByIdOrSlug(appDb, user.tenantId, id);
     res.status(201).json({ bot });
   });
@@ -1965,6 +2076,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         now,
         now
       );
+    mirrorBotRowById(appDb, id);
     const bot = getBotByIdOrSlug(appDb, user.tenantId, id);
     res.status(201).json({ bot, draftSource });
   });
@@ -1994,11 +2106,57 @@ export function createBotsRouter(appDb: AppDatabase): Router {
     }
     const existing = mapBotRow(rawRow);
     const b = (req.body || {}) as UpdateBotRequest;
+    const targetVisRaw = b.visibility !== undefined ? String(b.visibility).trim() : existing.visibility;
     if (b.visibility !== undefined && user.role !== 'admin') {
-      if (b.visibility === 'all' || b.visibility === ('campus_shared' as unknown)) {
+      if (targetVisRaw === 'all' || targetVisRaw === 'campus_shared') {
         res.status(403).json({ error: '仅系统管理员可将助手发布为全校可见' });
         return;
       }
+    }
+    const isScopedPatch =
+      b.deptId !== undefined ||
+      b.majorId !== undefined ||
+      targetVisRaw === 'campus_shared' ||
+      targetVisRaw === 'dept_shared' ||
+      targetVisRaw === 'major_shared' ||
+      targetVisRaw === 'private';
+
+    let nextVis: string = targetVisRaw;
+    let nextDeptId: string | null = rawRow.dept_id ?? null;
+    let nextMajorId: string | null = rawRow.major_id ?? null;
+
+    if (isScopedPatch) {
+      const scopeVis =
+        targetVisRaw === 'all'
+          ? 'campus_shared'
+          : targetVisRaw === 'owner' || targetVisRaw === 'admins'
+            ? 'private'
+            : targetVisRaw;
+      const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
+        visibility: scopeVis,
+        deptId: b.deptId !== undefined ? b.deptId : rawRow.dept_id,
+        majorId: b.majorId !== undefined ? b.majorId : rawRow.major_id
+      });
+      if (!scopeRes.ok) {
+        res.status(403).json({ error: scopeRes.error });
+        return;
+      }
+      if (targetVisRaw !== 'all' && targetVisRaw !== 'owner' && targetVisRaw !== 'admins') {
+        nextVis = scopeRes.visibility;
+      }
+      nextDeptId = scopeRes.deptId;
+      nextMajorId = scopeRes.majorId;
+      if (nextVis === 'dept_shared' && !nextDeptId) {
+        res.status(400).json({ error: '请先绑定所属院系或指定有效的院系共享范围' });
+        return;
+      }
+      if (nextVis === 'major_shared' && !nextMajorId) {
+        res.status(400).json({ error: '请先绑定所属专业或指定有效的专业共享范围' });
+        return;
+      }
+    } else if (b.visibility !== undefined && (targetVisRaw === 'all' || targetVisRaw === 'owner' || targetVisRaw === 'admins')) {
+      nextDeptId = null;
+      nextMajorId = null;
     }
     if (b.defaultProjectId !== undefined && b.defaultProjectId && user.role !== 'admin') {
       const ownedProj = appDb.db
@@ -2036,7 +2194,6 @@ export function createBotsRouter(appDb: AppDatabase): Router {
     const nextModel = b.model !== undefined ? String(b.model).trim() : existing.model;
     const nextThinking = b.thinkingLevel ?? existing.thinkingLevel;
     const nextCredit = b.creditSource ?? existing.creditSource;
-    const nextVis = b.visibility ?? existing.visibility;
     const nextProj = b.defaultProjectId !== undefined ? b.defaultProjectId : existing.defaultProjectId;
     const nextDelegates =
       b.allowedDelegateBotIds !== undefined ? b.allowedDelegateBotIds : existing.allowedDelegateBotIds;
@@ -2061,7 +2218,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         `UPDATE bots
          SET name = ?, short_title = ?, avatar_style = ?, avatar_text = ?, avatar_config_json = ?,
              duty = ?, required_premises = ?, done_means = ?, background_notes = ?, workflow_hint = ?, model = ?,
-             thinking_level = ?, credit_source = ?, visibility = ?, default_project_id = ?,
+             thinking_level = ?, credit_source = ?, visibility = ?, dept_id = ?, major_id = ?, default_project_id = ?,
              allowed_delegate_ids_json = ?, skill_ids_json = ?, tool_mode = ?,
              tool_ids_json = ?, capability_policy_json = ?, mcp_policy_json = ?, kb_ids_json = ?, validator_name = ?, max_turns = ?,
              enabled = ?, installed = ?, updated_at = ?
@@ -2082,6 +2239,8 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         nextThinking,
         nextCredit,
         nextVis,
+        nextDeptId,
+        nextMajorId,
         nextProj,
         JSON.stringify(nextDelegates),
         JSON.stringify(nextSkills),
@@ -2099,6 +2258,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         user.tenantId
       );
 
+    mirrorBotRowById(appDb, existing.id);
     const updated = getBotByIdOrSlug(appDb, user.tenantId, existing.id);
     res.json({ bot: updated });
   });
@@ -2361,8 +2521,10 @@ export function createBotsRouter(appDb: AppDatabase): Router {
       appDb.db
         .prepare('UPDATE bots SET installed = 0, updated_at = ? WHERE id = ? AND tenant_id = ?')
         .run(new Date().toISOString(), existing.id, user.tenantId);
+      mirrorBotRowById(appDb, existing.id);
     } else {
       appDb.db.prepare('DELETE FROM bots WHERE id = ? AND tenant_id = ?').run(existing.id, user.tenantId);
+      mirrorCampusDeleteToMysql(appDb.mysqlPool, 'bots', existing.id, user.tenantId);
     }
     res.json({ ok: true });
   });
