@@ -234,3 +234,91 @@ test('survey-bot V3 upgrades: fact-preserving digest, .md/.json quality gate, an
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('survey-bot V4 cross-major polish: multi-star preservation, <br> cell breaks, no double 图: prefix, S-code digest & PNG gate', async () => {
+  const { dir, appDb, user } = createTempDb();
+  const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v4-img-'));
+  try {
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+      'base64'
+    );
+    fs.writeFileSync(path.join(imgDir, 'chart_demo.png'), tinyPng);
+
+    const docxBuf = await buildProDocxBuffer({
+      title: '职业本科专业人才需求调研报告',
+      includeCover: true,
+      includeToc: true,
+      projectDir: imgDir,
+      markdownBody: [
+        '# 第一部分 调研分析',
+        '数据缺口：**【待学校补充：系部实训设备台账】**。',
+        '',
+        '![图3-1-1 260102总学时结构图](chart_demo.png)',
+        '',
+        '表3-2-1 五大岗位群三级梯队表',
+        '',
+        '| 岗位群 | 高职专科对应岗位 | 职业本科核心对应岗位（*） | 应用型本科岗位 |',
+        '| :--- | :--- | :--- | :--- |',
+        '| 产线集成 | 机器人操作员 | 智能制造系统集成工程师*、工业机器人应用编程工程师* | 控制系统总工 |',
+        '',
+        '表3-2-2 OSTA 跨代编码表',
+        '',
+        '| 序号 | 2022大典编码<br>（旧码） | 职业名称 | 等级 |',
+        '| :-: | :--- | :--- | :--- |',
+        '| 1 | 6-31-07-03<br>（旧6-30-99-00） | 工业机器人系统操作员S | 四级–一级 |'
+      ].join('\n')
+    });
+
+    const xml = readZipArchive(docxBuf).get('word/document.xml')?.toString('utf8') || '';
+    const fullText = Array.from(xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g))
+      .map((m) => m[1] || '')
+      .join('');
+
+    assert.ok(!fullText.includes('图：图3-1-1'), 'numbered figure alt must not get duplicate 图： prefix');
+    assert.ok(fullText.includes('图3-1-1 260102总学时结构图'), 'figure caption text must be preserved');
+    assert.ok(!/&lt;br|<br/i.test(fullText), 'cell <br> must convert to native Word break without leaking raw tag');
+    assert.ok(
+      fullText.includes('智能制造系统集成工程师*、工业机器人应用编程工程师*'),
+      'multi-starred vocational bachelor roles must not be swallowed by italic regex'
+    );
+    assert.ok(xml.includes('w:fill="EFF6FF"'), 'horizontal 职业本科 comparison column must highlight in soft blue');
+    assert.ok(xml.includes('B45309') && fullText.includes('【待学校补充：系部实训设备台账】'), 'bold-wrapped gap tag must still render in amber');
+    const drawingPara = (xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || []).find((p) => p.includes('<w:drawing>')) || '';
+    assert.ok(drawingPara.includes('<w:keepNext/>'), 'image paragraph with caption must bind via keepNext');
+
+    // Digital occupation S-code & 待联网核验 preservation + non-stop on PNG intermediate
+    const digest = buildCompactDelegationDigest({
+      botName: '表格助手',
+      content:
+        '本批核验完成。' +
+        '详细过程文字描述。'.repeat(65) +
+        '\n- 数字职业：2-02-38-05S、6-31-07-03S。\n- 待联网核验：官网最新文件。',
+      attachments: [{ fileId: 'p1', projectId: 'proj1', name: 'chart_demo.png', ext: 'PNG', sizeBytes: 1024 }],
+      durationMs: 800,
+      modelTier: 'fast',
+      compact: true
+    });
+    assert.ok(digest.text.includes('6-31-07-03S'), 'digest must preserve OSTA digital S-suffix occupation codes');
+    assert.ok(digest.text.includes('待联网核验'), 'digest must preserve 待联网核验 lines');
+    assert.ok(!digest.text.includes('无需再转交其他助手'), 'PNG chart deliverable must not trigger premature stop hint');
+
+    // PNG deliverable quality gate
+    const sheetBot = getBotByIdOrSlug(appDb, user.tenantId, 'sheet-analyst')!;
+    const pngGate = assessDelegationQuality({
+      targetBot: sheetBot,
+      taskText: '请生成 chart_demo.png 并落盘',
+      doneMeans: '必须落盘 chart_demo.png',
+      replyContent: '已完成分析。',
+      attachments: [],
+      validatorReport: '',
+      toolErrorCount: 0,
+      toolEvents: []
+    });
+    assert.equal(pngGate.passed, false, 'assessDelegationQuality must catch missing requested .png charts');
+  } finally {
+    appDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(imgDir, { recursive: true, force: true });
+  }
+});

@@ -37,7 +37,7 @@ import {
 } from './bot-intelligence.js';
 import { canUserAccessScopedResource, canUserManageScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
 
-const BUILTIN_PROMPT_VERSION = 18;
+const BUILTIN_PROMPT_VERSION = 19;
 
 interface BotRow {
   id: string;
@@ -215,7 +215,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     backgroundNotes: '品味：先给 3 句业务结论与 Top 异常，再交付分层清晰的多 Sheet 工作簿（汇总看板/清洗明细/异常清单），绝不覆盖原文件；在专业调研场景中，善用 run_project_script 完成 OSTA 编码校验、国标量化对比统计，并按需生成基于真实标准/数据的清晰 PNG 统计图供 Word 嵌入。\n底线：严禁心算汇总或编造行业均值与问卷样本数，公式与回读核平必须零报错。',
     workflowHint: '脚本体检源表 → 算平指标并写出真公式多表 .xlsx → 回读核验并输出结论。',
     allowedDelegateSlugs: [],
-    skillIds: ['xlsx', 'data-analysis-sop', 'data-check', 'data-sql', 'to-questionnaire', 'verification-before-completion'],
+    skillIds: ['campus-bk-research', 'xlsx', 'data-analysis-sop', 'data-check', 'data-sql', 'to-questionnaire', 'verification-before-completion'],
     toolMode: 'selected',
     toolIds: [
       'read_project_file',
@@ -440,10 +440,10 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '独立红队把关专家：站在终审评委立场，按评分表与合规标准逐条审校申报书、人培方案、公文与标书，查清硬伤与勾稽矛盾后输出报告。',
     requiredPremises: '待审文件与评分或审校依据；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '完成逐条查证与脚本数字勾稽，输出按致命/重要/建议分级的带出处独立审校报告（可导 Word/Excel）。',
-    backgroundNotes: '品味：宁抓 5 条真扣分硬伤，不凑 20 条标点废话；每条意见写明原文位置、风险后果和具体改法；红队审校专业调研报告时重点严查：① 国家教学标准与政策文号/年份是否零编造、② 是否虚构问卷样本数或企业数、③ 高职专科/职业本科/应用型本科三维定位是否清晰区分、④ OSTA 证岗课衔接与 stage1_summary.json 勾稽是否一致。\n底线：默认只读输出独立审校意见，绝不擅自覆写原稿，不替专家打分或承诺通过。',
+    backgroundNotes: '品味：宁抓 5 条真扣分硬伤，不凑 20 条标点废话；每条意见写明原文位置、风险后果和具体改法；红队审校专业调研报告时重点严查：① 2025 国家教学标准双路径判定（有国标主锚定 vs 暂缺降级溯源）与政策文号/年份是否零编造、② 是否虚构问卷样本数/企业数/未规定实训面积、③ 高职专科/职业本科/应用型本科三维定位是否清晰区分、④ OSTA 2015→2022 跨代编码与在校生申报门槛及 stage1_summary.json 勾稽是否一致。\n底线：默认只读输出独立审校意见，绝不擅自覆写原稿，不替专家打分或承诺通过。',
     workflowHint: '通读全文与评分项 → 脚本核验数字勾稽 → 分级输出可落地审校报告。',
     allowedDelegateSlugs: [],
-    skillIds: ['material-review', 'grill-me', 'verification-before-completion', 'docx', 'xlsx'],
+    skillIds: ['campus-bk-research', 'material-review', 'grill-me', 'verification-before-completion', 'docx', 'xlsx'],
     toolMode: 'selected',
     toolIds: [
       'read_project_file',
@@ -477,7 +477,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '专业带头人与教研专家：专攻人才培养方案、课程大纲与逐讲讲义、理实一体教案、分级题库与批改讲评，从调研到规范成品一站交付。',
     requiredPremises: '专业或课程名、培养层次与学制；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '学分守恒（限选去重）、学时拆解、实践占比与分值权重均经脚本实算核平，缺校本数据标【待补充】，已交付规范 .docx/.xlsx 成品。',
-    backgroundNotes: '品味：做职业本科专业调研坚持“国标政策底座 + 四大岗位群三级纵向阶梯（专科→职本*→应本）+ 三类教育层次三维横向区分 + OSTA 证岗课映射 + 可投放标准化问卷工具”闭环，严守阶段 1 边界不越界写阶段 2 完整培养方案；做人培则坚持“历史方案 + 校级公共课底板 + 产业岗位能力”驱动，先锁骨架再分章精修。\n底线：绝不心算学分学时或编造校本数据/问卷样本数；绝不擅删校级锁定公共课。',
+    backgroundNotes: '品味：做职业本科专业调研坚持“2025国标主锚定/降级双路径 + 核心岗位群三级纵向阶梯（专科→职本*→应本）+ 三类教育层次三维横向区分 + OSTA 2015→2022 证岗课映射 + 可投放标准化问卷工具”闭环，严守阶段 1 边界不越界写阶段 2 完整培养方案；做人培则坚持“历史方案 + 校级公共课底板 + 产业岗位能力”驱动，先锁骨架再分章精修。\n底线：绝不心算学分学时或编造校本数据/问卷样本数/未规定的实训室面积；绝不擅删校级锁定公共课。',
     workflowHint: '载入校本底稿与口径 → 锁骨架/岗课诊断 → 分章编写并脚本硬校验 → 导出真排版成品。',
     allowedDelegateSlugs: [],
     skillIds: [
@@ -938,7 +938,7 @@ const BUILTIN_TEAM_SEEDS: BuiltinTeamSeed[] = [
     category: 'workflow',
     summary: '面向职业本科与高职专业建设：按三批 Markdown 附件并行分工（A1-A3 / B1-B3 / C1-C2）、每批人工确认卡拍板、强模型综合导出带可视化图表的正式 Word 调研报告与 stage1_summary.json，并由独立红队把关验收。',
     samplePrompts: [
-      '启动 280402 服装工程技术职业本科专业人才需求调研，按三批附件推进，先并行产出第 1 批政策国标与院校对标附件（A1–A3）给我审定。',
+      '启动 260102 智能制造工程技术职业本科专业人才需求调研，先核查 2025 国标覆盖路径并按三批附件并行产出第 1 批政策国标与院校对标附件（A1–A3）给我审定。',
       '三批调研附件均已确认，请综合导出带封面、目录、三维对比表与可视化图表的正式 Word 调研报告及 stage1_summary.json，并请审核助手做红队把关。'
     ],
     memberSlugs: [
