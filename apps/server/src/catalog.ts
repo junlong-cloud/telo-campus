@@ -20,7 +20,7 @@ import type {
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
-import { getTenantGovernance, getUserPolicyRow } from './admin.js';
+import { getTenantGovernance, getUserPolicyRow, requireAdmin } from './admin.js';
 import { readZipArchive } from './pptx-studio.js';
 import { isCampusResourceAuthorizedForUser } from './campus-org.js';
 
@@ -1294,6 +1294,19 @@ export function readSkillReferenceForUser(
       availableReferences: available
     };
   }
+  try {
+    const realRoot = fs.realpathSync(refsRoot);
+    const realTarget = fs.realpathSync(resolved);
+    if (!realTarget.startsWith(realRoot + path.sep)) {
+      return {
+        ok: false,
+        error: '安全拦截：检测到符号链接越出当前技能 references 目录。',
+        availableReferences: available
+      };
+    }
+  } catch {
+    return { ok: false, error: `无法校验参考资料路径「${rawRel}」。`, availableReferences: available };
+  }
   const content = fs.readFileSync(resolved, 'utf8');
   return { ok: true, skill: found.skill, refPath: rawRel, content };
 }
@@ -1839,10 +1852,22 @@ export function createCatalogRouter(appDb: AppDatabase): Router {
   });
 
   router.get('/experts/:id', (req: AuthedRequest, res) => {
+    const user = req.authUser!;
     const detail = getExpertDetail(appDb.repoRoot, req.params.id);
     if (!detail) {
       res.status(404).json({ error: '未找到该高校专家/助手' });
       return;
+    }
+    if (user.role !== 'admin') {
+      const gov = getTenantGovernance(appDb, user.tenantId);
+      const userPolicy = getUserPolicyRow(appDb, user.id);
+      if (
+        gov.disabledExpertIds.includes(detail.expert.id) ||
+        (userPolicy.allowedExpertIds && !userPolicy.allowedExpertIds.includes(detail.expert.id))
+      ) {
+        res.status(403).json({ error: '该专家角色已被管理员禁用或未授权访问' });
+        return;
+      }
     }
     res.json(detail);
   });
@@ -1903,13 +1928,13 @@ export function createCatalogRouter(appDb: AppDatabase): Router {
     });
   });
 
-  router.get('/skills/local/scan', (req: AuthedRequest, res) => {
+  router.get('/skills/local/scan', requireAdmin, (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const result = scanLocalSkillSources(appDb, user.tenantId, user.id);
     res.json(result);
   });
 
-  router.post('/skills/local/directories', (req: AuthedRequest, res) => {
+  router.post('/skills/local/directories', requireAdmin, (req: AuthedRequest, res) => {
     if (!isLocalSkillsScanAllowed()) {
       res.status(403).json({ error: '当前为网页端服务模式，仅桌面端/本机环境支持扫描本机技能目录' });
       return;
@@ -1959,7 +1984,7 @@ export function createCatalogRouter(appDb: AppDatabase): Router {
     res.json(scanLocalSkillSources(appDb, user.tenantId, user.id));
   });
 
-  router.delete('/skills/local/directories', (req: AuthedRequest, res) => {
+  router.delete('/skills/local/directories', requireAdmin, (req: AuthedRequest, res) => {
     if (!isLocalSkillsScanAllowed()) {
       res.status(403).json({ error: '当前为网页端服务模式，不支持本机技能目录管理' });
       return;
@@ -1982,7 +2007,7 @@ export function createCatalogRouter(appDb: AppDatabase): Router {
     res.json(scanLocalSkillSources(appDb, user.tenantId, user.id));
   });
 
-  router.post('/skills/local/import', (req: AuthedRequest, res) => {
+  router.post('/skills/local/import', requireAdmin, (req: AuthedRequest, res) => {
     if (!isLocalSkillsScanAllowed()) {
       res.status(403).json({ error: '当前为网页端服务模式，仅桌面端/本机环境支持从本机目录导入技能' });
       return;
@@ -2026,6 +2051,16 @@ export function createCatalogRouter(appDb: AppDatabase): Router {
       res.status(404).json({ error: '未找到该技能或插件' });
       return;
     }
+    if (user.role !== 'admin' && detail.skill.source !== 'user') {
+      const gov = getTenantGovernance(appDb, user.tenantId);
+      if (
+        gov.disabledSkillIds.includes(detail.skill.id) ||
+        !isCampusResourceAuthorizedForUser(appDb, user, 'skill', detail.skill.slug)
+      ) {
+        res.status(403).json({ error: '该技能未向您所在院系/专业分发或已被管理员停用' });
+        return;
+      }
+    }
     res.json(detail);
   });
 
@@ -2035,6 +2070,16 @@ export function createCatalogRouter(appDb: AppDatabase): Router {
     if (!detail) {
       res.status(404).json({ error: '未找到该技能或插件' });
       return;
+    }
+    if (user.role !== 'admin' && detail.skill.source !== 'user') {
+      const gov = getTenantGovernance(appDb, user.tenantId);
+      if (
+        gov.disabledSkillIds.includes(detail.skill.id) ||
+        !isCampusResourceAuthorizedForUser(appDb, user, 'skill', detail.skill.slug)
+      ) {
+        res.status(403).json({ error: '该技能未向您所在院系/专业分发或已被管理员停用' });
+        return;
+      }
     }
     const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
     const now = new Date().toISOString();

@@ -325,7 +325,9 @@ export function createAdminRouter(appDb: AppDatabase): Router {
       return;
     }
 
-    const exists = appDb.db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    const exists = appDb.db
+      .prepare('SELECT id FROM users WHERE tenant_id = ? AND username = ?')
+      .get(admin.tenantId, username);
     if (exists) {
       res.status(409).json({ error: '该用户名已存在' });
       return;
@@ -380,7 +382,15 @@ export function createAdminRouter(appDb: AppDatabase): Router {
           : JSON.stringify(body.allowedExpertIds.map(String))
         : (target.allowed_expert_ids_json ?? null);
 
-    if (body.newPassword && body.newPassword.length >= 6) {
+    if (body.newPassword !== undefined && body.newPassword.length < 6) {
+      res.status(400).json({ error: '新密码长度至少需要 6 位字符' });
+      return;
+    }
+
+    const passwordChanged = Boolean(body.newPassword && body.newPassword.length >= 6);
+    const roleChanged = role !== target.role;
+
+    if (passwordChanged && body.newPassword) {
       appDb.db
         .prepare(
           `UPDATE users SET display_name = ?, role = ?, disabled = ?, allowed_expert_ids_json = ?, password_hash = ?
@@ -396,7 +406,7 @@ export function createAdminRouter(appDb: AppDatabase): Router {
         .run(displayName, role, disabled, allowedExpertsJson, target.id);
     }
 
-    if (disabled) {
+    if (disabled || passwordChanged || roleChanged) {
       appDb.db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(target.id);
     }
 

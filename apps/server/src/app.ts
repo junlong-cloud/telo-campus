@@ -34,6 +34,7 @@ import {
 } from './browser-ext-bridge.js';
 import { createCampusTasksRouter } from './campus-tasks.js';
 import { createCampusAdminRouter } from './campus-admin.js';
+import { sanitizeErrorMessage } from './ssrf.js';
 
 export interface CreateServerOptions {
   dataDir?: string;
@@ -73,12 +74,61 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   const { requireAuth } = createAuthMiddleware(appDb);
 
   const app = express();
-  app.use(
-    cors({
-      origin: true,
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    // Guard SPA framing against clickjacking while permitting configured RuoYi parent origins
+    const extraAncestors = String(process.env.TELO_FRAME_ANCESTORS || '')
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter((s) => /^https?:\/\/[a-zA-Z0-9.:-]+$/.test(s));
+    if (!req.path.startsWith('/api/')) {
+      res.setHeader(
+        'Content-Security-Policy',
+        `frame-ancestors 'self'${extraAncestors.length > 0 ? ` ${extraAncestors.join(' ')}` : ''}`
+      );
+    }
+    next();
+  });
+  app.use((req, res, next) => {
+    const allowedEnv = new Set(
+      String(process.env.TELO_ALLOWED_ORIGINS || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const reqHost = String(req.headers.host || '').trim().toLowerCase();
+    const isReqLoopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(reqHost);
+    const corsMiddleware = cors({
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        try {
+          const parsed = new URL(origin);
+          const norm = parsed.origin.toLowerCase();
+          if (allowedEnv.has(norm) || parsed.host.toLowerCase() === reqHost) {
+            callback(null, true);
+            return;
+          }
+          if (
+            isReqLoopback &&
+            (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1')
+          ) {
+            callback(null, true);
+            return;
+          }
+        } catch {
+          // invalid origin
+        }
+        callback(null, false);
+      },
       credentials: true
-    })
-  );
+    });
+    corsMiddleware(req, res, next);
+  });
   app.use(cookieParser());
   app.use(express.json({ limit: '10mb' }));
 
@@ -228,6 +278,29 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
     });
   }
 
+  // Global error handler — never expose raw stack traces or internal secrets to API callers
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? Number((err as { status: number }).status)
+        : typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+          ? Number((err as { statusCode: number }).statusCode)
+          : (err as { code?: string })?.code === 'LIMIT_FILE_SIZE'
+            ? 413
+            : 500;
+    const message =
+      status === 413
+        ? '上传文件体积超出限制'
+        : status === 400
+          ? '请求体格式不正确'
+          : sanitizeErrorMessage(err, 220);
+    res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+  });
+
   return {
     app,
     appDb,
@@ -236,6 +309,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
     browserEngine,
     browserExtBridge,
     close() {
+      campusTasks.taskService.close();
       browserExtBridge.close();
       runManager.closeAll();
       void browserEngine.closeAll();

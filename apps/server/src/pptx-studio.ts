@@ -338,14 +338,28 @@ export function readZipArchive(buffer: Buffer): Map<string, Buffer> {
     const dataEnd = dataStart + compSize;
     if (dataEnd > buffer.length) continue;
 
+    const MAX_ZIP_ENTRIES = 500;
+    const MAX_ZIP_ENTRY_BYTES = 32 * 1024 * 1024;
+    const MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024;
+    if (entries.size >= MAX_ZIP_ENTRIES) {
+      throw new Error('ZIP 文件条目数超出安全上限');
+    }
     const rawSlice = buffer.subarray(dataStart, dataEnd);
     let data: Buffer;
     if (compMethod === 0) {
+      if (rawSlice.byteLength > MAX_ZIP_ENTRY_BYTES) {
+        throw new Error('ZIP 单个文件超出安全解压上限');
+      }
       data = Buffer.from(rawSlice);
     } else if (compMethod === 8) {
-      data = zlib.inflateRawSync(rawSlice);
+      data = zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_ZIP_ENTRY_BYTES });
     } else {
       continue;
+    }
+    let totalBytes = data.byteLength;
+    for (const prev of entries.values()) totalBytes += prev.byteLength;
+    if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error('ZIP 解压后总大小超出安全上限（64MB），已拦截异常压缩包');
     }
     entries.set(fileName, data);
   }

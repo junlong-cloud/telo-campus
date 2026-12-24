@@ -307,10 +307,11 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   });
 
   router.get('/admin/campus/ledger', (req: AuthedRequest, res) => {
+    const rawLimit = Number(req.query.limit ?? 80);
     const items = listTokenUsageLedger(appDb, req.authUser!.tenantId, {
       deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
       userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-      limit: Number(req.query.limit || 80)
+      limit: Number.isFinite(rawLimit) ? rawLimit : 80
     });
     res.json({ ledger: items });
   });
@@ -354,20 +355,22 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
 
   // AI audit & campus-wide task monitoring
   router.get('/admin/campus/audit', (req: AuthedRequest, res) => {
+    const rawLimit = Number(req.query.limit ?? 100);
     const audits = listAiAuditLogs(appDb, req.authUser!.tenantId, {
       action: typeof req.query.action === 'string' ? req.query.action : undefined,
       deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
-      limit: Number(req.query.limit || 100)
+      limit: Number.isFinite(rawLimit) ? rawLimit : 100
     });
     res.json({ audits });
   });
 
   router.get('/admin/campus/tasks', (req: AuthedRequest, res) => {
+    const rawLimit = Number(req.query.limit ?? 80);
     const tasks = taskService.listTasks(req.authUser!, {
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
       majorId: typeof req.query.majorId === 'string' ? req.query.majorId : undefined,
-      limit: Number(req.query.limit || 80),
+      limit: Number.isFinite(rawLimit) ? rawLimit : 80,
       allTenant: true
     });
     res.json({ tasks });

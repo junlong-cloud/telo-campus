@@ -507,9 +507,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                             type="button"
                             className="icon-btn"
                             title="删除院系"
-                            onClick={() =>
-                              void runAction(() => api.deleteCampusDepartment(d.id), '已删除院系', '删除院系失败')
-                            }
+                            onClick={() => {
+                              if (!window.confirm(`确认删除院系「${d.name}」？`)) return;
+                              void runAction(() => api.deleteCampusDepartment(d.id), '已删除院系', '删除院系失败');
+                            }}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -584,9 +585,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                             type="button"
                             className="icon-btn"
                             title="删除专业"
-                            onClick={() =>
-                              void runAction(() => api.deleteCampusMajor(m.id), '已删除专业', '删除专业失败')
-                            }
+                            onClick={() => {
+                              if (!window.confirm(`确认删除专业「${m.name}」？`)) return;
+                              void runAction(() => api.deleteCampusMajor(m.id), '已删除专业', '删除专业失败');
+                            }}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -703,9 +705,13 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
               onChange={(e) => {
                 const next = e.target.value as TokenQuotaScope;
                 setDistScope(next);
-                if (next === 'campus') setDistScopeId('all');
-                else if (next === 'dept') setDistScopeId(departments[0]?.id || '');
-                else setDistScopeId(majors[0]?.id || '');
+                setDistScopeId(
+                  next === 'campus'
+                    ? 'all'
+                    : next === 'dept'
+                      ? departments[0]?.id || ''
+                      : majors[0]?.id || ''
+                );
               }}
             >
               <option value="campus">全校共享</option>
@@ -750,13 +756,14 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                         type="button"
                         className="icon-btn"
                         title="撤销分发"
-                        onClick={() =>
+                        onClick={() => {
+                          if (!window.confirm(`确认撤销「${g.resourceName}」的分发授权？`)) return;
                           void runAction(
                             () => api.deleteCampusResourceGrant(g.id),
                             '已撤销资产分发',
                             '撤销资产分发失败'
-                          )
-                        }
+                          );
+                        }}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -850,9 +857,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                             type="button"
                             className="icon-btn"
                             title="删除策略"
-                            onClick={() =>
-                              void runAction(() => api.deleteCampusQuota(p.id), '已删除额度策略', '删除额度策略失败')
-                            }
+                            onClick={() => {
+                              if (!window.confirm('确认删除该 Token 额度策略？')) return;
+                              void runAction(() => api.deleteCampusQuota(p.id), '已删除额度策略', '删除额度策略失败');
+                            }}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -949,9 +957,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
                               type="button"
                               className="icon-btn"
                               title="取消任务"
-                              onClick={() =>
-                                void runAction(() => api.cancelCampusTask(t.taskId), '已取消任务', '取消任务失败')
-                              }
+                              onClick={() => {
+                                if (!window.confirm(`确认取消开放任务「${t.title}」？`)) return;
+                                void runAction(() => api.cancelCampusTask(t.taskId), '已取消任务', '取消任务失败');
+                              }}
                             >
                               <Square size={12} />
                             </button>

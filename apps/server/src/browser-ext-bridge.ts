@@ -9,6 +9,7 @@ import type {
   BrowserTabDTO
 } from '@teachcub/shared';
 import type { AuthedRequest } from './auth.js';
+import { requireAdmin } from './admin.js';
 
 export interface AuthorizedExtTab {
   tabId: number;
@@ -171,9 +172,12 @@ export class BrowserExtensionBridge {
     };
   }
 
+  private failedPairAttempts = 0;
+
   createPairingCode(): { code: string; expiresAt: string } {
     const display = generateReadableCode();
     const expiresAt = Date.now() + PAIR_CODE_TTL_MS;
+    this.failedPairAttempts = 0;
     this.pendingCode = {
       normalized: normalizePairCode(display),
       display,
@@ -192,10 +196,16 @@ export class BrowserExtensionBridge {
     const expectedBuf = Buffer.from(this.pendingCode.normalized, 'utf8');
     const actualBuf = Buffer.from(inputNorm, 'utf8');
     if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      this.failedPairAttempts += 1;
+      if (this.failedPairAttempts >= 5) {
+        this.pendingCode = null;
+        return { ok: false, error: '配对码多次错误已自动作废，请重新生成新配对码' };
+      }
       return { ok: false, error: '配对码不正确，请核对后重试' };
     }
     // Single-use pairing code consumed immediately
     this.pendingCode = null;
+    this.failedPairAttempts = 0;
     const token = `telo_bext_${crypto.randomBytes(24).toString('hex')}`;
     const safeName = String(clientName || 'Chrome / Edge 扩展').trim().slice(0, 60) || 'Chrome / Edge 扩展';
     this.disconnectStream('repaired');
@@ -617,16 +627,16 @@ export function createBrowserExtAdminRouter(bridge: BrowserExtensionBridge): Rou
     next();
   };
 
-  router.get('/browser/extension/status', ensureDesktopOnly, (_req: AuthedRequest, res) => {
+  router.get('/browser/extension/status', ensureDesktopOnly, requireAdmin, (_req: AuthedRequest, res) => {
     res.json({ extension: bridge.getStatus() });
   });
 
-  router.post('/browser/extension/pair-code', ensureDesktopOnly, (_req: AuthedRequest, res) => {
+  router.post('/browser/extension/pair-code', ensureDesktopOnly, requireAdmin, (_req: AuthedRequest, res) => {
     const pair = bridge.createPairingCode();
     res.json({ ...pair, extension: bridge.getStatus() });
   });
 
-  router.post('/browser/extension/select-tab', ensureDesktopOnly, (req: AuthedRequest, res) => {
+  router.post('/browser/extension/select-tab', ensureDesktopOnly, requireAdmin, (req: AuthedRequest, res) => {
     const tabId = Number((req.body as { tabId?: unknown } | undefined)?.tabId);
     if (!Number.isInteger(tabId) || !bridge.selectActiveTab(tabId)) {
       res.status(404).json({ error: '未找到对应的已授权标签页' });
@@ -635,7 +645,7 @@ export function createBrowserExtAdminRouter(bridge: BrowserExtensionBridge): Rou
     res.json({ ok: true, extension: bridge.getStatus() });
   });
 
-  router.post('/browser/extension/revoke', ensureDesktopOnly, (_req: AuthedRequest, res) => {
+  router.post('/browser/extension/revoke', ensureDesktopOnly, requireAdmin, (_req: AuthedRequest, res) => {
     bridge.revokePairing();
     res.json({ ok: true, extension: bridge.getStatus() });
   });

@@ -44,7 +44,8 @@ import {
   canUserAccessScopedResource,
   canUserManageScopedResource,
   getUserOrgContext,
-  normalizeVisibility
+  normalizeVisibility,
+  resolveAuthorizedResourceScope
 } from './campus-org.js';
 
 interface GroupRow {
@@ -105,10 +106,17 @@ const TEXT_EXTENSIONS = new Set([
   'LOG'
 ]);
 
+const WINDOWS_RESERVED_BASENAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
 export function sanitizeFileName(raw: string): string {
-  const base = path.basename(raw.trim()).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
-  if (!base || base === '.' || base === '..') {
-    throw new Error('文件名不合法，不能包含路径分隔符或特殊非法字符');
+  const normalized = String(raw || '').replace(/\\/g, '/').trim();
+  const base = path
+    .basename(normalized)
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 180);
+  if (!base || base === '.' || base === '..' || WINDOWS_RESERVED_BASENAMES.test(base)) {
+    throw new Error('文件名不合法，不能包含路径分隔符、控制字符或系统保留名');
   }
   return base;
 }
@@ -358,6 +366,34 @@ function guessMime(ext: string): string {
   }
 }
 
+export function canUserIdManageProject(
+  appDb: AppDatabase,
+  tenantId: string,
+  userId: string,
+  projectId: string
+): ProjectRow | null {
+  const proj = appDb.db
+    .prepare('SELECT * FROM projects WHERE id = ? AND tenant_id = ?')
+    .get(projectId, tenantId) as ProjectRow | undefined;
+  if (!proj) return null;
+  if (proj.user_id === userId) return proj;
+  const uRow = appDb.db
+    .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+    .get(userId, tenantId) as { role?: string } | undefined;
+  const allowed = canUserManageScopedResource(
+    appDb,
+    { id: userId, tenantId, role: (uRow?.role || 'teacher') as UserDTO['role'] },
+    {
+      tenantId: proj.tenant_id,
+      ownerUserId: proj.user_id,
+      visibility: proj.visibility,
+      deptId: proj.dept_id,
+      majorId: proj.major_id
+    }
+  );
+  return allowed ? proj : null;
+}
+
 export function canUserIdAccessProject(
   appDb: AppDatabase,
   tenantId: string,
@@ -541,6 +577,10 @@ export function upsertProjectFileForUser(
   snapshotReason?: string,
   sourceMeta?: ProjectFileSourceMeta
 ): ProjectFileDTO {
+  const writableProj = canUserIdManageProject(appDb, tenantId, userId, projectId);
+  if (!writableProj) {
+    throw new Error('目标项目不存在或无权向该项目写入文件');
+  }
   const { safeName, absPath, relPath } = resolveSafeProjectFilePath(appDb, tenantId, projectId, fileName);
   const ext = extOf(safeName);
   const mime = mimeType || guessMime(ext);
@@ -1010,7 +1050,7 @@ function buildTeloAnnotateBridgeScript(): string {
   var isDragging = false;
   var suppressClickUntil = 0;
   var currentPins = [];
-  var origin = window.location.origin || '*';
+  var origin = window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
 
   var styleEl = null;
   var overlayRoot = null;
@@ -1614,20 +1654,16 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
     const id = newId('proj');
     const now = new Date().toISOString();
     const description = (body.description || '').trim();
-    const visibility = normalizeVisibility(body.visibility);
-    const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
-    const deptId =
-      body.deptId !== undefined
-        ? body.deptId || null
-        : visibility === 'dept_shared' || visibility === 'major_shared'
-          ? org.primaryDeptId
-          : null;
-    const majorId =
-      body.majorId !== undefined
-        ? body.majorId || null
-        : visibility === 'major_shared'
-          ? org.primaryMajorId
-          : null;
+    const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
+      visibility: body.visibility,
+      deptId: body.deptId,
+      majorId: body.majorId
+    });
+    if (!scopeRes.ok) {
+      res.status(403).json({ error: scopeRes.error });
+      return;
+    }
+    const { visibility, deptId, majorId } = scopeRes;
 
     appDb.db
       .prepare(
@@ -1695,10 +1731,18 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
     const nextName = body.name !== undefined ? body.name.trim() || proj.name : proj.name;
     const nextDesc = body.description !== undefined ? body.description.trim() : proj.description;
     const nextPinned = body.pinned !== undefined ? (body.pinned ? 1 : 0) : Number(proj.pinned ?? 0);
-    const nextVisibility =
-      body.visibility !== undefined ? normalizeVisibility(body.visibility) : normalizeVisibility(proj.visibility);
-    const nextDeptId = body.deptId !== undefined ? body.deptId || null : proj.dept_id || null;
-    const nextMajorId = body.majorId !== undefined ? body.majorId || null : proj.major_id || null;
+    const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
+      visibility: body.visibility !== undefined ? body.visibility : proj.visibility,
+      deptId: body.deptId !== undefined ? body.deptId : proj.dept_id,
+      majorId: body.majorId !== undefined ? body.majorId : proj.major_id
+    });
+    if (!scopeRes.ok) {
+      res.status(403).json({ error: scopeRes.error });
+      return;
+    }
+    const nextVisibility = scopeRes.visibility;
+    const nextDeptId = scopeRes.deptId;
+    const nextMajorId = scopeRes.majorId;
     let nextGroupId = proj.group_id;
     if (body.groupId !== undefined) {
       const g = body.groupId ? String(body.groupId).trim() : null;
@@ -1837,6 +1881,18 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
     const proj = assertOwnedProject(user.tenantId, user.id, req.params.projectId);
     if (!proj) {
       res.status(404).json({ error: '未找到该项目' });
+      return;
+    }
+    if (
+      !canUserManageScopedResource(appDb, user, {
+        tenantId: proj.tenant_id,
+        ownerUserId: proj.user_id,
+        visibility: proj.visibility,
+        deptId: proj.dept_id,
+        majorId: proj.major_id
+      })
+    ) {
+      res.status(403).json({ error: '仅项目创建者或管理员可向该项目上传或覆写文件' });
       return;
     }
 
@@ -2263,6 +2319,10 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
     const injectedHtml = injectTeloAnnotateBridge(rawHtml);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader(
+      'Content-Security-Policy',
+      "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; frame-ancestors 'self'"
+    );
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.status(200).send(injectedHtml);
@@ -2282,6 +2342,7 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       return;
     }
     const ext = row.ext.toUpperCase();
+    const isActiveContent = ext === 'HTML' || ext === 'HTM' || ext === 'SVG' || ext === 'XML';
     const mime =
       ext === 'PDF'
         ? 'application/pdf'
@@ -2293,7 +2354,11 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
               ? 'image/gif'
               : row.mime_type || 'application/octet-stream';
     res.setHeader('Content-Type', mime);
-    const disp = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (isActiveContent) {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    }
+    const disp = req.query.download === '1' || isActiveContent ? 'attachment' : 'inline';
     res.setHeader('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(row.name)}`);
     res.sendFile(absPath);
   });
@@ -2555,13 +2620,23 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       res.status(404).json({ error: '未找到该附件' });
       return;
     }
-    const absPath = path.resolve(appDb.uploadsDir, row.storage_rel_path);
-    if (!fs.existsSync(absPath)) {
+    const uploadsRoot = path.resolve(appDb.uploadsDir);
+    const absPath = path.resolve(uploadsRoot, row.storage_rel_path);
+    if (!absPath.startsWith(uploadsRoot + path.sep) || !fs.existsSync(absPath)) {
       res.status(404).json({ error: '附件文件不存在' });
       return;
     }
+    const attExt = String(row.ext || '').toUpperCase();
+    const isActiveContent =
+      attExt === 'HTML' || attExt === 'HTM' || attExt === 'SVG' || attExt === 'XML' ||
+      String(row.mime_type || '').toLowerCase().includes('html') ||
+      String(row.mime_type || '').toLowerCase().includes('svg');
     res.setHeader('Content-Type', row.mime_type || 'application/octet-stream');
-    const disp = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (isActiveContent) {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    }
+    const disp = req.query.download === '1' || isActiveContent ? 'attachment' : 'inline';
     res.setHeader('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(row.name)}`);
     res.sendFile(absPath);
   });

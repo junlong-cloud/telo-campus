@@ -912,26 +912,32 @@ export const App: React.FC = () => {
     }
   }, [handleApiFailure, loadSessionDetail, refreshBotsAndTeams, refreshChannels, refreshExperts, refreshKnowledgeBases, refreshWiki, resolveDefaultModel]);
 
-  // Initial auth check
+  // Initial auth check (synchronously strip campusToken from URL BEFORE network exchange to prevent Referer/history leakage)
   useEffect(() => {
     let cancelled = false;
     const params = new URLSearchParams(window.location.search);
     const campusToken = (params.get('campusToken') || '').trim();
+    if (campusToken) {
+      try {
+        params.delete('campusToken');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      } catch {
+        // ignore history error
+      }
+    }
+
     const bootAuth = campusToken
       ? api
           .exchangeCampusSsoToken(campusToken)
-          .catch(() => null)
-          .finally(() => {
-            try {
-              params.delete('campusToken');
-              const nextSearch = params.toString();
-              const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
-              window.history.replaceState({}, '', nextUrl);
-            } catch {
-              // ignore history error
-            }
-          })
           .then(() => api.authMe())
+          .catch((err) => {
+            if (!cancelled) {
+              notify(err instanceof ApiError ? err.message : '高校单点登录令牌无效或已过期，请重新进入', 'error');
+            }
+            return { user: null, authModes: { local: true, campusSsoEnabled: true } };
+          })
       : api.authMe();
     bootAuth
       .then((res) => {
@@ -1238,10 +1244,19 @@ export const App: React.FC = () => {
 
   // Actions
   const handleLogout = async () => {
+    const loggedOutUserId = userIdRef.current;
     try {
       await api.authLogout();
     } catch {
       // Ignore logout network error and clear client state anyway
+    }
+    if (loggedOutUserId) {
+      try {
+        window.localStorage.removeItem(`telo.promptQueue.v1:${loggedOutUserId}:sessions`);
+        window.localStorage.removeItem(`telo.promptQueue.v1:${loggedOutUserId}:channels`);
+      } catch {
+        // ignore storage access errors
+      }
     }
     for (const ac of abortControllersRef.current.values()) {
       ac.abort();
@@ -2535,7 +2550,7 @@ export const App: React.FC = () => {
         notify('当前还没有可导出的对话', 'error');
         return;
       }
-      window.open(api.getSessionExportUrl(activeSessionId), '_blank');
+      window.open(api.getSessionExportUrl(activeSessionId), '_blank', 'noopener,noreferrer');
       notify('正在导出 Markdown 对话记录');
       return;
     }
@@ -2605,7 +2620,7 @@ export const App: React.FC = () => {
 
   const handleExportSession = () => {
     if (!activeSessionId) return;
-    window.open(api.getSessionExportUrl(activeSessionId), '_blank');
+    window.open(api.getSessionExportUrl(activeSessionId), '_blank', 'noopener,noreferrer');
     notify('已导出对话为 Markdown');
   };
 

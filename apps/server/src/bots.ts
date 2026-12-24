@@ -35,7 +35,7 @@ import {
   updateBotNoteForUser,
   upsertBotNoteForUser
 } from './bot-intelligence.js';
-import { canUserAccessScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
+import { canUserAccessScopedResource, canUserManageScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
 
 const BUILTIN_PROMPT_VERSION = 18;
 
@@ -1488,6 +1488,31 @@ export function getBotByIdOrSlug(appDb: AppDatabase, tenantId: string, idOrSlug:
   return row ? mapBotRow(row) : null;
 }
 
+export function getAccessibleBotForUser(
+  appDb: AppDatabase,
+  user: UserDTO,
+  idOrSlug: string
+): BotDTO | null {
+  const target = String(idOrSlug || '').trim();
+  if (!target) return null;
+  const visible = listBotsForUser(appDb, user);
+  return visible.find((b) => b.id === target || b.slug === target) ?? null;
+}
+
+function canUserMutateBotRow(appDb: AppDatabase, user: UserDTO, raw: BotRow): boolean {
+  if (raw.tenant_id !== user.tenantId) return false;
+  if (user.role === 'admin') return true;
+  if (raw.is_builtin || !raw.created_by) return false;
+  if (raw.created_by === user.id) return true;
+  return canUserManageScopedResource(appDb, user, {
+    tenantId: raw.tenant_id,
+    ownerUserId: raw.created_by,
+    visibility: raw.visibility,
+    deptId: raw.dept_id,
+    majorId: raw.major_id
+  });
+}
+
 /**
  * Restore a built-in bot's prompt, skills, tool list, capabilityPolicy and mcpPolicy back to factory defaults
  * while strictly preserving user's chosen model, default workspace, KBs, avatar, and all bot_notes / agent_runs.
@@ -1823,6 +1848,21 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
     const initCapPolicy = normalizeBotCapabilityPolicy(body.capabilityPolicy, DEFAULT_BOT_CAPABILITY_POLICY);
     const initMcpPolicy = normalizeBotMcpPolicy(body.mcpPolicy);
+    // Restrict visibility for non-admin users so teachers cannot inject campus-wide bots
+    let requestedVis = String(body.visibility || (user.role === 'admin' ? 'all' : 'owner')).trim();
+    if (user.role !== 'admin' && (requestedVis === 'all' || requestedVis === 'campus_shared')) {
+      requestedVis = 'owner';
+    }
+    const defaultProjectId = body.defaultProjectId ? String(body.defaultProjectId).trim() : null;
+    if (defaultProjectId && user.role !== 'admin') {
+      const ownedProj = appDb.db
+        .prepare('SELECT id FROM projects WHERE id = ? AND tenant_id = ? AND user_id = ?')
+        .get(defaultProjectId, user.tenantId, user.id);
+      if (!ownedProj) {
+        res.status(403).json({ error: '指定的默认工作区项目不存在或无权绑定' });
+        return;
+      }
+    }
     appDb.db
       .prepare(
         `INSERT INTO bots (
@@ -1851,8 +1891,8 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         String(body.model || '').trim(),
         body.thinkingLevel || 'default',
         body.creditSource || 'auto',
-        body.visibility || 'all',
-        body.defaultProjectId ?? null,
+        requestedVis,
+        defaultProjectId,
         JSON.stringify(Array.isArray(body.allowedDelegateBotIds) ? body.allowedDelegateBotIds : []),
         JSON.stringify(Array.isArray(body.skillIds) ? body.skillIds : []),
         body.toolMode === 'selected' ? 'selected' : 'all',
@@ -1891,6 +1931,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
     const id = newId('bot');
     const slug = `custom-${id.slice(-8)}`;
     const now = new Date().toISOString();
+    const quickVis = user.role === 'admin' ? 'all' : 'owner';
     appDb.db
       .prepare(
         `INSERT INTO bots (
@@ -1900,7 +1941,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
           skill_ids_json, tool_mode, tool_ids_json, kb_ids_json, validator_name,
           role_asset_slug, max_turns, enabled, installed, is_builtin, created_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, '', 'default', 'auto', 'all', NULL, '[]', ?, 'selected', ?, '[]', NULL, NULL, ?, 1, 1, 0, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, '', 'default', 'auto', ?, NULL, '[]', ?, 'selected', ?, '[]', NULL, NULL, ?, 1, 1, 0, ?, ?, ?)`
       )
       .run(
         id,
@@ -1916,6 +1957,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         spec.doneMeans || '',
         spec.backgroundNotes || '',
         spec.workflowHint || '',
+        quickVis,
         JSON.stringify(spec.skillIds || []),
         JSON.stringify(spec.toolIds || []),
         spec.maxTurns || 18,
@@ -1939,12 +1981,34 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.patch('/bots/:id', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const existing = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
-    if (!existing) {
+    const rawRow = appDb.db
+      .prepare('SELECT * FROM bots WHERE tenant_id = ? AND (id = ? OR slug = ?) LIMIT 1')
+      .get(user.tenantId, req.params.id, req.params.id) as BotRow | undefined;
+    if (!rawRow) {
       res.status(404).json({ error: '未找到该助手' });
       return;
     }
+    if (!canUserMutateBotRow(appDb, user, rawRow)) {
+      res.status(403).json({ error: '仅系统管理员或该自定义助手创建者可修改此助手配置' });
+      return;
+    }
+    const existing = mapBotRow(rawRow);
     const b = (req.body || {}) as UpdateBotRequest;
+    if (b.visibility !== undefined && user.role !== 'admin') {
+      if (b.visibility === 'all' || b.visibility === ('campus_shared' as unknown)) {
+        res.status(403).json({ error: '仅系统管理员可将助手发布为全校可见' });
+        return;
+      }
+    }
+    if (b.defaultProjectId !== undefined && b.defaultProjectId && user.role !== 'admin') {
+      const ownedProj = appDb.db
+        .prepare('SELECT id FROM projects WHERE id = ? AND tenant_id = ? AND user_id = ?')
+        .get(String(b.defaultProjectId).trim(), user.tenantId, user.id);
+      if (!ownedProj) {
+        res.status(403).json({ error: '指定的默认工作区项目不存在或无权绑定' });
+        return;
+      }
+    }
     const now = new Date().toISOString();
 
     const nextName = b.name !== undefined ? String(b.name).trim().slice(0, 24) || existing.name : existing.name;
@@ -2041,6 +2105,10 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.post('/bots/:id/reset', (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (user.role !== 'admin') {
+      res.status(403).json({ error: '仅系统管理员可重置内置助手的全局默认配置' });
+      return;
+    }
     try {
       const bot = resetBuiltInBotForUser(appDb, user.tenantId, req.params.id);
       res.json({ bot });
@@ -2054,7 +2122,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
   // Per-Bot persistent notes (rules / lessons / background) — folds legacy wiki_pages.bot_id idempotently
   router.get('/bots/:id/notes', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2066,7 +2134,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.post('/bots/:id/notes', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2086,7 +2154,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.patch('/bots/:id/notes/:noteId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2106,7 +2174,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.delete('/bots/:id/notes/:noteId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2118,7 +2186,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
   // Unified Bot Activity: top "它的会话" strip + "笔记 → 做过的" work log with validated jump targets
   router.get('/bots/:id/activity', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2247,7 +2315,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.delete('/bots/:id/activity/:runId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2262,7 +2330,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.post('/bots/:id/workspace', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2273,11 +2341,18 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.delete('/bots/:id', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const existing = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
-    if (!existing) {
+    const rawRow = appDb.db
+      .prepare('SELECT * FROM bots WHERE tenant_id = ? AND (id = ? OR slug = ?) LIMIT 1')
+      .get(user.tenantId, req.params.id, req.params.id) as BotRow | undefined;
+    if (!rawRow) {
       res.status(404).json({ error: '未找到该助手' });
       return;
     }
+    if (!canUserMutateBotRow(appDb, user, rawRow)) {
+      res.status(403).json({ error: '仅系统管理员或该自定义助手创建者可删除或卸载此助手' });
+      return;
+    }
+    const existing = mapBotRow(rawRow);
     if (existing.roleType === 'coordinator') {
       res.status(400).json({ error: '空间总协调者 Telo Bot 不能移除' });
       return;

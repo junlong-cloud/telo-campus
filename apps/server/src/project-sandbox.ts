@@ -5,7 +5,13 @@ import path from 'node:path';
 import type { ProjectFileDTO } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
-import { getProjectWorkspaceDir, sanitizeFileName, upsertProjectFileForUser, type ProjectFileSourceMeta } from './files.js';
+import {
+  canUserIdManageProject,
+  getProjectWorkspaceDir,
+  sanitizeFileName,
+  upsertProjectFileForUser,
+  type ProjectFileSourceMeta
+} from './files.js';
 
 export type ProjectScriptLanguage = 'node' | 'python';
 
@@ -115,10 +121,10 @@ export function inspectScriptSafety(language: ProjectScriptLanguage, code: strin
 
   // Common path-escape / secret-exfil checks
   const commonBlocked: Array<{ re: RegExp; reason: string }> = [
-    { re: /\bteachcub\.db\b/i, reason: '禁止访问 Telo 系统数据库文件。' },
+    { re: /\bteachcub\.db\b|\.master-key\b|(?:^|[\\/'"`])\.env\b/i, reason: '禁止访问 Telo 系统数据库、主密钥或环境配置文件。' },
     { re: /[\\/]\.ssh\b|[\\/]\.aws\b|[\\/]\.gnupg\b/i, reason: '禁止访问本机密钥或凭据目录。' },
     { re: /C:[\\/]Windows\b|C:[\\/]Program Files\b|\/etc\/passwd\b|\/etc\/shadow\b/i, reason: '禁止访问操作系统受保护目录。' },
-    { re: /\.\.[\\/]\.\.[\\/]/, reason: '检测到越级路径遍历（../../），脚本仅允许操作当前项目目录内文件。' },
+    { re: /\.\.[\\/]/, reason: '检测到越级路径遍历（../），脚本仅允许操作当前项目目录内文件。' },
     { re: /\b(?:rm\s+-rf|del\s+\/[sqf]|format\s+[a-z]:|reg\s+(?:add|delete)|powershell(?:\.exe)?|cmd\.exe)\b/i, reason: '禁止在项目脚本中调用系统壳命令或破坏性指令。' }
   ];
   for (const rule of commonBlocked) {
@@ -128,7 +134,8 @@ export function inspectScriptSafety(language: ProjectScriptLanguage, code: strin
   if (language === 'node') {
     const nodeBlocked: Array<{ re: RegExp; reason: string }> = [
       { re: /['"`](?:node:)?child_process['"`]/i, reason: '项目脚本沙箱禁止调用 child_process，请直接使用 fs / path / xlsx 等纯脚本能力。' },
-      { re: /['"`](?:node:)?cluster['"`]|['"`](?:node:)?dgram['"`]|['"`](?:node:)?net['"`]/i, reason: '项目脚本沙箱禁止建立底层网络套接字或集群进程。' },
+      { re: /['"`](?:node:)?(?:cluster|dgram|net|tls|http|https|http2|worker_threads|vm)['"`]/i, reason: '项目脚本沙箱禁止建立网络套接字、子线程或 VM 逃逸。' },
+      { re: /\b(?:globalThis\.)?fetch\s*\(/i, reason: '项目脚本沙箱禁止发起外部网络请求。' },
       { re: /\bprocess\.kill\s*\(|\bprocess\.chdir\s*\(\s*['"`](?:\/|[A-Za-z]:|\\|\.\.)/i, reason: '禁止终止外部进程或切换出当前项目目录。' }
     ];
     for (const rule of nodeBlocked) {
@@ -281,6 +288,47 @@ function truncateTailSafe(text: string, maxChars: number): string {
   return `${text.slice(0, head)}\n...[输出过长，已省略中间 ${text.length - head - tail} 字符]...\n${text.slice(-tail)}`;
 }
 
+let cachedNodePermFlag: '--permission' | '--experimental-permission' | null | undefined;
+
+function detectNodePermissionFlag(): '--permission' | '--experimental-permission' | null {
+  if (cachedNodePermFlag !== undefined) return cachedNodePermFlag;
+  const major = Number((process.versions.node || '0').split('.')[0]);
+  if (major >= 22) {
+    cachedNodePermFlag = '--permission';
+    return cachedNodePermFlag;
+  }
+  if (major >= 20) {
+    cachedNodePermFlag = '--experimental-permission';
+    return cachedNodePermFlag;
+  }
+  cachedNodePermFlag = null;
+  return null;
+}
+
+function buildNodePermissionArgs(repoRoot: string, projectDir: string, tempScriptPath: string): string[] {
+  const flag = detectNodePermissionFlag();
+  if (!flag) return [];
+  const normDir = path.resolve(projectDir);
+  const normScript = path.resolve(tempScriptPath);
+  const readPaths = new Set<string>([normDir, `${normDir}${path.sep}*`, normScript]);
+  const nodePaths = resolveSandboxNodePaths(repoRoot)
+    .split(path.delimiter)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  for (const np of nodePaths) {
+    const resolvedNp = path.resolve(np);
+    readPaths.add(resolvedNp);
+    readPaths.add(`${resolvedNp}${path.sep}*`);
+  }
+  const args: string[] = [flag];
+  for (const r of readPaths) {
+    args.push(`--allow-fs-read=${r}`);
+  }
+  args.push(`--allow-fs-write=${normDir}`);
+  args.push(`--allow-fs-write=${normDir}${path.sep}*`);
+  return args;
+}
+
 export async function runProjectScriptForUser(opts: {
   appDb: AppDatabase;
   tenantId: string;
@@ -296,6 +344,46 @@ export async function runProjectScriptForUser(opts: {
   const timeoutMs = Math.max(2000, Math.min(MAX_TIMEOUT_MS, Number(params.timeoutMs || DEFAULT_TIMEOUT_MS)));
   const startedAt = Date.now();
   const warnings: string[] = [];
+
+  // Enforce project write authorization before executing any script inside projectDir
+  if (!canUserIdManageProject(appDb, tenantId, userId, projectId)) {
+    const msg = '无权在他人未授权或只读共享的项目空间内执行脚本。';
+    return {
+      ok: false,
+      runtime: requestedLang,
+      exitCode: -1,
+      timedOut: false,
+      durationMs: Date.now() - startedAt,
+      stdout: '',
+      stderr: msg,
+      syncedFiles: [],
+      warnings,
+      errorMessage: msg
+    };
+  }
+
+  // In multi-user Web/Campus server mode, Python lacks OS/runtime filesystem permission isolation;
+  // require Node.js (which executes under native `--permission` filesystem + child_process isolation).
+  if (
+    requestedLang === 'python' &&
+    process.env.TELO_RUNTIME_TARGET !== 'desktop' &&
+    process.env.TELO_ALLOW_PYTHON_SANDBOX !== '1'
+  ) {
+    const msg =
+      '校级多租户服务端模式默认关闭无隔离 Python 脚本执行，请改用 language: "node"（受 Node 原生权限沙箱严格隔离，内置 xlsx/exceljs/docx 办公库）。';
+    return {
+      ok: false,
+      runtime: 'python',
+      exitCode: -1,
+      timedOut: false,
+      durationMs: Date.now() - startedAt,
+      stdout: '',
+      stderr: msg,
+      syncedFiles: [],
+      warnings,
+      errorMessage: msg
+    };
+  }
 
   const safetyErr = inspectScriptSafety(requestedLang, code);
   if (safetyErr) {
@@ -344,6 +432,10 @@ export async function runProjectScriptForUser(opts: {
   const ext = requestedLang === 'python' ? '.py' : isEsmNodeScript(code) ? '.mjs' : '.cjs';
   const tempScriptPath = path.join(os.tmpdir(), `telo-script-${newId('scr')}${ext}`);
   fs.writeFileSync(tempScriptPath, code, 'utf8');
+
+  if (requestedLang === 'node') {
+    baseArgs = buildNodePermissionArgs(appDb.repoRoot, projectDir, tempScriptPath);
+  }
 
   let stdout = '';
   let stderr = '';

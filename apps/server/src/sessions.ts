@@ -24,9 +24,15 @@ import { getUserSettings } from './settings.js';
 import { syncMessageAttachmentsToProject } from './files.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
-import { getTenantGovernance, getUserTodayMessageCount } from './admin.js';
-import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
-import { getBotByIdOrSlug, listBotsForUser } from './bots.js';
+import { getTenantGovernance, getUserPolicyRow, getUserTodayMessageCount } from './admin.js';
+import {
+  checkTokenQuotaForUser,
+  recordAiAuditLog,
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  tryReserveTokenQuotaForUser
+} from './campus-org.js';
+import { getAccessibleBotForUser, listBotsForUser } from './bots.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
 import {
   attachMessageIdToDelegationSteps,
@@ -346,6 +352,21 @@ export function createSessionsRouter(
     const thinkingLevel = body.thinkingLevel ?? row.thinking_level;
     const kbJson = body.selectedKbIds !== undefined ? JSON.stringify(body.selectedKbIds) : row.selected_kb_ids_json;
     const expertId = body.selectedExpertId !== undefined ? body.selectedExpertId : row.selected_expert_id;
+    if (expertId && user.role !== 'admin') {
+      const gov = getTenantGovernance(appDb, user.tenantId);
+      const userPolicy = getUserPolicyRow(appDb, user.id);
+      if (
+        gov.disabledExpertIds.includes(expertId) ||
+        (userPolicy.allowedExpertIds && !userPolicy.allowedExpertIds.includes(expertId))
+      ) {
+        res.status(403).json({ error: '指定的专家或助手已被管理员禁用或未授权访问' });
+        return;
+      }
+      if (expertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, expertId)) {
+        res.status(403).json({ error: '指定的数字助手不存在或无权访问' });
+        return;
+      }
+    }
     const pinned = body.pinned !== undefined ? (body.pinned ? 1 : 0) : Number(row.pinned ?? 0);
     const archived = body.archived !== undefined ? (body.archived ? 1 : 0) : Number(row.archived ?? 0);
     const metaOnlyToggle =
@@ -592,8 +613,8 @@ export function createSessionsRouter(
       }
     }
 
-    // Enforce Campus shared Token quota pool across direct Web sessions
-    const tokenQuota = checkTokenQuotaForUser(appDb, user);
+    // Enforce Campus shared Token quota pool (with atomic in-flight reservation against burst races)
+    const tokenQuota = tryReserveTokenQuotaForUser(appDb, user);
     if (!tokenQuota.allowed) {
       recordAiAuditLog(appDb, {
         tenantId: user.tenantId,
@@ -610,6 +631,7 @@ export function createSessionsRouter(
       res.status(429).json({ error: tokenQuota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' });
       return;
     }
+    const quotaReservationId = tokenQuota.reservationId;
 
     // Load previous history BEFORE appending new user message (or strip trailing assistant reply on in-place regenerate)
     const prevRows = appDb.db
@@ -632,6 +654,7 @@ export function createSessionsRouter(
         }
       }
       if (lastUserIdx === -1) {
+        releaseTokenQuotaReservation(quotaReservationId);
         res.status(400).json({ error: '暂无可重新生成的上一条提问' });
         return;
       }
@@ -735,7 +758,7 @@ export function createSessionsRouter(
           installedBots
             .sort((a, b) => b.name.length - a.name.length)
             .find((b) => content.includes(`@${b.name}`) || content.toLowerCase().includes(`@${b.slug.toLowerCase()}`)) ||
-          (row.selected_expert_id ? getBotByIdOrSlug(appDb, user.tenantId, row.selected_expert_id) : null);
+          (row.selected_expert_id ? getAccessibleBotForUser(appDb, user, row.selected_expert_id) : null);
 
         const mentionedWikis = resolveMentionedWikiPages(appDb, user, content);
         const wikiContextBlock =
@@ -878,6 +901,7 @@ export function createSessionsRouter(
             });
         }
         } finally {
+          releaseTokenQuotaReservation(quotaReservationId);
           runEnded = true;
         }
       }
@@ -915,6 +939,11 @@ export function createSessionsRouter(
 
   router.post('/prompt/enhance', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const quota = checkTokenQuotaForUser(appDb, user);
+    if (!quota.allowed) {
+      res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
+      return;
+    }
     const body = (req.body || {}) as Partial<EnhancePromptRequest>;
     const text = (body.text || '').trim();
     if (!text) {
@@ -928,6 +957,11 @@ export function createSessionsRouter(
   // v0.7.0: Predict Next User Input (Tab ghost completion after assistant reply)
   router.post('/prompt/predict-next', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const quota = checkTokenQuotaForUser(appDb, user);
+    if (!quota.allowed) {
+      res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
+      return;
+    }
     const body = (req.body || {}) as { userText?: string; assistantText?: string };
     const result = await runtime.predictNextUserInput(
       user,
@@ -940,6 +974,23 @@ export function createSessionsRouter(
   // v0.7.1: Stateless `/btw` side-question (borrows context, never pollutes conversation history)
   router.post('/btw', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const quota = checkTokenQuotaForUser(appDb, user);
+    if (!quota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'btw',
+        targetId: '',
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（/btw）'
+      });
+      res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
+      return;
+    }
     const body = (req.body || {}) as {
       question?: string;
       channelId?: string;

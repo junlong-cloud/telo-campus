@@ -4,7 +4,7 @@ import type { AuthMeResponse, LoginRequest, RegisterRequest, UserDTO, UserRole }
 import type { AppDatabase } from './db.js';
 import { DEFAULT_TENANT_ID } from './db.js';
 import { generateSessionToken, hashPassword, hashToken, newId, verifyPassword } from './crypto.js';
-import { createCampusSsoRouter, resolveCampusBridgeUser } from './campus-sso.js';
+import { createCampusSsoRouter, isSecureCookieRequest, resolveCampusBridgeUser } from './campus-sso.js';
 
 export const SESSION_COOKIE_NAME = 'teachcub_session';
 export const MANUAL_LOGOUT_COOKIE_NAME = 'telo_manual_logout';
@@ -137,7 +137,7 @@ export function createAuthMiddleware(appDb: AppDatabase) {
   return { resolveUser, requireAuth };
 }
 
-function issueSession(appDb: AppDatabase, res: Response, user: UserDTO): string {
+function issueSession(appDb: AppDatabase, req: Request, res: Response, user: UserDTO): string {
   const token = generateSessionToken();
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
@@ -151,9 +151,12 @@ function issueSession(appDb: AppDatabase, res: Response, user: UserDTO): string 
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
+    secure: isSecureCookieRequest(req),
     path: '/',
     maxAge: SESSION_TTL_DAYS * 24 * 60 * 60 * 1000
   });
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
   return token;
 }
 
@@ -175,7 +178,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
       const localUser = resolveLocalDesktopDefaultUser(appDb);
       if (localUser) {
         appDb.ensureUserDefaults(localUser.tenantId, localUser.id);
-        issueSession(appDb, res, localUser);
+        issueSession(appDb, req, res, localUser);
         user = localUser;
         autoLoggedIn = true;
       }
@@ -222,7 +225,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
       return;
     }
     appDb.ensureUserDefaults(localUser.tenantId, localUser.id);
-    issueSession(appDb, res, localUser);
+    issueSession(appDb, req, res, localUser);
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
       res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
     }
@@ -276,7 +279,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
       authSource: 'local',
       createdAt: now
     };
-    issueSession(appDb, res, user);
+    issueSession(appDb, req, res, user);
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
       res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
     }
@@ -307,7 +310,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     }
 
     appDb.ensureUserDefaults(user.tenantId, user.id);
-    issueSession(appDb, res, user);
+    issueSession(appDb, req, res, user);
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
       res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
     }
@@ -323,6 +326,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     res.cookie(MANUAL_LOGOUT_COOKIE_NAME, '1', {
       httpOnly: true,
       sameSite: 'lax',
+      secure: isSecureCookieRequest(req),
       path: '/',
       maxAge: 30 * 24 * 60 * 60 * 1000
     });

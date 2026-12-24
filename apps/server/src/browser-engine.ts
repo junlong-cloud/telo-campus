@@ -16,6 +16,7 @@ import type { AuthedRequest } from './auth.js';
 import type { AppDatabase } from './db.js';
 import { readProjectFileBufferForUser } from './files.js';
 import { normalizeExtTargetUrl, type BrowserExtensionBridge } from './browser-ext-bridge.js';
+import { fetchWithSsrfGuard } from './ssrf.js';
 
 const VIEWPORT_WIDTH = 1024;
 const VIEWPORT_HEIGHT = 720;
@@ -870,7 +871,7 @@ export class BrowserEngineManager {
         return;
       }
       try {
-        validateBrowserUrlSync(reqUrl);
+        await assertSafeBrowserUrl(reqUrl);
         await route.continue();
       } catch {
         await route.abort('blockedbyclient');
@@ -2000,15 +2001,26 @@ export class BrowserEngineManager {
     let isHtml = true;
 
     try {
-      const resp = await fetch(safeUrl.toString(), {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(12000),
-        headers: {
-          'User-Agent': BROWSER_USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+      const allowedPorts = getAllowedLocalPorts();
+      const explicitPort = safeUrl.port || (safeUrl.protocol === 'https:' ? '443' : '80');
+      const allowLoopback =
+        isLocalBrowserAllowed() || (Boolean(safeUrl.port) && allowedPorts.has(explicitPort));
+      const resp = await fetchWithSsrfGuard(
+        safeUrl.toString(),
+        {
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+          }
+        },
+        {
+          allowPrivateCampusLan: allowLoopback,
+          allowLoopback,
+          maxRedirects: 3,
+          timeoutMs: 12000
         }
-      });
+      );
 
       if (resp.url) {
         await assertSafeBrowserUrl(resp.url);
@@ -2029,6 +2041,9 @@ export class BrowserEngineManager {
       }
     } catch (err) {
       if (err instanceof BrowserValidationError) throw err;
+      if (err instanceof Error && err.message.startsWith('安全策略已拦截')) {
+        throw new BrowserValidationError(err.message);
+      }
       // If lightweight fetch fails (e.g. anti-bot or TLS quirks), attempt Playwright fallback below
       text = '';
     }
