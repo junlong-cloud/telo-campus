@@ -32,6 +32,7 @@ import {
   reserveTokenQuotaForUser,
   settleTokenQuotaReservation
 } from './campus-org.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { getAccessibleBotForUser, listBotsForUser } from './bots.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
 import {
@@ -301,6 +302,23 @@ export function createSessionsRouter(
       .run(id, user.tenantId, user.id, projectId, title, mode, permission, model, thinkingLevel, now, now);
 
     const created = loadSessionRow(user.tenantId, user.id, id)!;
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+      id: created.id,
+      tenant_id: created.tenant_id,
+      user_id: created.user_id,
+      project_id: created.project_id ?? null,
+      title: created.title,
+      mode: created.mode,
+      permission: created.permission,
+      model: created.model,
+      thinking_level: created.thinking_level,
+      selected_kb_ids_json: created.selected_kb_ids_json || '[]',
+      selected_expert_id: created.selected_expert_id ?? null,
+      pinned: created.pinned ? 1 : 0,
+      archived: created.archived ? 1 : 0,
+      created_at: created.created_at,
+      updated_at: created.updated_at
+    });
     res.status(201).json({ session: mapSession(created) });
   });
 
@@ -404,6 +422,23 @@ export function createSessionsRouter(
       );
 
     const updated = loadSessionRow(user.tenantId, user.id, row.id)!;
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+      id: updated.id,
+      tenant_id: updated.tenant_id,
+      user_id: updated.user_id,
+      project_id: updated.project_id ?? null,
+      title: updated.title,
+      mode: updated.mode,
+      permission: updated.permission,
+      model: updated.model,
+      thinking_level: updated.thinking_level,
+      selected_kb_ids_json: updated.selected_kb_ids_json || '[]',
+      selected_expert_id: updated.selected_expert_id ?? null,
+      pinned: updated.pinned ? 1 : 0,
+      archived: updated.archived ? 1 : 0,
+      created_at: updated.created_at,
+      updated_at: updated.updated_at
+    });
     res.json({ session: mapSession(updated) });
   });
 
@@ -418,6 +453,7 @@ export function createSessionsRouter(
     appDb.db.prepare('DELETE FROM chat_messages WHERE session_id = ?').run(row.id);
     appDb.db.prepare('DELETE FROM tool_approvals WHERE session_id = ?').run(row.id);
     appDb.db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(row.id);
+    mirrorCampusDeleteToMysql(appDb.mysqlPool, 'chat_sessions', row.id, row.tenant_id);
     res.json({ ok: true });
   });
 

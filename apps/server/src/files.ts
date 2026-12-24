@@ -47,6 +47,7 @@ import {
   normalizeVisibility,
   resolveAuthorizedResourceScope
 } from './campus-org.js';
+import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
 interface GroupRow {
   id: string;
@@ -1672,6 +1673,23 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       )
       .run(id, user.tenantId, user.id, groupId, name, description, resolvedLocalPath, visibility, deptId, majorId, now);
 
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'projects', {
+      id,
+      tenant_id: user.tenantId,
+      user_id: user.id,
+      group_id: groupId,
+      name,
+      description,
+      is_bot_workspace: 0,
+      owner_bot_id: null,
+      local_path: resolvedLocalPath,
+      pinned: 0,
+      visibility,
+      dept_id: deptId,
+      major_id: majorId,
+      created_at: now
+    });
+
     getProjectWorkspaceDir(appDb, user.tenantId, id);
     if (resolvedLocalPath) {
       syncMountedLocalProjectFiles(appDb, user.tenantId, user.id, id);
@@ -1782,6 +1800,23 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       )
       .run(nextName, nextDesc, nextGroupId, nextLocalPath, nextPinned, nextVisibility, nextDeptId, nextMajorId, proj.id);
 
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'projects', {
+      id: proj.id,
+      tenant_id: proj.tenant_id,
+      user_id: proj.user_id,
+      group_id: nextGroupId,
+      name: nextName,
+      description: nextDesc,
+      is_bot_workspace: proj.is_bot_workspace ? 1 : 0,
+      owner_bot_id: proj.owner_bot_id ?? null,
+      local_path: nextLocalPath,
+      pinned: nextPinned,
+      visibility: nextVisibility,
+      dept_id: nextDeptId,
+      major_id: nextMajorId,
+      created_at: proj.created_at
+    });
+
     if (nextLocalPath) {
       syncMountedLocalProjectFiles(appDb, user.tenantId, proj.user_id, proj.id);
     }
@@ -1857,6 +1892,7 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       .prepare('UPDATE chat_sessions SET project_id = NULL WHERE project_id = ? AND user_id = ?')
       .run(proj.id, user.id);
     appDb.db.prepare('DELETE FROM projects WHERE id = ?').run(proj.id);
+    mirrorCampusDeleteToMysql(appDb.mysqlPool, 'projects', proj.id, proj.tenant_id);
 
     // Only remove Telo's managed uploads directory; NEVER delete a user-mounted local disk folder
     const dir = path.resolve(appDb.uploadsDir, user.tenantId, proj.id);

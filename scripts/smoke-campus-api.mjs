@@ -199,12 +199,14 @@ async function main() {
   assert.equal(dbHealthReconcile.dbDriver, health.dbDriver);
   assert.ok('mysql' in dbHealthReconcile && 'reconciliation' in dbHealthReconcile);
   if (dbHealthReconcile.dbDriver === 'mysql' && dbHealthReconcile.mysql?.ready) {
-    assert.ok(dbHealthReconcile.reconciliation && typeof dbHealthReconcile.reconciliation.ok === 'boolean');
+    assert.ok(dbHealthReconcile.reconciliation && typeof dbHealthReconcile.reconciliation.inSync === 'boolean');
   }
   console.log('7) 管理员 /api/admin/campus/db-health(?reconcile=1) 健康快照 =>', {
     dbDriver: dbHealthReconcile.dbDriver,
     mysqlReady: dbHealthReconcile.mysql ? dbHealthReconcile.mysql.ready : null,
-    reconciliationChecked: Boolean(dbHealthReconcile.reconciliation)
+    tableCount: dbHealthReconcile.mysql ? dbHealthReconcile.mysql.tableCount : null,
+    reconciliationChecked: Boolean(dbHealthReconcile.reconciliation),
+    inSync: dbHealthReconcile.reconciliation ? dbHealthReconcile.reconciliation.inSync : null
   });
 
   // 8. 签发一枚全新的未使用一次性令牌供人工粘贴到浏览器或若依 iframe 菜单验证

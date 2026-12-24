@@ -27,6 +27,7 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { maskApiKey, newId } from './crypto.js';
 import { canUserAccessScopedResource, canUserManageScopedResource } from './campus-org.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { fetchWithSsrfGuard, sanitizeErrorMessage } from './ssrf.js';
 import { getUserSettings } from './settings.js';
 import { scoreTextByMemoryTokens, tokenizeMemoryQuery } from './memories.js';
@@ -1255,6 +1256,16 @@ export function createLibraryRouter(appDb: AppDatabase): Router {
         content,
         now
       );
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'project_handoffs', {
+      project_id: proj.id,
+      tenant_id: user.tenantId,
+      user_id: proj.user_id,
+      visibility: proj.visibility || 'private',
+      dept_id: proj.dept_id || null,
+      major_id: proj.major_id || null,
+      content,
+      updated_at: now
+    });
     res.json({
       handoff: {
         projectId: proj.id,

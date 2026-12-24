@@ -1,7 +1,6 @@
 services:
   mysql:
     image: mysql:8.0
-    container_name: telo-campus-mysql
     restart: unless-stopped
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     environment:
@@ -15,14 +14,14 @@ services:
       - mysql_data:/var/lib/mysql
       - ./apps/server/src/db/schema.mysql.sql:/docker-entrypoint-initdb.d/01-schema.mysql.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -uroot --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
 
   telo-campus:
     build: .
-    container_name: telo-campus-web
     restart: unless-stopped
     depends_on:
       mysql:
@@ -30,16 +29,18 @@ services:
     ports:
       - "${PORT:-3100}:3100"
     environment:
+      NODE_ENV: "${NODE_ENV:-production}"
       HOST: "0.0.0.0"
       PORT: "3100"
       TELO_RUNTIME_TARGET: "web"
       TEACHCUB_DATA_DIR: "/app/data"
       TELO_DB_DRIVER: "${TELO_DB_DRIVER:-mysql}"
-      MYSQL_HOST: "${MYSQL_HOST:-mysql}"
-      MYSQL_PORT: "${MYSQL_PORT:-3306}"
+      MYSQL_HOST: "${DOCKER_MYSQL_HOST:-mysql}"
+      MYSQL_PORT: "${DOCKER_MYSQL_PORT:-3306}"
       MYSQL_USER: "${MYSQL_USER:-telo_campus}"
       MYSQL_PASSWORD: "${MYSQL_PASSWORD:-change_me_campus_pwd}"
       MYSQL_DATABASE: "${MYSQL_DATABASE:-telo_campus}"
+      MYSQL_CHARSET: "${MYSQL_CHARSET:-utf8mb4}"
       MYSQL_SSL: "${MYSQL_SSL:-disabled}"
       MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: "${MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL:-true}"
       MYSQL_POOL_LIMIT: "${MYSQL_POOL_LIMIT:-16}"
@@ -55,20 +56,23 @@ services:
       TELO_FRAME_ANCESTORS: "${TELO_FRAME_ANCESTORS:-}"
       TELO_COOKIE_SECURE: "${TELO_COOKIE_SECURE:-0}"
       TELO_ALLOW_PRIVATE_CALLBACKS: "${TELO_ALLOW_PRIVATE_CALLBACKS:-1}"
+      TELO_MAX_CONCURRENT_CAMPUS_TASKS: "${TELO_MAX_CONCURRENT_CAMPUS_TASKS:-50}"
       TELO_QUOTA_RESERVE_TOKENS: "${TELO_QUOTA_RESERVE_TOKENS:-2000}"
       TELO_OFFICE_RENDERER_BIN: "${TELO_OFFICE_RENDERER_BIN:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       WEKNORA_BASE_URL: "${WEKNORA_BASE_URL:-http://host.docker.internal:8080}"
       WEKNORA_API_KEY: "${WEKNORA_API_KEY:-}"
       TELO_PROTECTED_EXTERNAL_KB_IDS: "${TELO_PROTECTED_EXTERNAL_KB_IDS:-}"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 15s
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then((r)=>r.ok?r.json():Promise.reject()).then((d)=>process.exit(d&&d.ok&&(d.dbDriver!=='mysql'||d.mysqlReady)?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 6
+      start_period: 15s
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./data:/app/data
+      - "${TELO_HOST_DATA_DIR:-./data}:/app/data"
 
 volumes:
   mysql_data:
