@@ -4,6 +4,10 @@
 .gitattributes
 .DS_Store
 Thumbs.db
+__pycache__/
+**/__pycache__/
+*.pyc
+**/*.pyc
 
 # Host dependencies & build outputs (never leak Windows/macOS native artifacts into Linux image)
 node_modules/

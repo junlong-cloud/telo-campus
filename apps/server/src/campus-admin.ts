@@ -207,7 +207,51 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
 
   router.delete('/admin/campus/org/departments/:id', (req: AuthedRequest, res) => {
     const admin = req.authUser!;
-    deleteDepartmentRecord(appDb, admin.tenantId, req.params.id);
+    const deptId = req.params.id;
+    const dept = appDb.db
+      .prepare('SELECT id, code, name FROM org_departments WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .get(deptId, admin.tenantId) as { id: string; code: string; name: string } | undefined;
+
+    const majorCount = Number(
+      (
+        appDb.db
+          .prepare('SELECT COUNT(*) AS cnt FROM org_majors WHERE tenant_id = ? AND dept_id = ?')
+          .get(admin.tenantId, deptId) as { cnt?: number } | undefined
+      )?.cnt ?? 0
+    );
+    const memberCount = Number(
+      (
+        appDb.db
+          .prepare('SELECT COUNT(*) AS cnt FROM org_group_members WHERE tenant_id = ? AND dept_id = ?')
+          .get(admin.tenantId, deptId) as { cnt?: number } | undefined
+      )?.cnt ?? 0
+    );
+    if (majorCount > 0 || memberCount > 0) {
+      const deptLabel = dept ? `「${dept.name}」` : `（${deptId}）`;
+      res.status(409).json({
+        error: `无法删除院系${deptLabel}：当前仍关联 ${majorCount} 个专业、${memberCount} 条成员归属记录，请先清空关联专业与成员后再删除`,
+        code: 'DEPARTMENT_IN_USE',
+        majorCount,
+        memberCount
+      });
+      return;
+    }
+    if (!dept) {
+      res.status(404).json({ error: '未找到该院系' });
+      return;
+    }
+
+    deleteDepartmentRecord(appDb, admin.tenantId, deptId);
+    recordAiAuditLog(appDb, {
+      tenantId: admin.tenantId,
+      userId: admin.id,
+      deptId: dept.id,
+      actorName: admin.displayName,
+      action: 'org_dept_delete',
+      targetType: 'org_department',
+      targetId: dept.id,
+      summary: `删除院系：${dept.name}（${dept.code}）`
+    });
     res.json({ ok: true });
   });
 
@@ -243,7 +287,46 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
 
   router.delete('/admin/campus/org/majors/:id', (req: AuthedRequest, res) => {
     const admin = req.authUser!;
-    deleteMajorRecord(appDb, admin.tenantId, req.params.id);
+    const majorId = req.params.id;
+    const major = appDb.db
+      .prepare('SELECT id, dept_id, code, name, degree_level FROM org_majors WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .get(majorId, admin.tenantId) as
+      | { id: string; dept_id: string; code: string; name: string; degree_level: string }
+      | undefined;
+
+    const memberCount = Number(
+      (
+        appDb.db
+          .prepare('SELECT COUNT(*) AS cnt FROM org_group_members WHERE tenant_id = ? AND major_id = ?')
+          .get(admin.tenantId, majorId) as { cnt?: number } | undefined
+      )?.cnt ?? 0
+    );
+    if (memberCount > 0) {
+      const majorLabel = major ? `「${major.name}」` : `（${majorId}）`;
+      res.status(409).json({
+        error: `无法删除专业${majorLabel}：当前仍关联 ${memberCount} 条成员归属记录，请先解除或迁移关联成员后再删除`,
+        code: 'MAJOR_IN_USE',
+        memberCount
+      });
+      return;
+    }
+    if (!major) {
+      res.status(404).json({ error: '未找到该专业' });
+      return;
+    }
+
+    deleteMajorRecord(appDb, admin.tenantId, majorId);
+    recordAiAuditLog(appDb, {
+      tenantId: admin.tenantId,
+      userId: admin.id,
+      deptId: major.dept_id,
+      majorId: major.id,
+      actorName: admin.displayName,
+      action: 'org_major_delete',
+      targetType: 'org_major',
+      targetId: major.id,
+      summary: `删除专业：${major.name}（${major.code} · ${major.degree_level}）`
+    });
     res.json({ ok: true });
   });
 
@@ -264,6 +347,29 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
         admin.tenantId,
         (req.body || {}) as { userId: string; deptId?: string | null; majorId?: string | null; orgRole?: string }
       );
+      const userRow = appDb.db
+        .prepare('SELECT username, display_name FROM users WHERE id = ? AND tenant_id = ? LIMIT 1')
+        .get(member.userId, admin.tenantId) as { username?: string; display_name?: string } | undefined;
+      const memberLabel = userRow?.display_name
+        ? `${userRow.display_name}（${userRow.username || member.userId}）`
+        : member.userId;
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        deptId: member.deptId ?? null,
+        majorId: member.majorId ?? null,
+        actorName: admin.displayName,
+        action: 'org_member_upsert',
+        targetType: 'org_member',
+        targetId: member.id,
+        summary: `配置成员组织归属：${memberLabel}（角色 ${member.orgRole}，院系 ${member.deptId || '未指定'}，专业 ${member.majorId || '未指定'}）`,
+        meta: {
+          memberUserId: member.userId,
+          deptId: member.deptId ?? null,
+          majorId: member.majorId ?? null,
+          orgRole: member.orgRole
+        }
+      });
       res.status(201).json({ member });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '保存成员归属失败' });
@@ -300,7 +406,29 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   });
 
   router.delete('/admin/campus/quotas/:id', (req: AuthedRequest, res) => {
-    deleteTokenQuotaPolicyRecord(appDb, req.authUser!.tenantId, req.params.id);
+    const admin = req.authUser!;
+    const policyId = req.params.id;
+    const policy = appDb.db
+      .prepare(
+        'SELECT id, scope_type, scope_id, period, token_limit FROM token_quota_policies WHERE id = ? AND tenant_id = ? LIMIT 1'
+      )
+      .get(policyId, admin.tenantId) as
+      | { id: string; scope_type: string; scope_id: string; period: string; token_limit: number }
+      | undefined;
+    if (!policy) {
+      res.status(404).json({ error: '未找到该额度策略' });
+      return;
+    }
+    deleteTokenQuotaPolicyRecord(appDb, admin.tenantId, policyId);
+    recordAiAuditLog(appDb, {
+      tenantId: admin.tenantId,
+      userId: admin.id,
+      actorName: admin.displayName,
+      action: 'quota_policy_delete',
+      targetType: 'token_quota',
+      targetId: policy.id,
+      summary: `删除额度策略：${policy.scope_type}/${policy.scope_id}（${policy.period} 上限 ${Number(policy.token_limit ?? 0).toLocaleString()} Tokens）`
+    });
     res.json({ ok: true });
   });
 
@@ -345,7 +473,36 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   });
 
   router.delete('/admin/campus/resources/distribute/:id', (req: AuthedRequest, res) => {
-    deleteCampusResourceGrantRecord(appDb, req.authUser!.tenantId, req.params.id);
+    const admin = req.authUser!;
+    const grantId = req.params.id;
+    const grant = appDb.db
+      .prepare(
+        'SELECT id, resource_type, resource_id, resource_name, scope_type, scope_id FROM campus_resource_grants WHERE id = ? AND tenant_id = ? LIMIT 1'
+      )
+      .get(grantId, admin.tenantId) as
+      | {
+          id: string;
+          resource_type: string;
+          resource_id: string;
+          resource_name: string;
+          scope_type: string;
+          scope_id: string;
+        }
+      | undefined;
+    if (!grant) {
+      res.status(404).json({ error: '未找到该资产分发授权' });
+      return;
+    }
+    deleteCampusResourceGrantRecord(appDb, admin.tenantId, grantId);
+    recordAiAuditLog(appDb, {
+      tenantId: admin.tenantId,
+      userId: admin.id,
+      actorName: admin.displayName,
+      action: 'resource_distribute_delete',
+      targetType: grant.resource_type,
+      targetId: grant.resource_id,
+      summary: `撤销资产分发：${grant.resource_type}「${grant.resource_name}」（${grant.scope_type}/${grant.scope_id}）`
+    });
     res.json({ ok: true });
   });
 
