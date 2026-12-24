@@ -676,12 +676,12 @@ export function buildCompactDelegationDigest(opts: CompactDelegationDigestInput)
       .map((l) => l.trim())
       .filter(Boolean);
     const pendingLines = lines.filter((l) =>
-      /【待[^】]*】|待补充|待确认|待核实|缺失|未查到|缺口|风险|提醒|建议下一步|请确认/.test(l)
+      /【待[^】]*】|待补充|待确认|待核实|待核验|待联网核验|待核查|缺失|未查到|缺口|风险|提醒|建议下一步|请确认/.test(l)
     );
     const pendingSet = new Set(pendingLines);
-    // Preserve high-signal fact lines containing official docNos, occupation/major codes, quantitative redlines, or conclusions
+    // Preserve high-signal fact lines containing official docNos, occupation/major codes (including 2022 OSTA digital S/L suffixes), quantitative redlines, or conclusions
     const factLineRe =
-      /(?:〔\d{4}〕\d+号|\b\d-\d{2}-\d{2}-\d{2}\b|\b\d{6}\b|[≥≤>=<]\s*\d+(?:\.\d+)?%|\d+\s*(?:学时|学分|万元|人\/班|家|所)|1:\d+|核心|红线|结论|政策依据|国标核查|职业编码|岗位群|证书)/;
+      /(?:〔\d{4}〕\d+号|(?<!\d)\d-\d{2}-\d{2}-\d{2}(?:[SL/]+)?|\b\d{6}\b|[≥≤>=<]\s*\d+(?:\.\d+)?%|\d+\s*(?:学时|学分|万元|人\/班|家|所|个月|类)|1:\d+|GB\/T\s*\d+|实训室|核心|红线|结论|政策依据|国标核查|职业编码|岗位群|证书)/;
     const keyFactLines = lines.filter((l) => !pendingSet.has(l) && factLineRe.test(l));
 
     const maxPendingBlock = pendingLines.length > 0 ? 190 : 0;
@@ -718,7 +718,9 @@ export function buildCompactDelegationDigest(opts: CompactDelegationDigestInput)
     : '';
   const isIntermediateStageAttachment =
     opts.attachments.length > 0 &&
-    opts.attachments.every((a) => /^(?:[ABC]\d-|stage\d+_summary\.json)/i.test(a.name) || /\.md$/i.test(a.name));
+    opts.attachments.every(
+      (a) => /^(?:[ABC]\d-|stage\d+_summary\.json|chart_)/i.test(a.name) || /\.(?:md|json|png)$/i.test(a.name)
+    );
   const convergenceHint =
     opts.attachments.length > 0
       ? isIntermediateStageAttachment

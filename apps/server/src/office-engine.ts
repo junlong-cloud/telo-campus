@@ -99,107 +99,131 @@ function parseInlineRuns(
   rawText: string,
   base: { size?: number; color?: string; bold?: boolean; italics?: boolean } = {}
 ): TextRun[] {
-  const text = cleanText(rawText);
+  const fullText = cleanText(rawText);
+  const segments = fullText.split(/<br\s*\/?>/gi);
   const runs: TextRun[] = [];
   const size = base.size ?? 21; // 10.5pt
   const color = base.color ?? DOC_COLOR_TEXT;
 
-  // Match **bold**, *italic*, `code`, [label](url), or 【待...】 gap callout markers
+  // Match bold-wrapped/plain 【待...】 gap tags, **bold**, *italic* (without eating trailing role markers like 工程师*、规划师*), `code`, or [label](url)
   const tokenRe =
-    /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|【待(?:学校|实地|校本|联网)?(?:补充|核实|核验|调研|确认|完善)[^】]{0,90}】)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+    /((?:\*\*)?【待[^】]{2,140}】(?:\*\*)?|\*\*[^*]+\*\*|(?<![\u4e00-\u9fa5A-Za-z0-9）)》】])\*[^*\n\s](?:[^*\n]*[^*\n\s])?\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
 
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      runs.push(
-        new TextRun({
-          text: text.slice(lastIndex, match.index),
-          size,
-          color,
-          bold: base.bold,
-          italics: base.italics,
-          font: makeFont()
-        })
-      );
+  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    if (segIdx > 0) {
+      runs.push(new TextRun({ break: 1 }));
     }
-    const token = match[0];
-    if (token.startsWith('【待') && token.endsWith('】')) {
-      runs.push(
-        new TextRun({
-          text: token,
-          size,
-          color: DOC_COLOR_GAP_TEXT,
-          bold: true,
-          font: makeFont(),
-          shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_GAP_FILL }
-        })
-      );
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      runs.push(
-        new TextRun({
-          text: token.slice(2, -2),
-          size,
-          color,
-          bold: true,
-          italics: base.italics,
-          font: makeFont()
-        })
-      );
-    } else if (token.startsWith('*') && token.endsWith('*')) {
-      runs.push(
-        new TextRun({
-          text: token.slice(1, -1),
-          size,
-          color,
-          bold: base.bold,
-          italics: true,
-          font: makeFont()
-        })
-      );
-    } else if (token.startsWith('`') && token.endsWith('`')) {
-      runs.push(
-        new TextRun({
-          text: token.slice(1, -1),
-          size: Math.max(18, size - 2),
-          color: DOC_COLOR_PRIMARY,
-          bold: base.bold,
-          font: makeFont('Consolas'),
-          shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_CODE_FILL }
-        })
-      );
-    } else if (token.startsWith('[')) {
-      const mLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
-      if (mLink) {
+    const text = segments[segIdx] || '';
+    if (!text) continue;
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    tokenRe.lastIndex = 0;
+
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > lastIndex) {
         runs.push(
           new TextRun({
-            text: mLink[1],
+            text: text.slice(lastIndex, match.index),
             size,
+            color,
+            bold: base.bold,
+            italics: base.italics,
+            font: makeFont()
+          })
+        );
+      }
+      const token = match[0];
+      const strippedGap = token.replace(/^\*\*|\*\*$/g, '');
+      if (strippedGap.startsWith('【待') && strippedGap.endsWith('】')) {
+        runs.push(
+          new TextRun({
+            text: strippedGap,
+            size,
+            color: DOC_COLOR_GAP_TEXT,
+            bold: true,
+            font: makeFont(),
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_GAP_FILL }
+          })
+        );
+      } else if (token.startsWith('**') && token.endsWith('**')) {
+        runs.push(
+          new TextRun({
+            text: token.slice(2, -2),
+            size,
+            color,
+            bold: true,
+            italics: base.italics,
+            font: makeFont()
+          })
+        );
+      } else if (token.startsWith('*') && token.endsWith('*')) {
+        runs.push(
+          new TextRun({
+            text: token.slice(1, -1),
+            size,
+            color,
+            bold: base.bold,
+            italics: true,
+            font: makeFont()
+          })
+        );
+      } else if (token.startsWith('`') && token.endsWith('`')) {
+        runs.push(
+          new TextRun({
+            text: token.slice(1, -1),
+            size: Math.max(18, size - 2),
             color: DOC_COLOR_PRIMARY,
             bold: base.bold,
-            underline: {},
-            font: makeFont()
+            font: makeFont('Consolas'),
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_CODE_FILL }
           })
         );
-        runs.push(
-          new TextRun({
-            text: ` (${mLink[2]})`,
-            size: Math.max(17, size - 3),
-            color: DOC_COLOR_MUTED,
-            font: makeFont()
-          })
-        );
-      } else {
-        runs.push(new TextRun({ text: token, size, color, bold: base.bold, font: makeFont() }));
+      } else if (token.startsWith('[')) {
+        const mLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+        if (mLink) {
+          runs.push(
+            new TextRun({
+              text: mLink[1],
+              size,
+              color: DOC_COLOR_PRIMARY,
+              bold: base.bold,
+              underline: {},
+              font: makeFont()
+            })
+          );
+          runs.push(
+            new TextRun({
+              text: ` (${mLink[2]})`,
+              size: Math.max(17, size - 3),
+              color: DOC_COLOR_MUTED,
+              font: makeFont()
+            })
+          );
+        } else {
+          runs.push(new TextRun({ text: token, size, color, bold: base.bold, font: makeFont() }));
+        }
       }
+      lastIndex = match.index + token.length;
     }
-    lastIndex = match.index + token.length;
+
+    if (lastIndex < text.length) {
+      runs.push(
+        new TextRun({
+          text: text.slice(lastIndex),
+          size,
+          color,
+          bold: base.bold,
+          italics: base.italics,
+          font: makeFont()
+        })
+      );
+    }
   }
 
-  if (lastIndex < text.length || runs.length === 0) {
+  if (runs.length === 0) {
     runs.push(
       new TextRun({
-        text: text.slice(lastIndex),
+        text: '',
         size,
         color,
         bold: base.bold,
@@ -221,8 +245,25 @@ function isTableSeparatorLine(line: string): boolean {
 function splitTableRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-  return trimmed.split('|').map((c) => c.trim());
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  const cells: string[] = [];
+  let buf = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      buf += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
 }
 
 function parseTableAlignments(sepLine: string, colCount: number): Array<(typeof AlignmentType)[keyof typeof AlignmentType] | null> {
@@ -237,9 +278,13 @@ function parseTableAlignments(sepLine: string, colCount: number): Array<(typeof 
 }
 
 function isNumericCellText(text: string): boolean {
-  const t = text.replace(/\*\*/g, '').trim();
+  const t = text.replace(/\*\*/g, '').replace(/`/g, '').trim();
   if (!t) return false;
-  return /^[+-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|学时|学分|周|元|万元|人|门|项))?$/.test(t);
+  // Never treat OSTA occupation codes (e.g. 6-31-07-03) or 6-digit major codes as right-aligned quantities
+  if (/^\d-\d{2}-\d{2}-\d{2}/.test(t) || /^\d{6}$/.test(t)) return false;
+  return /^(?:[≥≤>=<+-]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:%|学时|学分|周|个月|年|元|万元|人|门|项|㎡|台|套|台\/套|台（套）|工位|室|间|人\/班|元\/生))?$/.test(
+    t
+  );
 }
 
 function readImageDimensions(buf: Buffer, ext: string): { width: number; height: number } | null {
@@ -320,25 +365,49 @@ function buildStyledDocxTable(
   const paddedHeaders = Array.from({ length: colCount }, (_, i) => headers[i] ?? '');
   const paddedRows = rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ''));
 
-  // Compute proportional column widths in twips with balanced wide-column headroom for analytical tables
+  // Compute proportional column widths in twips using per-<br>-line visual width & protecting engineering code/metadata columns
+  const lineMaxWidth = (cell: string) => {
+    const stripped = (cell || '').replace(/\*\*|`/g, '');
+    const parts = stripped.split(/<br\s*\/?>/gi);
+    return Math.max(2, ...parts.map((p) => visualTextWidth(p.trim())));
+  };
   const colWeights = Array.from({ length: colCount }, (_, ci) => {
-    let maxW = Math.max(4, visualTextWidth(paddedHeaders[ci] || ''));
+    const headerPlain = (paddedHeaders[ci] || '').replace(/\*\*|`/g, '').replace(/<br\s*\/?>/gi, ' ').trim();
+    let maxW = Math.max(4, lineMaxWidth(paddedHeaders[ci] || ''));
     let sumW = 0;
     const sampleRows = paddedRows.slice(0, 60);
     for (const r of sampleRows) {
-      const w = visualTextWidth((r[ci] || '').replace(/\*\*/g, ''));
+      const w = lineMaxWidth(r[ci] || '');
       if (w > maxW) maxW = w;
       sumW += w;
     }
     const avgW = sampleRows.length > 0 ? sumW / sampleRows.length : maxW;
     const blended = Math.round(maxW * 0.65 + avgW * 0.35);
-    return Math.min(72, Math.max(6, blended));
+    // Keep pure index columns compact so wide engineering columns have breathing room
+    if (/^(?:序号|编号|层级)$/.test(headerPlain) && maxW <= 8) {
+      return Math.min(7, Math.max(5, blended));
+    }
+    // Protect OSTA code / docNo / domain / level columns from getting crushed in 6-8 col tables
+    if (/(?:编码|代码|文号|等级|域名|出处)/.test(headerPlain)) {
+      return Math.min(36, Math.max(12, blended));
+    }
+    return Math.min(68, Math.max(7, blended));
   });
   const totalWeight = colWeights.reduce((a, b) => a + b, 0) || colCount;
-  const minColTwips = Math.min(720, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
-  const rawWidths = colWeights.map((w) => Math.max(minColTwips, Math.floor((w / totalWeight) * DOC_CONTENT_WIDTH_TWIPS)));
+  const colFloors = Array.from({ length: colCount }, (_, ci) => {
+    const headerPlain = (paddedHeaders[ci] || '').replace(/\*\*|`/g, '').replace(/<br\s*\/?>/gi, ' ').trim();
+    if (/^(?:序号|编号|层级)$/.test(headerPlain)) return 560;
+    if (/(?:编码|代码|域名|出处)/.test(headerPlain) && colCount <= 7) return 1100;
+    if (/(?:等级|文号)/.test(headerPlain) && colCount <= 7) return 960;
+    return Math.min(820, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
+  });
+  const rawWidths = colWeights.map((w, ci) =>
+    Math.max(colFloors[ci]!, Math.floor((w / totalWeight) * DOC_CONTENT_WIDTH_TWIPS))
+  );
   const rawSum = rawWidths.reduce((a, b) => a + b, 0);
-  const colWidths = rawWidths.map((w) => Math.max(540, Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS)));
+  const colWidths = rawWidths.map((w, ci) =>
+    Math.max(Math.min(colFloors[ci]!, 1050), Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS))
+  );
   // Adjust rounding difference onto widest column
   const diff = DOC_CONTENT_WIDTH_TWIPS - colWidths.reduce((a, b) => a + b, 0);
   if (colWidths.length > 0 && diff !== 0) {
@@ -347,6 +416,15 @@ function buildStyledDocxTable(
       if (colWidths[i]! > colWidths[maxIdx]!) maxIdx = i;
     }
     colWidths[maxIdx] = Math.max(600, colWidths[maxIdx]! + diff);
+  }
+
+  // Detect horizontal 3-tier comparison tables (a dedicated "职业本科" column alongside 专科/本科 columns)
+  const hasOtherEduTierHeader = paddedHeaders.some((h) => /(?:高职专科|应用型本科|普通.*本科)/.test(h || ''));
+  const bkFocusColIndices = new Set<number>();
+  if (hasOtherEduTierHeader) {
+    paddedHeaders.forEach((h, ci) => {
+      if (/职业本科/.test(h || '')) bkFocusColIndices.add(ci);
+    });
   }
 
   // Detect numeric columns automatically when no explicit alignment given
@@ -391,8 +469,13 @@ function buildStyledDocxTable(
   const bodyRows = paddedRows.map((row, ri) => {
     const firstCell = (row[0] || '').replace(/\*\*/g, '').trim();
     const isTotalRow = /^(合计|总计|小计|汇总|总学时|总学分)/.test(firstCell);
-    const isBkFocusRow = !isTotalRow && row.some((c) => /职业本科[^，。；]{0,12}\*|\*（职业本科）/.test(c || ''));
-    const fill = isTotalRow
+    const isBkFocusRow =
+      !isTotalRow &&
+      bkFocusColIndices.size === 0 &&
+      (row.some((c) => /职业本科[^，。；]{0,12}\*|\*（职业本科）/.test(c || '')) ||
+        (row.some((c) => /^职业本科(?:（[^）]{1,16}）)?\*?$/.test((c || '').replace(/\*\*/g, '').trim())) &&
+          !row.some((c) => /高职专科/.test(c || ''))));
+    const rowBaseFill = isTotalRow
       ? DOC_COLOR_TOTAL_FILL
       : isBkFocusRow
         ? DOC_COLOR_BK_HIGHLIGHT
@@ -406,11 +489,12 @@ function buildStyledDocxTable(
       children: row.map((cellText, ci) => {
         const align =
           explicitAligns[ci] ?? (colIsNumeric[ci] || isNumericCellText(cellText) ? AlignmentType.RIGHT : AlignmentType.LEFT);
+        const cellFill = !isTotalRow && bkFocusColIndices.has(ci) ? DOC_COLOR_BK_HIGHLIGHT : rowBaseFill;
         return new TableCell({
           width: { size: colWidths[ci]!, type: WidthType.DXA },
           verticalAlign: VerticalAlign.CENTER,
           margins: cellMargins,
-          shading: { type: ShadingType.CLEAR, color: 'auto', fill },
+          shading: { type: ShadingType.CLEAR, color: 'auto', fill: cellFill },
           borders: {
             top: isTotalRow
               ? { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_PRIMARY }
@@ -557,6 +641,7 @@ function parseMarkdownToDocxChildren(
         children.push(
           new Paragraph({
             alignment: AlignmentType.CENTER,
+            keepNext: Boolean(alt),
             spacing: { before: 120, after: alt ? 40 : 120 },
             children: [
               new ImageRun({
@@ -568,16 +653,16 @@ function parseMarkdownToDocxChildren(
           })
         );
         if (alt) {
+          const captionText = /^(?:图\s*[\dA-Za-z一二三四五六七八九十]|图[:：])/.test(alt) ? alt : `图：${alt}`;
           children.push(
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { before: 0, after: 120 },
               children: [
                 new TextRun({
-                  text: `图：${alt}`,
+                  text: captionText,
                   size: 18,
                   color: DOC_COLOR_MUTED,
-                  italics: true,
                   font: makeFont()
                 })
               ]

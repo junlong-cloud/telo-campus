@@ -701,12 +701,12 @@ export function assessDelegationQuality(opts: {
   const combinedSpec = `${taskText}\n${doneSpec}`;
   const taskExplicitlyRequestsFile =
     !noFileOverride &&
-    /(?:导出|生成|输出|制作|写一份|落盘|产出|交付|撰写).{0,32}(?:\.docx|\.xlsx|\.pptx|\.html|\.csv|\.md|\.json|Word|Excel|PPT|文档|表格|课件|报告|台账|对账表|方案|附件|清单|意见书)/i.test(
+    /(?:导出|生成|输出|制作|写一份|落盘|产出|交付|撰写).{0,32}(?:\.docx|\.xlsx|\.pptx|\.html|\.csv|\.md|\.json|\.png|Word|Excel|PPT|文档|表格|课件|报告|台账|对账表|方案|附件|清单|意见书|图表)/i.test(
       combinedSpec
     );
 
   if (taskExplicitlyRequestsFile && targetBot.slug !== 'growth-mentor' && !isWaitingForUser) {
-    const extMatches = Array.from(combinedSpec.matchAll(/\.(docx|xlsx|pptx|html|csv|md|json)\b/gi)).map((m) =>
+    const extMatches = Array.from(combinedSpec.matchAll(/\.(docx|xlsx|pptx|html|csv|md|json|png)\b/gi)).map((m) =>
       m[1].toLowerCase()
     );
     if (
