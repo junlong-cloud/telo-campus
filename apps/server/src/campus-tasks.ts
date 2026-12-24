@@ -29,7 +29,13 @@ import {
 } from './campus-org.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { resolveDelegationModelId, type DelegationModelTier, type PiRuntimeManager } from './pi-runtime.js';
-import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync, type SsrfFetchOptions } from './ssrf.js';
+import {
+  fetchWithSsrfGuard,
+  normalizeHost,
+  sanitizeErrorMessage,
+  validateUrlSync,
+  type SsrfFetchOptions
+} from './ssrf.js';
 
 export type CampusTaskWebhookEvent =
   | 'campus.task.finished'
@@ -102,12 +108,89 @@ const MAX_INPUT_CONTEXT_CHARS = 65_536;
 const MAX_SELECTED_KB_IDS = 20;
 const MAX_SSE_PER_TASK = 10;
 const MAX_SSE_GLOBAL = 200;
-const MAX_ACTIVE_TASKS_GLOBAL = 50;
 const INTERNAL_CONTEXT_META_KEY = '__teloTaskMeta';
 
-function getMaxConcurrentTasksPerUser(): number {
+export function getMaxConcurrentTasksGlobal(): number {
   const n = Number(process.env.TELO_MAX_CONCURRENT_CAMPUS_TASKS || '');
+  return Number.isFinite(n) && n >= 1 && n <= 500 ? Math.floor(n) : 50;
+}
+
+export function getMaxConcurrentTasksPerUser(): number {
+  const n = Number(process.env.TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER || '');
   return Number.isFinite(n) && n >= 1 && n <= 20 ? Math.floor(n) : 5;
+}
+
+export function checkAllowedCallbackHost(url: URL): { ok: true } | { ok: false; error: string } {
+  const raw = String(process.env.TELO_ALLOWED_CALLBACK_HOSTS || '').trim();
+  if (!raw) return { ok: true };
+  const rules = raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
+    .filter(Boolean);
+  if (rules.length === 0) return { ok: true };
+
+  const host = normalizeHost(url.hostname);
+  const effectivePort = url.port || (url.protocol === 'https:' ? '443' : '80');
+  const hostWithPort = `${host}:${effectivePort}`;
+
+  for (const rule of rules) {
+    const cleanRule = rule.replace(/\.$/, '');
+    if (!cleanRule) continue;
+    if (!cleanRule.startsWith('[') && cleanRule.includes(':') && !cleanRule.includes('::')) {
+      if (hostWithPort === cleanRule) return { ok: true };
+      continue;
+    }
+    const normalizedRule = normalizeHost(cleanRule);
+    if (normalizedRule.startsWith('*.')) {
+      const suffix = normalizedRule.slice(1);
+      if (host.endsWith(suffix) && host.length > suffix.length) return { ok: true };
+      continue;
+    }
+    if (normalizedRule.startsWith('.')) {
+      if (host.endsWith(normalizedRule) && host.length > normalizedRule.length) return { ok: true };
+      continue;
+    }
+    if (host === normalizedRule) return { ok: true };
+  }
+  return {
+    ok: false,
+    error: `安全策略已拦截回调主机（${url.hostname} 不在 TELO_ALLOWED_CALLBACK_HOSTS 白名单内）`
+  };
+}
+
+function formatCallbackFailedMessageForViewer(
+  rawMessage: string,
+  payloadJson: string | null | undefined,
+  viewer?: Pick<UserDTO, 'role'>
+): string {
+  if (!viewer || viewer.role === 'admin') {
+    return rawMessage;
+  }
+  const payload = safeParseJson<Record<string, unknown> | null>(payloadJson, null);
+  const event = typeof payload?.event === 'string' && payload.event ? payload.event : 'campus.task';
+  const attempts =
+    typeof payload?.attempts === 'number' && Number.isFinite(payload.attempts) ? payload.attempts : 1;
+  let safePath = '';
+  if (typeof payload?.target === 'string' && payload.target) {
+    try {
+      safePath = new URL(payload.target).pathname || '/';
+    } catch {
+      safePath = '';
+    }
+  }
+  const statusCode = typeof payload?.statusCode === 'number' ? payload.statusCode : null;
+  const rawReason = typeof payload?.reason === 'string' ? payload.reason : '';
+  let redactedReason: string;
+  if (rawReason.includes('重定向')) {
+    redactedReason = '安全策略已拦截未经允许的 HTTP 重定向跳转';
+  } else if (rawReason.startsWith('安全策略') || rawReason.startsWith('URL ')) {
+    redactedReason = '安全策略已拦截回调目标地址';
+  } else if (statusCode !== null) {
+    redactedReason = `目标接口返回 HTTP ${statusCode}`;
+  } else {
+    redactedReason = '回调网络连接失败或超时（详细内网信息仅校级管理员可见）';
+  }
+  return `Webhook 回调投递失败（${event} → [回调主机已脱敏]${safePath}，共尝试 ${attempts} 次）：${redactedReason}`;
 }
 
 function getConfiguredWebhookSecret(): string {
@@ -214,10 +297,14 @@ function parseTaskInputContext(rawJson: string | null | undefined): PersistedTas
 }
 
 export function validateCallbackUrlSync(rawUrl: string): { ok: true; url: URL } | { ok: false; error: string } {
-  return validateUrlSync(rawUrl, {
+  const checked = validateUrlSync(rawUrl, {
     allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
     allowLoopback: false
   });
+  if (!checked.ok) return checked;
+  const hostCheck = checkAllowedCallbackHost(checked.url);
+  if (!hostCheck.ok) return hostCheck;
+  return checked;
 }
 
 function mapTaskRow(row: CampusTaskRow, logs?: CampusTaskLogDTO[]): CampusTaskDTO {
@@ -264,6 +351,7 @@ function mapTaskRow(row: CampusTaskRow, logs?: CampusTaskLogDTO[]): CampusTaskDT
 export class CampusTaskService {
   private readonly subscribers = new Map<string, Set<Response>>();
   private readonly subscriberHeartbeats = new Map<Response, NodeJS.Timeout>();
+  private readonly subscriberIsAdmin = new WeakMap<Response, boolean>();
   private readonly activeControllers = new Map<
     string,
     { controller: AbortController; sessionId: string; userId: string; quotaReservationId?: string; timer?: NodeJS.Timeout }
@@ -408,7 +496,17 @@ export class CampusTaskService {
     const subs = this.subscribers.get(taskId);
     if (subs) {
       for (const res of subs) {
-        this.writeSse(res, seq, eventType, { taskId, ...entry, payload });
+        const isAdmin = this.subscriberIsAdmin.get(res) === true;
+        if (eventType === 'callback_failed' && !isAdmin) {
+          const redactedMsg = formatCallbackFailedMessageForViewer(trimmedMsg, payloadJson, { role: 'teacher' });
+          this.writeSse(res, seq, eventType, {
+            taskId,
+            ...entry,
+            message: redactedMsg
+          });
+        } else {
+          this.writeSse(res, seq, eventType, { taskId, ...entry, payload });
+        }
       }
     }
     return entry;
@@ -445,7 +543,7 @@ export class CampusTaskService {
     this.subscribers.delete(taskId);
   }
 
-  public getTaskLogs(taskId: string, limit = 100): CampusTaskLogDTO[] {
+  public getTaskLogs(taskId: string, limit = 100, viewer?: Pick<UserDTO, 'role'>): CampusTaskLogDTO[] {
     const rows = this.appDb.db
       .prepare(
         `SELECT id, task_id, seq, event_type, message, payload_json, created_at
@@ -459,17 +557,31 @@ export class CampusTaskService {
       id: r.id,
       seq: r.seq,
       eventType: r.event_type,
-      message: r.message,
+      message:
+        r.event_type === 'callback_failed'
+          ? formatCallbackFailedMessageForViewer(r.message, r.payload_json, viewer)
+          : r.message,
       createdAt: r.created_at
     }));
   }
 
-  public getTask(taskId: string, includeLogs = false): CampusTaskDTO | null {
+  public getTask(taskId: string, includeLogs = false, viewer?: Pick<UserDTO, 'role'>): CampusTaskDTO | null {
     const row = this.appDb.db
       .prepare('SELECT * FROM campus_tasks WHERE id = ?')
       .get(taskId) as CampusTaskRow | undefined;
     if (!row) return null;
-    return mapTaskRow(row, includeLogs ? this.getTaskLogs(taskId) : undefined);
+    return mapTaskRow(row, includeLogs ? this.getTaskLogs(taskId, 100, viewer) : undefined);
+  }
+
+  private checkConcurrencyLimit(userId: string): string | null {
+    let userActiveCount = 0;
+    for (const active of this.activeControllers.values()) {
+      if (active.userId === userId) userActiveCount += 1;
+    }
+    if (userActiveCount >= getMaxConcurrentTasksPerUser() || this.activeControllers.size >= getMaxConcurrentTasksGlobal()) {
+      return '当前并发执行任务数已达上限，请等待已有任务完成后再提交';
+    }
+    return null;
   }
 
   public canAccessTask(user: UserDTO, taskRow: CampusTaskRow): boolean {
@@ -480,7 +592,7 @@ export class CampusTaskService {
     return false;
   }
 
-  public attachSseStream(taskId: string, res: Response, afterSeq = 0): void {
+  public attachSseStream(taskId: string, res: Response, afterSeq = 0, viewer?: Pick<UserDTO, 'role'>): void {
     const existingSet = this.subscribers.get(taskId);
     if ((existingSet?.size ?? 0) >= MAX_SSE_PER_TASK || this.totalSubscriberCount >= MAX_SSE_GLOBAL) {
       res.status(429).json({ error: '当前任务实时流订阅连接数已达上限，请稍后再试' });
@@ -492,13 +604,14 @@ export class CampusTaskService {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
     }
-    const existingLogs = this.getTaskLogs(taskId, 300);
+    this.subscriberIsAdmin.set(res, !viewer || viewer.role === 'admin');
+    const existingLogs = this.getTaskLogs(taskId, 300, viewer);
     for (const log of existingLogs) {
       if (log.seq > afterSeq) {
         this.writeSse(res, log.seq, log.eventType, { taskId, ...log });
       }
     }
-    const task = this.getTask(taskId);
+    const task = this.getTask(taskId, false, viewer);
     if (!task || TERMINAL_STATUSES.has(task.status)) {
       if (task) {
         this.writeSse(res, (existingLogs[existingLogs.length - 1]?.seq || 0) + 1, 'snapshot', { task });
@@ -557,10 +670,15 @@ export class CampusTaskService {
     const callbackUrl = String(reqBody.callbackUrl || '').trim().slice(0, 512);
     if (callbackUrl) {
       const cbCheck = this.options?.allowLoopbackCallbacksForTest
-        ? validateUrlSync(callbackUrl, {
-            allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
-            allowLoopback: true
-          })
+        ? (() => {
+            const base = validateUrlSync(callbackUrl, {
+              allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+              allowLoopback: true
+            });
+            if (!base.ok) return base;
+            const hostCheck = checkAllowedCallbackHost(base.url);
+            return hostCheck.ok ? base : hostCheck;
+          })()
         : validateCallbackUrlSync(callbackUrl);
       if (!cbCheck.ok) {
         return { error: `回调地址 callbackUrl 不安全：${cbCheck.error}`, statusCode: 400 };
@@ -568,12 +686,9 @@ export class CampusTaskService {
     }
 
     // Active concurrency cap (per-user & global)
-    let userActiveCount = 0;
-    for (const active of this.activeControllers.values()) {
-      if (active.userId === user.id) userActiveCount += 1;
-    }
-    if (userActiveCount >= getMaxConcurrentTasksPerUser() || this.activeControllers.size >= MAX_ACTIVE_TASKS_GLOBAL) {
-      return { error: '当前并发执行任务数已达上限，请等待已有任务完成后再提交', statusCode: 429 };
+    const concErr = this.checkConcurrencyLimit(user.id);
+    if (concErr) {
+      return { error: concErr, statusCode: 429 };
     }
     const org = getUserOrgContext(this.appDb, user.tenantId, user.id, user.role);
     const isCampusAdmin = user.role === 'admin' || org.orgRoles.has('campus_admin');
@@ -625,6 +740,10 @@ export class CampusTaskService {
     const skillSlug = String(reqBody.skillSlug || '').trim();
     if (skillSlug && !isCampusResourceAuthorizedForUser(this.appDb, user, 'skill', skillSlug)) {
       return { error: '指定的专业技能未向您所在院系/专业授权分发', statusCode: 403 };
+    }
+    const requestedModel = String(reqBody.model || '').trim();
+    if (requestedModel && !isCampusResourceAuthorizedForUser(this.appDb, user, 'model', requestedModel)) {
+      return { error: '指定的模型未向您所在院系/专业授权分发', statusCode: 403 };
     }
 
     const taskId = newId('ctask');
@@ -727,7 +846,7 @@ export class CampusTaskService {
       quotaReservationId: quota.reservationId
     });
 
-    const created = this.getTask(taskId, true)!;
+    const created = this.getTask(taskId, true, user)!;
     return { task: created };
   }
 
@@ -1071,40 +1190,56 @@ export class CampusTaskService {
     const webhookController = new AbortController();
     this.activeWebhookControllers.add(webhookController);
     try {
-      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        if (this.closed) return;
-        attempts = attempt;
-        let shouldRetry = false;
-        try {
-          const resp = await fetchWithSsrfGuard(
-            callbackUrl,
-            {
-              method: 'POST',
-              headers,
-              body: rawBody,
-              signal: webhookController.signal
-            },
-            ssrfOpts
-          );
-          lastStatusCode = resp.status;
-          void resp.body?.cancel?.();
-          if (resp.ok) {
-            return;
-          }
-          lastReason = `目标接口返回 HTTP ${resp.status}`;
-          shouldRetry = resp.status >= 500 && resp.status < 600;
-        } catch (err) {
-          if (this.closed) return;
-          lastStatusCode = null;
-          lastReason = sanitizeErrorMessage(err, 240);
-          shouldRetry = !isSecurityRejectionError(err);
+      let hostBlockedReason = '';
+      try {
+        const parsedCb = new URL(callbackUrl);
+        const hostAllowed = checkAllowedCallbackHost(parsedCb);
+        if (!hostAllowed.ok) {
+          hostBlockedReason = hostAllowed.error;
         }
+      } catch {
+        hostBlockedReason = 'URL 格式无效';
+      }
 
-        if (attempt < maxAttempts && shouldRetry && !this.closed) {
-          await this.sleepInterruptible(retryDelayMs, webhookController.signal);
-          continue;
+      if (hostBlockedReason) {
+        attempts = 1;
+        lastReason = hostBlockedReason;
+      } else {
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          if (this.closed) return;
+          attempts = attempt;
+          let shouldRetry = false;
+          try {
+            const resp = await fetchWithSsrfGuard(
+              callbackUrl,
+              {
+                method: 'POST',
+                headers,
+                body: rawBody,
+                signal: webhookController.signal
+              },
+              ssrfOpts
+            );
+            lastStatusCode = resp.status;
+            void resp.body?.cancel?.();
+            if (resp.ok) {
+              return;
+            }
+            lastReason = `目标接口返回 HTTP ${resp.status}`;
+            shouldRetry = resp.status >= 500 && resp.status < 600;
+          } catch (err) {
+            if (this.closed) return;
+            lastStatusCode = null;
+            lastReason = sanitizeErrorMessage(err, 240);
+            shouldRetry = !isSecurityRejectionError(err);
+          }
+
+          if (attempt < maxAttempts && shouldRetry && !this.closed) {
+            await this.sleepInterruptible(retryDelayMs, webhookController.signal);
+            continue;
+          }
+          break;
         }
-        break;
       }
 
       if (this.closed) return;
@@ -1157,6 +1292,12 @@ export class CampusTaskService {
     if (!row || !this.canAccessTask(user, row)) {
       return { error: '未找到该任务或无权操作', statusCode: 404 };
     }
+    if (row.status === 'cancelled') {
+      return { error: '该任务已取消，无法继续确认或续跑', statusCode: 409 };
+    }
+    if (row.status === 'failed' || row.status === 'timed_out') {
+      return { error: '该任务已失败或超时，如需重新执行请调用 /retry', statusCode: 409 };
+    }
 
     const pendingApproval = safeParseJson<ToolApprovalDTO | null>(row.pending_approval_json, null);
     if (pendingApproval && (body.action === 'approve' || body.action === 'reject' || body.approvalId)) {
@@ -1167,7 +1308,7 @@ export class CampusTaskService {
         pending_approval_json: null
       });
       this.appendLog(taskId, 'approval_confirmed', `业务方${decision === 'approved' ? '批准' : '拒绝'}了工具审批`);
-      return { task: this.getTask(taskId, true)! };
+      return { task: this.getTask(taskId, true, user)! };
     }
 
     const pendingClarity = safeParseJson<ClarityRequestDTO | null>(row.pending_clarification_json, null);
@@ -1186,13 +1327,34 @@ export class CampusTaskService {
         pending_clarification_json: null
       });
       this.appendLog(taskId, 'clarity_confirmed', '业务方已提交澄清确认，恢复执行');
-      return { task: this.getTask(taskId, true)! };
+      return { task: this.getTask(taskId, true, user)! };
     }
 
     // Staged human-in-the-loop continuation (e.g. batch attachments reviewed -> proceed to next stage)
     const followUp = String(body.message || '').trim().slice(0, MAX_PROMPT_CHARS) || '上一批内容已人工审阅确认无误，请继续推进下一阶段。';
-    if (this.activeControllers.has(taskId)) {
+    if (
+      this.activeControllers.has(taskId) ||
+      row.status === 'queued' ||
+      row.status === 'thinking' ||
+      row.status === 'running' ||
+      row.status === 'tool_running'
+    ) {
       return { error: '该任务仍在执行中，无需重复触发续跑', statusCode: 409 };
+    }
+    if (row.status !== 'completed' && row.status !== 'waiting_clarification' && row.status !== 'waiting_approval') {
+      return { error: `当前任务状态（${row.status}）不支持阶段续跑`, statusCode: 409 };
+    }
+    const concErr = this.checkConcurrencyLimit(user.id);
+    if (concErr) {
+      return { error: concErr, statusCode: 429 };
+    }
+    ensureTenantDefaultBots(this.appDb, user.tenantId);
+    const accessibleBot = getAccessibleBotForUser(this.appDb, user, row.bot_slug || 'telo-bot');
+    if (!accessibleBot) {
+      return { error: '指定的数字助手不存在或未向您所在组织分发授权', statusCode: 403 };
+    }
+    if (row.skill_slug && !isCampusResourceAuthorizedForUser(this.appDb, user, 'skill', row.skill_slug)) {
+      return { error: '指定的专业技能未向您所在院系/专业授权分发', statusCode: 403 };
     }
     const quota = reserveTokenQuotaForUser(this.appDb, user, {
       deptId: row.dept_id,
@@ -1256,7 +1418,7 @@ export class CampusTaskService {
       quotaReservationId: quota.reservationId
     });
 
-    return { task: this.getTask(taskId, true)! };
+    return { task: this.getTask(taskId, true, user)! };
   }
 
   public cancelTask(user: UserDTO, taskId: string): { task?: CampusTaskDTO; error?: string; statusCode?: number } {
@@ -1475,7 +1637,7 @@ export function createCampusTasksRouter(
       res.status(404).json({ error: '未找到该任务或无权查看' });
       return;
     }
-    res.json({ task: taskService.getTask(row.id, true) });
+    res.json({ task: taskService.getTask(row.id, true, user) });
   });
 
   router.get('/v1/tasks/:taskId/stream', (req: AuthedRequest, res) => {
@@ -1488,7 +1650,7 @@ export function createCampusTasksRouter(
       return;
     }
     const afterSeq = Math.max(0, Number(req.query.afterSeq || req.headers['last-event-id'] || 0) || 0);
-    taskService.attachSseStream(row.id, res, afterSeq);
+    taskService.attachSseStream(row.id, res, afterSeq, user);
   });
 
   router.post('/v1/tasks/:taskId/confirm', (req: AuthedRequest, res) => {

@@ -9,7 +9,7 @@ services:
       MYSQL_USER: ${MYSQL_USER:-telo_campus}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change_me_campus_pwd}
     ports:
-      - "${MYSQL_HOST_PORT:-3306}:3306"
+      - "${MYSQL_BIND_HOST:-127.0.0.1}:${MYSQL_HOST_PORT:-3306}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./apps/server/src/db/schema.mysql.sql:/docker-entrypoint-initdb.d/01-schema.mysql.sql:ro
@@ -55,14 +55,18 @@ services:
       TELO_ALLOWED_ORIGINS: "${TELO_ALLOWED_ORIGINS:-}"
       TELO_FRAME_ANCESTORS: "${TELO_FRAME_ANCESTORS:-}"
       TELO_COOKIE_SECURE: "${TELO_COOKIE_SECURE:-0}"
+      TELO_COOKIE_SAMESITE: "${TELO_COOKIE_SAMESITE:-lax}"
       TELO_ALLOW_PRIVATE_CALLBACKS: "${TELO_ALLOW_PRIVATE_CALLBACKS:-1}"
+      TELO_ALLOWED_CALLBACK_HOSTS: "${TELO_ALLOWED_CALLBACK_HOSTS:-}"
       TELO_MAX_CONCURRENT_CAMPUS_TASKS: "${TELO_MAX_CONCURRENT_CAMPUS_TASKS:-50}"
+      TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER: "${TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER:-5}"
       TELO_QUOTA_RESERVE_TOKENS: "${TELO_QUOTA_RESERVE_TOKENS:-2000}"
       TELO_OFFICE_RENDERER_BIN: "${TELO_OFFICE_RENDERER_BIN:-}"
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       WEKNORA_BASE_URL: "${WEKNORA_BASE_URL:-http://host.docker.internal:8080}"
       WEKNORA_API_KEY: "${WEKNORA_API_KEY:-}"
       TELO_PROTECTED_EXTERNAL_KB_IDS: "${TELO_PROTECTED_EXTERNAL_KB_IDS:-}"
+      TELO_WEKNORA_CIRCUIT_BREAKER_MS: "${TELO_WEKNORA_CIRCUIT_BREAKER_MS:-30000}"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/api/health').then((r)=>r.ok?r.json():Promise.reject()).then((d)=>process.exit(d&&d.ok&&(d.dbDriver!=='mysql'||d.mysqlReady)?0:1)).catch(()=>process.exit(1))"]
       interval: 10s

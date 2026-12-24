@@ -1887,11 +1887,28 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       res.status(403).json({ error: '仅项目创建者或管理员可删除该项目' });
       return;
     }
+    const projFileIds = appDb.db
+      .prepare('SELECT id FROM project_files WHERE project_id = ? AND tenant_id = ?')
+      .all(proj.id, proj.tenant_id) as Array<{ id: string }>;
+    const hasHandoff = Boolean(
+      appDb.db
+        .prepare('SELECT project_id FROM project_handoffs WHERE project_id = ? AND tenant_id = ? LIMIT 1')
+        .get(proj.id, proj.tenant_id)
+    );
     appDb.db.prepare('DELETE FROM project_files WHERE project_id = ?').run(proj.id);
+    appDb.db
+      .prepare('DELETE FROM project_handoffs WHERE project_id = ? AND tenant_id = ?')
+      .run(proj.id, proj.tenant_id);
     appDb.db
       .prepare('UPDATE chat_sessions SET project_id = NULL WHERE project_id = ? AND user_id = ?')
       .run(proj.id, user.id);
     appDb.db.prepare('DELETE FROM projects WHERE id = ?').run(proj.id);
+    for (const pf of projFileIds) {
+      mirrorCampusDeleteToMysql(appDb.mysqlPool, 'project_files', pf.id, proj.tenant_id);
+    }
+    if (hasHandoff) {
+      mirrorCampusDeleteToMysql(appDb.mysqlPool, 'project_handoffs', proj.id, proj.tenant_id);
+    }
     mirrorCampusDeleteToMysql(appDb.mysqlPool, 'projects', proj.id, proj.tenant_id);
 
     // Only remove Telo's managed uploads directory; NEVER delete a user-mounted local disk folder

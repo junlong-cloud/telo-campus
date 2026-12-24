@@ -53,6 +53,53 @@ export interface ServerBundle {
   closeAsync(timeoutMs?: number): Promise<void>;
 }
 
+const FRAME_ANCESTOR_RE =
+  /^https?:\/\/(?:\*\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+|\[[0-9a-fA-F:]+\]|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)(?::\d{1,5})?$/;
+
+export function parseFrameAncestorsEnv(raw: string): { allowed: string[]; invalid: string[] } {
+  const allowed: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const part of String(raw || '').split(/[\s,]+/)) {
+    const cleaned = part.trim().replace(/\/+$/, '');
+    if (!cleaned) continue;
+    if (FRAME_ANCESTOR_RE.test(cleaned)) {
+      if (!seen.has(cleaned)) {
+        seen.add(cleaned);
+        allowed.push(cleaned);
+      }
+    } else {
+      invalid.push(part.trim());
+    }
+  }
+  return { allowed, invalid };
+}
+
+export function parseAllowedOriginsEnv(raw: string): { allowed: Set<string>; invalid: string[] } {
+  const allowed = new Set<string>();
+  const invalid: string[] = [];
+  for (const part of String(raw || '').split(/[\s,]+/)) {
+    const cleaned = part.trim().replace(/\/+$/, '');
+    if (!cleaned) continue;
+    try {
+      const parsed = new URL(cleaned);
+      if (
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        parsed.pathname === '/' &&
+        !parsed.search &&
+        !parsed.hash
+      ) {
+        allowed.add(parsed.origin.toLowerCase());
+        continue;
+      }
+    } catch {
+      // fall through to invalid
+    }
+    invalid.push(part.trim());
+  }
+  return { allowed, invalid };
+}
+
 export function createServer(options?: CreateServerOptions): ServerBundle {
   const defaultRoot = process.env.TEACHCUB_REPO_ROOT
     ? path.resolve(process.env.TEACHCUB_REPO_ROOT)
@@ -77,14 +124,27 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
 
   const app = express();
   app.disable('x-powered-by');
+  const warnedInvalidEnv = new Set<string>();
+  const warnInvalidOnce = (envName: string, invalidEntries: string[]) => {
+    for (const entry of invalidEntries) {
+      const key = `${envName}:${entry}`;
+      if (warnedInvalidEnv.has(key)) continue;
+      warnedInvalidEnv.add(key);
+      console.warn(
+        `[Telo-Campus Server] ${envName} 包含无效配置项「${entry}」已忽略（请使用 http(s)://domain[:port] 格式，frame-ancestors 支持 https://*.domain 通配子域）`
+      );
+    }
+  };
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     // Guard SPA framing against clickjacking while permitting configured RuoYi parent origins
-    const extraAncestors = String(process.env.TELO_FRAME_ANCESTORS || '')
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter((s) => /^https?:\/\/[a-zA-Z0-9.:-]+$/.test(s));
+    const { allowed: extraAncestors, invalid: invalidAncestors } = parseFrameAncestorsEnv(
+      process.env.TELO_FRAME_ANCESTORS || ''
+    );
+    if (invalidAncestors.length > 0) {
+      warnInvalidOnce('TELO_FRAME_ANCESTORS', invalidAncestors);
+    }
     if (!req.path.startsWith('/api/')) {
       res.setHeader(
         'Content-Security-Policy',
@@ -94,12 +154,12 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
     next();
   });
   app.use((req, res, next) => {
-    const allowedEnv = new Set(
-      String(process.env.TELO_ALLOWED_ORIGINS || '')
-        .split(/[\s,]+/)
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean)
+    const { allowed: allowedEnv, invalid: invalidOrigins } = parseAllowedOriginsEnv(
+      process.env.TELO_ALLOWED_ORIGINS || ''
     );
+    if (invalidOrigins.length > 0) {
+      warnInvalidOnce('TELO_ALLOWED_ORIGINS', invalidOrigins);
+    }
     const reqHost = String(req.headers.host || '').trim().toLowerCase();
     const isReqLoopback = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(reqHost);
     const corsMiddleware = cors({
@@ -360,8 +420,16 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
       closeAsyncPromise = (async () => {
         stopSynchronousServices();
         const safeTimeout = Math.max(100, Number.isFinite(timeoutMs) ? timeoutMs : 5_000);
+        const closeBrowserBounded = new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, safeTimeout);
+          timer.unref?.();
+          void closeBrowserOnce().finally(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
         await Promise.allSettled([
-          closeBrowserOnce(),
+          closeBrowserBounded,
           Promise.resolve()
             .then(() => appDb.closeAsync(safeTimeout))
             .catch(() => {})

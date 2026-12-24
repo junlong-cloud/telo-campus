@@ -20,12 +20,14 @@ import {
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
 import {
+  canUserMutateBotRow,
   ensureBotDefaultWorkspaceForUser,
   ensureTenantDefaultBots,
   getBotByIdOrSlug,
   listBotsForUser,
   listBotTeamsForUser,
-  mirrorBotRowById
+  mirrorBotRowById,
+  type BotRow
 } from './bots.js';
 import { listAccessibleKbIdsForUser } from './kb.js';
 import { getUserSettings } from './settings.js';
@@ -512,6 +514,22 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
             };
           }
 
+          const rawRow = appDb.db
+            .prepare('SELECT * FROM bots WHERE id = ? AND tenant_id = ? LIMIT 1')
+            .get(existing.id, user.tenantId) as BotRow | undefined;
+          if (!rawRow || !canUserMutateBotRow(appDb, user, rawRow)) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `无权修改助手「${existing.name}」（slug: \`${existing.slug}\`）：仅系统管理员或该自定义助手的创建者/所属组织管理员可修改其配置。`
+                }
+              ],
+              details: { ok: false, forbidden: true },
+              isError: true
+            };
+          }
+
           const nextName =
             params.name !== undefined && String(params.name).trim()
               ? String(params.name).trim().slice(0, 24)
@@ -582,6 +600,7 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
               existing.id,
               user.tenantId
             );
+          mirrorBotRowById(appDb, existing.id);
 
           const updated = getBotByIdOrSlug(appDb, user.tenantId, existing.id)!;
           const dm = ensureBotDmChannel(appDb, user, updated, defaultProjectId);
@@ -637,6 +656,7 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
         const botId = newId('bot');
         const slug = `custom-${botId.slice(-8)}`;
         const avatarText = name.slice(0, 1) || '助';
+        const botVisibility = user.role === 'admin' ? 'all' : 'owner';
 
         appDb.db
           .prepare(
@@ -647,7 +667,7 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
               skill_ids_json, tool_mode, tool_ids_json, kb_ids_json, validator_name,
               role_asset_slug, max_turns, enabled, installed, is_builtin, created_by,
               created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, ?, 'default', 'auto', 'all', NULL, '[]', ?, ?, ?, ?, NULL, NULL, 18, 1, 1, 0, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, ?, 'default', 'auto', ?, NULL, '[]', ?, ?, ?, ?, NULL, NULL, 18, 1, 1, 0, ?, ?, ?)`
           )
           .run(
             botId,
@@ -664,6 +684,7 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
             backgroundNotes,
             workflowHint,
             model,
+            botVisibility,
             JSON.stringify(skillIds),
             toolMode,
             JSON.stringify(explicitTools),
@@ -795,12 +816,13 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
 
         for (const token of rawMembers) {
           let hit = findBot(token, installedBots);
-          if (!hit) {
+          if (!hit && user.role === 'admin') {
             const uninstalledHit = findBot(token, allBots);
             if (uninstalledHit) {
               appDb.db
                 .prepare('UPDATE bots SET installed = 1, enabled = 1, updated_at = ? WHERE id = ? AND tenant_id = ?')
                 .run(now, uninstalledHit.id, user.tenantId);
+              mirrorBotRowById(appDb, uninstalledHit.id);
               hit = getBotByIdOrSlug(appDb, user.tenantId, uninstalledHit.id) || {
                 ...uninstalledHit,
                 installed: true,

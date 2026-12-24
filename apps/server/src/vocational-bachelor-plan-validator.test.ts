@@ -446,7 +446,7 @@ function makeOpenAiSse(opts: {
 // Suite 1: Cross-platform Python runtime, allowlist security & binary guard
 // ============================================================================
 
-test('Suite 1: runRoleValidatorScript uses detectPythonRuntime, reports clear CN error if missing, and filters args safely', () => {
+test('Suite 1: runRoleValidatorScript uses detectPythonRuntime, reports clear CN error if missing, and filters args safely', async () => {
   const py = detectPythonRuntime();
   assert.ok(py && py.bin, 'Local test environment should detect Python runtime');
 
@@ -456,13 +456,13 @@ test('Suite 1: runRoleValidatorScript uses detectPythonRuntime, reports clear CN
     fs.writeFileSync(csvPath, renderVbCsv(makeBaselineVbCourses()), 'utf-8');
 
     // Missing Python runtime returns actionable Chinese error
-    const missingPyRes = runRoleValidatorScript(REPO_ROOT, 'check_plan', csvPath, [], { pythonRuntime: null });
+    const missingPyRes = await runRoleValidatorScript(REPO_ROOT, 'check_plan', csvPath, [], { pythonRuntime: null });
     assert.equal(missingPyRes.ok, false);
     assert.equal(missingPyRes.exitCode, 2);
     assert.match(missingPyRes.output, /未检测到可用的 Python 3 运行环境/);
 
     // Whitelisted flags work while dangerous/unknown flags and traversal values are dropped
-    const filteredRes = runRoleValidatorScript(REPO_ROOT, 'check_plan', csvPath, [
+    const filteredRes = await runRoleValidatorScript(REPO_ROOT, 'check_plan', csvPath, [
       '--profile', 'vocational-bachelor',
       '--major-prefix', '0401',
       '--hours-per-credit', '16',
@@ -499,7 +499,7 @@ test('Suite 1: runRoleValidatorScript uses detectPythonRuntime, reports clear CN
 // Suite 2: check_plan.py backward compatibility + vocational-bachelor hard redlines
 // ============================================================================
 
-test('Suite 2: check_plan.py preserves vocational-college default & enforces all vocational-bachelor redlines and BK codes', () => {
+test('Suite 2: check_plan.py preserves vocational-college default & enforces all vocational-bachelor redlines and BK codes', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-vb-s2-'));
   try {
     // 2.1 Default vocational-college backward compatibility
@@ -514,7 +514,7 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
       ].join('\n'),
       'utf-8'
     );
-    const vcOk = runRoleValidatorScript(REPO_ROOT, 'check_plan', vcCsv, ['--json']);
+    const vcOk = await runRoleValidatorScript(REPO_ROOT, 'check_plan', vcCsv, ['--json']);
     assert.equal(vcOk.exitCode, 0, vcOk.output);
     const vcJson = JSON.parse(vcOk.output);
     assert.equal(vcJson.summary.profile, 'vocational-college');
@@ -523,7 +523,7 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
     // 2.2 Vocational-bachelor passing baseline + S_eff exclusion verification
     const vbPassCsv = path.join(tmpDir, 'vb-pass.csv');
     fs.writeFileSync(vbPassCsv, renderVbCsv(makeBaselineVbCourses()), 'utf-8');
-    const passRes = runRoleValidatorScript(REPO_ROOT, 'check_plan', vbPassCsv, [
+    const passRes = await runRoleValidatorScript(REPO_ROOT, 'check_plan', vbPassCsv, [
       '--profile', 'vocational-bachelor',
       '--major-prefix', '0401',
       '--credits', '100',
@@ -541,12 +541,12 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
     assert.equal(passJson.summary.elective_hours_ratio, 11);
     assert.equal(passJson.summary.public_hours_ratio, 26);
 
-    const runMutation = (name: string, mutator: (rows: VbCourseRow[]) => void, extra: string[] = []) => {
+    const runMutation = async (name: string, mutator: (rows: VbCourseRow[]) => void, extra: string[] = []) => {
       const rows = makeBaselineVbCourses();
       mutator(rows);
       const p = path.join(tmpDir, `${name}.csv`);
       fs.writeFileSync(p, renderVbCsv(rows), 'utf-8');
-      const res = runRoleValidatorScript(REPO_ROOT, 'check_plan', p, [
+      const res = await runRoleValidatorScript(REPO_ROOT, 'check_plan', p, [
         '--profile', 'vocational-bachelor',
         '--major-prefix', '0401',
         '--json',
@@ -561,7 +561,7 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
 
     // 2.3 Practice ratio == 60.0% (strict > 60% boundary must fail)
     // Reduce practice by 220h -> 1200 / 2000 = 60.0% exactly
-    const pracFail = runMutation('practice-exact-60', (rows) => {
+    const pracFail = await runMutation('practice-exact-60', (rows) => {
       const core = rows.find((r) => r.code === 'BK040101022001')!;
       core.theory += 220;
       core.practice -= 220;
@@ -570,7 +570,7 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
 
     // 2.4 Elective hours ratio == 10.0% (strict > 10% boundary must fail)
     // Reduce elective course by 20h and shift 20h to required -> 200 / 2000 = 10.0%
-    const elecFail = runMutation('elective-exact-10', (rows) => {
+    const elecFail = await runMutation('elective-exact-10', (rows) => {
       const elec = rows.find((r) => r.code === 'BK040101032002')!;
       elec.total = 80;
       elec.theory = 20;
@@ -584,7 +584,7 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
 
     // 2.5 Public base hours ratio == 25.0% (strict > 25% boundary must fail)
     // Public 520h -> 500h, shift 20h to major foundation -> 500 / 2000 = 25.0%
-    const pubFail = runMutation('public-exact-25', (rows) => {
+    const pubFail = await runMutation('public-exact-25', (rows) => {
       const pub = rows.find((r) => r.code === 'BK9999011001')!;
       pub.total = 180;
       pub.theory = 180;
@@ -596,7 +596,7 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
     assert.ok(pubFail.issues.some((i) => i.rule_id === 'R-RED-03'), 'Must trigger R-RED-03 at exact 25.0%');
 
     // 2.6 Extension missing required course -> R-RED-05
-    const extNoReq = runMutation('ext-no-req', (rows) => {
+    const extNoReq = await runMutation('ext-no-req', (rows) => {
       const extReq = rows.find((r) => r.code === 'BK040101032001')!;
       extReq.nature = '选修';
       extReq.electiveType = '限选';
@@ -604,51 +604,51 @@ test('Suite 2: check_plan.py preserves vocational-college default & enforces all
     assert.ok(extNoReq.issues.some((i) => i.rule_id === 'R-RED-05'), 'Must trigger R-RED-05 when extension lacks required');
 
     // 2.7 Silent default trap: elective missing electiveType
-    const trapType = runMutation('trap-elective-type', (rows) => {
+    const trapType = await runMutation('trap-elective-type', (rows) => {
       rows.find((r) => r.code === 'BK9999082001')!.electiveType = '';
     });
     assert.ok(trapType.issues.some((i) => i.rule_id === 'R-TPL-02'), 'Must block empty electiveType');
 
     // 2.8 Silent default trap: free elective missing includeStats
-    const trapInclude = runMutation('trap-include-stats', (rows) => {
+    const trapInclude = await runMutation('trap-include-stats', (rows) => {
       rows.find((r) => r.code === 'BK040101032002')!.includeStats = '';
     });
     assert.ok(trapInclude.issues.some((i) => i.rule_id === 'R-TPL-02'), 'Must block empty includeStats for 任选');
 
     // 2.9 Duplicate course code -> R-CODE-04
-    const dupCode = runMutation('dup-code', (rows) => {
+    const dupCode = await runMutation('dup-code', (rows) => {
       rows.find((r) => r.code === 'BK040101053002')!.code = 'BK040101053001';
     });
     assert.ok(dupCode.issues.some((i) => i.rule_id === 'R-CODE-04'), 'Must block duplicate BK code');
 
     // 2.10 Wrong teaching mode digit Y -> R-CODE-03
-    const badMode = runMutation('bad-mode-y', (rows) => {
+    const badMode = await runMutation('bad-mode-y', (rows) => {
       // Theory 100 + Practice 100 requires Y=2, set Y=1
       rows.find((r) => r.code === 'BK040101012001')!.code = 'BK040101011001';
     });
     assert.ok(badMode.issues.some((i) => i.rule_id === 'R-CODE-03'), 'Must block mismatched teaching mode digit Y');
 
     // 2.11 Fullwidth brackets in course code -> R-CODE-01
-    const fullwidthCode = runMutation('fullwidth-code', (rows) => {
+    const fullwidthCode = await runMutation('fullwidth-code', (rows) => {
       rows.find((r) => r.code === 'BK9999011001')!.code = 'BK999901100（5-8）';
     });
     assert.ok(fullwidthCode.issues.some((i) => i.rule_id === 'R-CODE-01'), 'Must block fullwidth brackets');
 
     // 2.12 Cross-term subcode mixed into master table -> R-CODE-04
-    const crossTermSub = runMutation('cross-term-sub', (rows) => {
+    const crossTermSub = await runMutation('cross-term-sub', (rows) => {
       rows.find((r) => r.code === 'BK9999062001')!.code = 'BK9999062001-1';
     });
     assert.ok(crossTermSub.issues.some((i) => i.rule_id === 'R-CODE-04'), 'Must block cross-term subcode in master table');
 
     // 2.13 Wrong module code CC vs category -> R-CODE-02
-    const badCC = runMutation('bad-module-cc', (rows) => {
+    const badCC = await runMutation('bad-module-cc', (rows) => {
       // Core course (专业核心) given CC=01 (专业基础)
       rows.find((r) => r.code === 'BK040101022001')!.code = 'BK040101012099';
     });
     assert.ok(badCC.issues.some((i) => i.rule_id === 'R-CODE-02'), 'Must block mismatched module code CC');
 
     // 2.14 Wrong major prefix DD+MM -> R-CODE-02
-    const badPrefix = runMutation('bad-major-prefix', (rows) => {
+    const badPrefix = await runMutation('bad-major-prefix', (rows) => {
       rows.find((r) => r.code === 'BK040101022001')!.code = 'BK030201022001';
     });
     assert.ok(badPrefix.issues.some((i) => i.rule_id === 'R-CODE-02'), 'Must block mismatched major prefix');
@@ -672,7 +672,7 @@ test('Suite 3: check_provincial_7tables.py validates synthetic 7 .xlsx files wit
     }
 
     // Run with --stdlib-xlsx to guarantee zero openpyxl dependency (Linux Docker node:22-slim parity)
-    const cleanRes = runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', cleanDir, [
+    const cleanRes = await runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', cleanDir, [
       '--major-prefix', '0401',
       '--credits', '100',
       '--hours', '2000',
@@ -698,7 +698,7 @@ test('Suite 3: check_provincial_7tables.py validates synthetic 7 .xlsx files wit
     // 3.1 Wrong sheet name -> R-TPL-01
     const wrongSheetPath = path.join(tmpDir, 'wrong-sheet.xlsx');
     await writeProvincialXlsx(wrongSheetPath, specs[0]!, 'Sheet1');
-    const wrongSheetRes = runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', wrongSheetPath, ['--stdlib-xlsx', '--json']);
+    const wrongSheetRes = await runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', wrongSheetPath, ['--stdlib-xlsx', '--json']);
     assert.equal(wrongSheetRes.exitCode, 1);
     assert.ok(JSON.parse(wrongSheetRes.output).issues.some((i: { rule_id: string }) => i.rule_id === 'R-TPL-01'));
 
@@ -707,7 +707,7 @@ test('Suite 3: check_provincial_7tables.py validates synthetic 7 .xlsx files wit
     exampleSpec.rows.unshift(['课程一', '100000', 64, 32, 32, 4, '示例：课程目标', '示例：主要内容', '考试', 2, '', '', '', '', '', '', '']);
     const examplePath = path.join(tmpDir, 'example-row.xlsx');
     await writeProvincialXlsx(examplePath, exampleSpec);
-    const exampleRes = runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', examplePath, ['--stdlib-xlsx', '--json']);
+    const exampleRes = await runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', examplePath, ['--stdlib-xlsx', '--json']);
     assert.equal(exampleRes.exitCode, 1);
     assert.ok(JSON.parse(exampleRes.output).issues.some((i: { rule_id: string }) => i.rule_id === 'R-TPL-01'));
 
@@ -716,7 +716,7 @@ test('Suite 3: check_provincial_7tables.py validates synthetic 7 .xlsx files wit
     tpl04Bad.rows[0]![8] = '';
     const tpl04Path = path.join(tmpDir, 'tpl04-no-task.xlsx');
     await writeProvincialXlsx(tpl04Path, tpl04Bad);
-    const tpl04Res = runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', tpl04Path, ['--stdlib-xlsx', '--json']);
+    const tpl04Res = await runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', tpl04Path, ['--stdlib-xlsx', '--json']);
     assert.equal(tpl04Res.exitCode, 1);
     assert.ok(JSON.parse(tpl04Res.output).issues.some((i: { rule_id: string }) => i.rule_id === 'R-TPL-03'));
 
@@ -732,7 +732,7 @@ test('Suite 3: check_provincial_7tables.py validates synthetic 7 .xlsx files wit
     ]);
     const tpl06Path = path.join(tmpDir, 'tpl06-multi-errors.xlsx');
     await writeProvincialXlsx(tpl06Path, tpl06Bad);
-    const tpl06Res = runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', tpl06Path, ['--stdlib-xlsx', '--json']);
+    const tpl06Res = await runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', tpl06Path, ['--stdlib-xlsx', '--json']);
     assert.equal(tpl06Res.exitCode, 1);
     const tpl06Ids = new Set(JSON.parse(tpl06Res.output).issues.map((i: { rule_id: string }) => i.rule_id));
     assert.ok(tpl06Ids.has('R-TPL-03'), 'Missing 实训条件 must trigger R-TPL-03');
@@ -752,7 +752,7 @@ test('Suite 3: check_provincial_7tables.py validates synthetic 7 .xlsx files wit
     for (const s of dirtySpecs) {
       await writeProvincialXlsx(path.join(dirtySuiteDir, s.fileName), s);
     }
-    const dirtySuiteRes = runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', dirtySuiteDir, [
+    const dirtySuiteRes = await runRoleValidatorScript(REPO_ROOT, 'check_provincial_7tables', dirtySuiteDir, [
       '--major-prefix', '0401',
       '--stdlib-xlsx',
       '--json'

@@ -21,12 +21,18 @@
 """
 import argparse
 import csv
+from decimal import Decimal, InvalidOperation
 import json
 import os
 import re
 import sys
 import zipfile
 import xml.etree.ElementTree as ET
+
+
+class InputError(Exception):
+    """输入文件缺失、格式损坏或参数非法（统一返回退出码 2）。"""
+    pass
 
 RE_VB_PUBLIC_MASTER = re.compile(r"^BK9999(0[1-9]|1[0-3])[1-3]\d{3}$")
 RE_VB_MAJOR_MASTER = re.compile(r"^BK(\d{2})(\d{2})(\d{2})(01|02|03|05)([1-3])\d{3}$")
@@ -208,6 +214,28 @@ def _strip_ns(tag):
     return tag.split("}", 1)[1] if "}" in tag else tag
 
 
+def _normalize_xlsx_numeric_text(raw_val):
+    """规范化 stdlib-zipxml 数值单元格：去除 .0 并展开合法科学计数法（异常值保留原文本）。"""
+    s = raw_val.strip()
+    if not s:
+        return ""
+    try:
+        d = Decimal(s)
+        if not d.is_finite():
+            return raw_val
+        if abs(d.adjusted()) > 30:
+            return raw_val
+        d = d.normalize()
+        text = format(d, "f")
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        if text == "-0":
+            text = "0"
+        return text
+    except (InvalidOperation, ValueError):
+        return raw_val
+
+
 def _col_letters_to_index(letters):
     idx = 0
     for ch in letters:
@@ -218,10 +246,14 @@ def _col_letters_to_index(letters):
 
 def read_xlsx_workbook_stdlib(path):
     """纯标准库 zipfile + xml.etree.ElementTree 只读解析 .xlsx 全部工作表。"""
-    with zipfile.ZipFile(path, "r") as zf:
+    try:
+        zf = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise InputError(f"无法打开 .xlsx 文件（压缩包已损坏或非标准 xlsx）：{os.path.basename(path)} ({exc})")
+    with zf:
         names = set(zf.namelist())
         if "xl/workbook.xml" not in names:
-            raise ValueError(f"无效 .xlsx 文件（缺少 xl/workbook.xml）：{path}")
+            raise InputError(f"无效 .xlsx 文件（缺少 xl/workbook.xml）：{os.path.basename(path)}")
 
         wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
         rel_map = {}
@@ -314,7 +346,7 @@ def read_xlsx_workbook_stdlib(path):
                     else:
                         v_el = next((ch for ch in c_el if _strip_ns(ch.tag) == "v"), None)
                         if v_el is not None and v_el.text is not None:
-                            val = v_el.text
+                            val = _normalize_xlsx_numeric_text(v_el.text) if ctype in ("", "n") else v_el.text
                     cells[col_idx] = val
                 row_map[r_num] = cells
 
@@ -340,6 +372,8 @@ def read_xlsx_workbook(path, force_stdlib=False):
             return sheet_names, sheets_data, "openpyxl"
         except ImportError:
             pass
+        except Exception as exc:
+            raise InputError(f"无法读取 .xlsx 文件：{os.path.basename(path)} ({exc})")
     return read_xlsx_workbook_stdlib(path)
 
 
@@ -350,7 +384,7 @@ def normalize_major_prefix(prefix):
     if p.startswith("BK"):
         p = p[2:]
     if not re.fullmatch(r"\d{4}", p):
-        raise SystemExit(f"--major-prefix 格式错误（须为 4 位院系+专业码，如 0401 或 BK0401）：{prefix}")
+        raise InputError(f"--major-prefix 格式错误（须为 4 位院系+专业码，如 0401 或 BK0401）：{prefix}")
     return p
 
 
@@ -369,7 +403,7 @@ def detect_tpl_id(r1_text, r2_row, filename, explicit_tpl=None):
         t = explicit_tpl.strip().upper()
         if t in TPL_SPECS:
             return t
-        raise SystemExit(f"--tpl 无效（仅允许 TPL-01 ~ TPL-07）：{explicit_tpl}")
+        raise InputError(f"--tpl 无效（仅允许 TPL-01 ~ TPL-07）：{explicit_tpl}")
 
     r2 = [norm(c) for c in r2_row]
     col_a = r2[0] if len(r2) > 0 else ""
@@ -918,7 +952,7 @@ def collect_input_files(paths):
                 ]
                 collected.extend(alt_files)
         else:
-            raise SystemExit(f"输入路径不存在：{p}")
+            raise InputError(f"输入路径不存在：{p}")
     return collected
 
 
@@ -1410,12 +1444,15 @@ def main():
     ap.add_argument("--out", default=None, help="另存 Markdown 报告路径")
     args = ap.parse_args()
 
-    filepaths = collect_input_files(args.paths)
-    if not filepaths:
-        print("指定路径中未找到可校验的 .xlsx/.csv/.json 文件。", file=sys.stderr)
+    try:
+        filepaths = collect_input_files(args.paths)
+        if not filepaths:
+            print("指定路径中未找到可校验的 .xlsx/.csv/.json 文件。", file=sys.stderr)
+            return 2
+        res = validate_all(filepaths, args)
+    except (InputError, zipfile.BadZipFile, ET.ParseError, json.JSONDecodeError, OSError, ValueError, KeyError) as exc:
+        print(f"输入错误：{exc}", file=sys.stderr)
         return 2
-
-    res = validate_all(filepaths, args)
     md = render_md(res)
 
     if args.json:

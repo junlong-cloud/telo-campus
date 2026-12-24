@@ -1221,6 +1221,70 @@ export function deleteMajorRecord(appDb: AppDatabase, tenantId: string, id: stri
   mirrorCampusDeleteToMysql(appDb.mysqlPool, 'org_majors', id, tenantId);
 }
 
+export function deleteOrgMemberRecord(appDb: AppDatabase, tenantId: string, id: string): boolean {
+  const existing = appDb.db
+    .prepare('SELECT id, user_id FROM org_group_members WHERE id = ? AND tenant_id = ? LIMIT 1')
+    .get(id, tenantId) as { id: string; user_id: string } | undefined;
+  if (!existing) return false;
+  appDb.db.prepare('DELETE FROM org_group_members WHERE id = ? AND tenant_id = ?').run(id, tenantId);
+  mirrorCampusDeleteToMysql(appDb.mysqlPool, 'org_group_members', id, tenantId);
+
+  // Re-sync user's primary dept_id / major_id from any remaining memberships (or clear to null)
+  const remaining = appDb.db
+    .prepare(
+      `SELECT dept_id, major_id FROM org_group_members
+       WHERE tenant_id = ? AND user_id = ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(tenantId, existing.user_id) as { dept_id?: string | null; major_id?: string | null } | undefined;
+  appDb.db
+    .prepare('UPDATE users SET dept_id = ?, major_id = ? WHERE id = ? AND tenant_id = ?')
+    .run(remaining?.dept_id ?? null, remaining?.major_id ?? null, existing.user_id, tenantId);
+  const syncedUser = appDb.db
+    .prepare(
+      `SELECT id, tenant_id, username, display_name, password_hash, role, auth_source,
+              disabled, allowed_expert_ids_json, dept_id, major_id, external_user_id, created_at
+       FROM users
+       WHERE id = ? AND tenant_id = ?
+       LIMIT 1`
+    )
+    .get(existing.user_id, tenantId) as
+    | {
+        id: string;
+        tenant_id: string;
+        username: string;
+        display_name: string;
+        password_hash: string;
+        role: string;
+        auth_source: string;
+        disabled?: number | null;
+        allowed_expert_ids_json?: string | null;
+        dept_id?: string | null;
+        major_id?: string | null;
+        external_user_id?: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (syncedUser) {
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'users', {
+      id: syncedUser.id,
+      tenant_id: syncedUser.tenant_id,
+      username: syncedUser.username,
+      display_name: syncedUser.display_name,
+      password_hash: syncedUser.password_hash,
+      role: syncedUser.role || 'teacher',
+      auth_source: syncedUser.auth_source || 'local',
+      disabled: Number(syncedUser.disabled ?? 0),
+      allowed_expert_ids_json: syncedUser.allowed_expert_ids_json ?? null,
+      dept_id: syncedUser.dept_id ?? null,
+      major_id: syncedUser.major_id ?? null,
+      external_user_id: syncedUser.external_user_id ?? null,
+      created_at: syncedUser.created_at
+    });
+  }
+  return true;
+}
+
 export function deleteTokenQuotaPolicyRecord(appDb: AppDatabase, tenantId: string, id: string): void {
   appDb.db.prepare('DELETE FROM token_quota_policies WHERE id = ? AND tenant_id = ?').run(id, tenantId);
   mirrorCampusDeleteToMysql(appDb.mysqlPool, 'token_quota_policies', id, tenantId);

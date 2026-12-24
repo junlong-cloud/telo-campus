@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { Router } from 'express';
 import multer from 'multer';
 import type {
@@ -24,6 +24,7 @@ import { getTenantGovernance, getUserPolicyRow, requireAdmin } from './admin.js'
 import { readZipArchive } from './pptx-studio.js';
 import { isCampusResourceAuthorizedForUser } from './campus-org.js';
 import { detectPythonRuntime } from './project-sandbox.js';
+import { sanitizeErrorMessage } from './ssrf.js';
 
 interface ExpertMeta {
   id: string;
@@ -1781,13 +1782,38 @@ function importLocalSkillPaths(
   return { imported, conflicts, skipped };
 }
 
-export function runRoleValidatorScript(
+const VALIDATOR_ENV_WHITELIST = ['PATH', 'LANG', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR'] as const;
+
+export function buildValidatorChildEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1'
+  };
+  const lookup = new Map<string, string>();
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v !== undefined) {
+      lookup.set(k.toUpperCase(), v);
+    }
+  }
+  for (const key of VALIDATOR_ENV_WHITELIST) {
+    const val = lookup.get(key);
+    if (val !== undefined) {
+      env[key] = val;
+    }
+  }
+  return env;
+}
+
+const SHEET_VALUE_ALLOWLIST_RE = /^[\w .\-_,、（）()．·：:【】\[\]\/+&\u4e00-\u9fa5]{1,128}$/;
+const GENERAL_FLAG_VALUE_RE = /^[\w.\-,、\u4e00-\u9fa5]{1,128}$/;
+
+export async function runRoleValidatorScript(
   repoRoot: string,
   validator: string,
   targetFilePath: string,
   extraArgs: string[] = [],
-  options?: { pythonRuntime?: { bin: string; baseArgs: string[] } | null }
-): { ok: boolean; exitCode: number; output: string } {
+  options?: { pythonRuntime?: { bin: string; baseArgs: string[] } | null; timeoutMs?: number }
+): Promise<{ ok: boolean; exitCode: number; output: string }> {
   const scriptPath = getValidatorScriptPath(repoRoot, validator);
   if (!scriptPath) {
     return { ok: false, exitCode: 2, output: `未找到允许执行的高校校验脚本：${validator}` };
@@ -1828,34 +1854,79 @@ export function runRoleValidatorScript(
       safeArgs.push(token);
     } else if (ALLOWED_VALUE_FLAGS.has(token) && i + 1 < extraArgs.length) {
       const val = String(extraArgs[i + 1] || '').trim();
-      if (/^[\w.\-,、\u4e00-\u9fa5]{1,128}$/.test(val) && !val.includes('..')) {
+      const allowed =
+        token === '--sheet'
+          ? SHEET_VALUE_ALLOWLIST_RE.test(val) && !val.includes('..') && !val.startsWith('-')
+          : GENERAL_FLAG_VALUE_RE.test(val) && !val.includes('..');
+      if (allowed) {
         safeArgs.push(token, val);
       }
       i++;
     }
   }
 
-  try {
-    const stdout = execFileSync(py.bin, [...py.baseArgs, scriptPath, targetFilePath, ...safeArgs], {
-      encoding: 'utf8',
-      timeout: 20000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
-    });
-    return { ok: true, exitCode: 0, output: stdout.trim() || '校验脚本执行完毕（退出码 0）。' };
-  } catch (err: any) {
-    const code = typeof err?.status === 'number' ? err.status : 1;
-    const combined = [err?.stdout, err?.stderr]
-      .filter(Boolean)
-      .map((s: unknown) => String(s).trim())
-      .join('\n');
-    return {
-      ok: code === 0,
-      exitCode: code,
-      output: combined || (err instanceof Error ? err.message : '校验脚本执行异常')
-    };
-  }
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+      ? Math.max(500, Math.min(60_000, Math.floor(options.timeoutMs)))
+      : 20_000;
+
+  return new Promise<{ ok: boolean; exitCode: number; output: string }>((resolve) => {
+    const child = execFile(
+      py.bin,
+      [...py.baseArgs, scriptPath, targetFilePath, ...safeArgs],
+      {
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+        env: buildValidatorChildEnv()
+      },
+      (err, stdout, stderr) => {
+        const outText = String(stdout || '').trim();
+        const errText = String(stderr || '').trim();
+        if (!err) {
+          resolve({
+            ok: true,
+            exitCode: 0,
+            output: outText || '校验脚本执行完毕（退出码 0）。'
+          });
+          return;
+        }
+        const e = err as { code?: unknown; killed?: boolean; signal?: string };
+        const exitCode: number = typeof e.code === 'number' ? e.code : e.killed ? 124 : 1;
+        if (outText) {
+          // Preserve structured validation report on stdout (e.g. --json or Markdown rule failures);
+          // only append sanitized stderr if any error text was also written.
+          const combined = errText ? `${outText}\n${sanitizeErrorMessage(errText, 800)}` : outText;
+          resolve({ ok: exitCode === 0, exitCode, output: combined });
+          return;
+        }
+        const rawErr =
+          errText ||
+          (e.killed
+            ? `校验脚本执行超时（超过 ${Math.round(timeoutMs / 1000)} 秒已终止）`
+            : err instanceof Error
+              ? err.message
+              : '校验脚本执行异常');
+        resolve({
+          ok: false,
+          exitCode,
+          output: sanitizeErrorMessage(rawErr, 1000)
+        });
+      }
+    );
+
+    const hardKillTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, timeoutMs + 500);
+    hardKillTimer.unref?.();
+    child.once('close', () => clearTimeout(hardKillTimer));
+  });
 }
 
 export function createCatalogRouter(appDb: AppDatabase): Router {

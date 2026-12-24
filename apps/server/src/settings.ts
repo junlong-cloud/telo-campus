@@ -25,6 +25,7 @@ import {
 } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { getTenantGovernance, requireAdmin } from './admin.js';
+import { isCampusResourceAuthorizedForUser } from './campus-org.js';
 import { maskApiKey, newId } from './crypto.js';
 import { fetchWithSsrfGuard, isCloudMetadataHostOrIp, sanitizeErrorMessage } from './ssrf.js';
 
@@ -94,6 +95,19 @@ export function resolveProviderForModel(
   userId: string,
   modelId: string
 ): ResolvedProvider | null {
+  const uRow = appDb.db
+    .prepare('SELECT role FROM users WHERE id = ? AND tenant_id = ?')
+    .get(userId, tenantId) as { role?: string } | undefined;
+  const userRef = {
+    id: userId,
+    tenantId,
+    role: (uRow?.role === 'admin' || uRow?.role === 'student' ? uRow.role : 'teacher') as 'admin' | 'teacher' | 'student'
+  };
+  const requestedModel = String(modelId || '').trim();
+  if (requestedModel && !isCampusResourceAuthorizedForUser(appDb, userRef, 'model', requestedModel)) {
+    return null;
+  }
+
   const rows = appDb.db
     .prepare(
       `SELECT * FROM model_providers
@@ -102,32 +116,39 @@ export function resolveProviderForModel(
     )
     .all(tenantId, userId) as unknown as ProviderRow[];
 
-  const parsed = rows.map(r => {
-    let models: string[] = [];
-    try {
-      models = JSON.parse(r.models_json) as string[];
-    } catch {
-      models = [];
-    }
-    return {
-      id: r.id,
-      name: r.name,
-      baseUrl: r.base_url.replace(/\/+$/, ''),
-      apiKey: appDb.secretBox.decrypt(r.api_key_enc),
-      models,
-      modelMeta: parseModelMetaJson(r.model_meta_json),
-      isDefault: Boolean(r.is_default),
-      presetId: r.preset_id || ''
-    };
-  });
+  const parsed = rows
+    .map((r) => {
+      let rawModels: string[] = [];
+      try {
+        rawModels = JSON.parse(r.models_json) as string[];
+      } catch {
+        rawModels = [];
+      }
+      const authorizedModels = rawModels.filter((m) =>
+        isCampusResourceAuthorizedForUser(appDb, userRef, 'model', m)
+      );
+      return {
+        id: r.id,
+        name: r.name,
+        baseUrl: r.base_url.replace(/\/+$/, ''),
+        apiKey: appDb.secretBox.decrypt(r.api_key_enc),
+        models: authorizedModels,
+        hadModels: rawModels.length > 0,
+        modelMeta: parseModelMetaJson(r.model_meta_json),
+        isDefault: Boolean(r.is_default),
+        presetId: r.preset_id || ''
+      };
+    })
+    .filter((p) => !p.hadModels || p.models.length > 0)
+    .map(({ hadModels: _had, ...rest }) => rest);
 
   const isReady = (p: ResolvedProvider) =>
     p.apiKey.length > 0 || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?|^mock:\/\//i.test(p.baseUrl);
-  const exactReady = parsed.find(p => p.models.includes(modelId) && isReady(p));
+  const exactReady = parsed.find((p) => p.models.includes(requestedModel) && isReady(p));
   if (exactReady) return exactReady;
-  const defaultReady = parsed.find(p => p.isDefault && isReady(p));
+  const defaultReady = parsed.find((p) => p.isDefault && isReady(p));
   if (defaultReady) return defaultReady;
-  const exact = parsed.find(p => p.models.includes(modelId));
+  const exact = parsed.find((p) => p.models.includes(requestedModel));
   return exact ?? parsed.find(isReady) ?? parsed[0] ?? null;
 }
 
@@ -227,6 +248,14 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
     const user = req.authUser!;
     const current = getUserSettings(appDb, user.id);
     const patch = (req.body || {}) as Partial<UserSettingsDTO>;
+    if (
+      patch.defaultModel !== undefined &&
+      String(patch.defaultModel).trim() &&
+      !isCampusResourceAuthorizedForUser(appDb, user, 'model', String(patch.defaultModel).trim())
+    ) {
+      res.status(403).json({ error: '所选默认模型未向您所在院系或专业分发授权' });
+      return;
+    }
     const next: UserSettingsDTO = { ...current, ...patch };
     const now = new Date().toISOString();
     appDb.db
@@ -261,7 +290,14 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
         'SELECT * FROM model_providers WHERE tenant_id = ? AND user_id = ? ORDER BY is_default DESC, created_at ASC'
       )
       .all(user.tenantId, user.id) as unknown as ProviderRow[];
-    res.json({ providers: rows.map(r => toProviderDTO(appDb, r)) });
+    const providers = rows.map((r) => {
+      const dto = toProviderDTO(appDb, r);
+      return {
+        ...dto,
+        models: dto.models.filter((m) => isCampusResourceAuthorizedForUser(appDb, user, 'model', m))
+      };
+    });
+    res.json({ providers });
   });
 
   // v0.7.0: Mira-style Model Scanner (input Base URL + API Key -> scan available models live)

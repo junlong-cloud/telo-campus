@@ -78,10 +78,22 @@ function pruneReplayCache(nowSec: number): void {
   }
 }
 
+function getReplayKey(token: string, jti?: string): string {
+  return jti ? `jti:${jti}` : `sha:${hashToken(token)}`;
+}
+
+export function isSsoTokenExchanged(token: string, jti?: string): boolean {
+  const nowSec = Math.floor(Date.now() / 1000);
+  pruneReplayCache(nowSec);
+  const key = getReplayKey(token, jti);
+  const expSec = exchangedTokenDigests.get(key);
+  return expSec !== undefined && expSec > nowSec;
+}
+
 function markSsoTokenExchanged(token: string, jti: string | undefined, expSec: number): boolean {
   const nowSec = Math.floor(Date.now() / 1000);
   pruneReplayCache(nowSec);
-  const key = jti ? `jti:${jti}` : `sha:${hashToken(token)}`;
+  const key = getReplayKey(token, jti);
   const prevExp = exchangedTokenDigests.get(key);
   if (prevExp !== undefined && prevExp > nowSec) {
     return false;
@@ -449,7 +461,7 @@ export function resolveCampusBridgeUser(appDb: AppDatabase, req: Request): UserD
     const bearerToken = authHeader.startsWith('Bearer campus.') ? authHeader.slice(7).trim() : '';
     if (bearerToken) {
       const payload = verifyCampusSsoToken(bearerToken, ssoSecret);
-      if (payload) {
+      if (payload && !isSsoTokenExchanged(bearerToken, payload.jti)) {
         return provisionOrSyncCampusUser(appDb, payload);
       }
     }

@@ -41,6 +41,7 @@ import { newId } from './crypto.js';
 import {
   canUserIdAccessProject,
   canUserIdManageProject,
+  getProjectMountedLocalPath,
   getProjectWorkspaceDir,
   listProjectFilesForUser,
   readProjectFileBufferByNameForUser,
@@ -105,7 +106,8 @@ import {
   resolveContextCompactTriggerChars,
   type HarnessBudgetConfig
 } from './harness.js';
-import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser } from './bots.js';
+import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser, mirrorBotRowById } from './bots.js';
+import { isCampusResourceAuthorizedForUser } from './campus-org.js';
 import {
   buildTeloChiefTools,
   ensureBotDmChannel,
@@ -3164,13 +3166,14 @@ export class PiRuntimeManager {
             const activePool = authorizedPool.filter((b) => b.installed && b.enabled);
             let target = matchInPool(activePool);
             let autoEnabled = false;
-            if (!target && canDelegateAny) {
+            if (!target && canDelegateAny && user.role === 'admin') {
               const inactiveHit = matchInPool(authorizedPool);
               if (inactiveHit) {
                 const nowIso = new Date().toISOString();
                 this.appDb.db
                   .prepare('UPDATE bots SET installed = 1, enabled = 1, updated_at = ? WHERE id = ? AND tenant_id = ?')
                   .run(nowIso, inactiveHit.id, user.tenantId);
+                mirrorBotRowById(this.appDb, inactiveHit.id);
                 target = getBotByIdOrSlug(this.appDb, user.tenantId, inactiveHit.id) || {
                   ...inactiveHit,
                   installed: true,
@@ -5262,9 +5265,34 @@ export class PiRuntimeManager {
                   (candidate === workspaceDir || candidate.startsWith(workspaceDir + path.sep)) &&
                   fs.existsSync(candidate)
                 ) {
-                  filePath = candidate;
+                  try {
+                    const realWorkspace = fs.realpathSync(workspaceDir);
+                    const realCandidate = fs.realpathSync(candidate);
+                    if (realCandidate === realWorkspace || realCandidate.startsWith(realWorkspace + path.sep)) {
+                      filePath = realCandidate;
+                    }
+                  } catch {
+                    // Reject broken or escaped symlinks
+                  }
                 }
               }
+            }
+          }
+          if (filePath) {
+            // Symlink-escape guard: ensure canonical realpath stays inside project root (managed workspace or mounted folder)
+            try {
+              const realTarget = fs.realpathSync(filePath);
+              const workspaceDir = getProjectWorkspaceDir(this.appDb, user.tenantId, projectId);
+              const mountedLocal = getProjectMountedLocalPath(this.appDb, user.tenantId, projectId);
+              const allowedRoots: string[] = [];
+              if (fs.existsSync(workspaceDir)) allowedRoots.push(fs.realpathSync(workspaceDir));
+              if (mountedLocal && fs.existsSync(mountedLocal)) allowedRoots.push(fs.realpathSync(mountedLocal));
+              const withinProjectRoot = allowedRoots.some(
+                (root) => realTarget === root || realTarget.startsWith(root + path.sep)
+              );
+              filePath = withinProjectRoot ? realTarget : null;
+            } catch {
+              filePath = null;
             }
           }
           if (!filePath) {
@@ -5282,7 +5310,12 @@ export class PiRuntimeManager {
               isError: true
             };
           }
-          const res = runRoleValidatorScript(this.appDb.repoRoot, params.validator, filePath, params.extraArgs || []);
+          const res = await runRoleValidatorScript(
+            this.appDb.repoRoot,
+            params.validator,
+            filePath,
+            params.extraArgs || []
+          );
           return {
             content: [{ type: 'text', text: `校验脚本 ${params.validator}.py（退出码 ${res.exitCode}）：\n${res.output}` }],
             details: res
@@ -5939,6 +5972,34 @@ export class PiRuntimeManager {
       taskSessionId: explicitTaskSessionId
     });
 
+    if (effectiveModelId && !isCampusResourceAuthorizedForUser(this.appDb, user, 'model', effectiveModelId)) {
+      const tip = `模型「${effectiveModelId}」未向您所在院系或专业分发授权，请切换为已授权模型后重试。`;
+      emit('error', { code: 'model_not_authorized', message: tip });
+      const durationMs = Date.now() - startedAtMs;
+      finishAgentRun(this.appDb, runId, {
+        status: 'error',
+        stepsCount: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        durationMs,
+        errorMessage: '所选模型未向当前组织授权'
+      });
+      return {
+        content: '',
+        thinking: '',
+        model: effectiveModelId,
+        tokenStats: {},
+        toolEvents: [],
+        runId,
+        durationMs,
+        delegateTraces: [],
+        attachments: [],
+        harnessEvents: [],
+        validatorReport: '',
+        errorCode: 'model_not_authorized'
+      };
+    }
+
     const provider: ResolvedProvider | null = resolveProviderForModel(
       this.appDb,
       user.tenantId,
@@ -6574,7 +6635,7 @@ export class PiRuntimeManager {
               targetFile
             );
             if (absPath) {
-              const valRes = runRoleValidatorScript(this.appDb.repoRoot, activeValidatorName, absPath, []);
+              const valRes = await runRoleValidatorScript(this.appDb.repoRoot, activeValidatorName, absPath, []);
               guard.recordEvent(`auto_validator:${activeValidatorName}`);
               const statusNote =
                 valRes.exitCode === 0

@@ -14,7 +14,7 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { hashPassword, maskApiKey, newId } from './crypto.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
-import { isCampusResourceAuthorizedForUser } from './campus-org.js';
+import { canUserAccessScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
 import { listSkillsForUser } from './catalog.js';
 import { getSkillHealthSummary } from './harness.js';
 
@@ -174,6 +174,29 @@ export function canUserAccessSharedKb(
   kbId: string
 ): boolean {
   if (userRole === 'admin') return true;
+  const kbRow = appDb.db
+    .prepare(
+      'SELECT user_id, visibility, dept_id, major_id FROM knowledge_bases WHERE id = ? AND tenant_id = ? LIMIT 1'
+    )
+    .get(kbId, tenantId) as
+    | { user_id: string; visibility?: string | null; dept_id?: string | null; major_id?: string | null }
+    | undefined;
+  if (!kbRow) return false;
+  const vis = String(kbRow.visibility || '').trim().toLowerCase();
+  if (vis === 'dept_shared' || vis === 'major_shared' || vis === 'private') {
+    const scopedOk = canUserAccessScopedResource(
+      appDb,
+      { id: userId, tenantId, role: userRole },
+      {
+        tenantId,
+        ownerUserId: kbRow.user_id,
+        visibility: vis,
+        deptId: kbRow.dept_id ?? null,
+        majorId: kbRow.major_id ?? null
+      }
+    );
+    if (!scopedOk) return false;
+  }
   const grant = appDb.db
     .prepare('SELECT access_mode, allowed_user_ids_json FROM kb_access_grants WHERE kb_id = ? AND tenant_id = ?')
     .get(kbId, tenantId) as unknown as { access_mode: string; allowed_user_ids_json: string } | undefined;
@@ -470,6 +493,9 @@ export function createAdminRouter(appDb: AppDatabase): Router {
       res.status(400).json({ error: '不能删除当前正在使用的管理员账号' });
       return;
     }
+    const memberRows = appDb.db
+      .prepare('SELECT id FROM org_group_members WHERE tenant_id = ? AND user_id = ?')
+      .all(admin.tenantId, req.params.id) as Array<{ id: string }>;
     const info = appDb.db
       .prepare('DELETE FROM users WHERE id = ? AND tenant_id = ?')
       .run(req.params.id, admin.tenantId);
@@ -478,6 +504,14 @@ export function createAdminRouter(appDb: AppDatabase): Router {
       return;
     }
     appDb.db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(req.params.id);
+    if (memberRows.length > 0) {
+      appDb.db
+        .prepare('DELETE FROM org_group_members WHERE tenant_id = ? AND user_id = ?')
+        .run(admin.tenantId, req.params.id);
+      for (const m of memberRows) {
+        mirrorCampusDeleteToMysql(appDb.mysqlPool, 'org_group_members', m.id, admin.tenantId);
+      }
+    }
     mirrorCampusDeleteToMysql(appDb.mysqlPool, 'users', req.params.id, admin.tenantId);
     res.json({ ok: true });
   });

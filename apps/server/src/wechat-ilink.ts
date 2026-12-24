@@ -10,6 +10,7 @@ import type {
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { getUserSettings } from './settings.js';
 import { getAccessibleBotForUser } from './bots.js';
 import { canUserIdAccessProject } from './files.js';
@@ -772,6 +773,9 @@ export class WeChatILinkManager {
       }
       if (!sessionId) {
         sessionId = newId('sess');
+        const wxTitle = `[微信] ${text.slice(0, 18)}`.slice(0, 200);
+        const wxModel = modelId || 'deepseek-flash';
+        const wxKbIdsJson = JSON.stringify(selectedKbIds);
         this.appDb.db
           .prepare(
             `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
@@ -782,13 +786,30 @@ export class WeChatILinkManager {
             botRow.tenant_id,
             botRow.user_id,
             botRow.project_id,
-            `[微信] ${text.slice(0, 18)}`,
-            modelId || 'deepseek-flash',
-            JSON.stringify(selectedKbIds),
+            wxTitle,
+            wxModel,
+            wxKbIdsJson,
             botRow.expert_id,
             now,
             now
           );
+        mirrorCampusRowToMysql(this.appDb.mysqlPool, 'chat_sessions', {
+          id: sessionId,
+          tenant_id: botRow.tenant_id,
+          user_id: botRow.user_id,
+          project_id: botRow.project_id ?? null,
+          title: wxTitle,
+          mode: 'agent',
+          permission: 'accept-edits',
+          model: wxModel,
+          thinking_level: 'default',
+          selected_kb_ids_json: wxKbIdsJson,
+          selected_expert_id: botRow.expert_id ?? null,
+          pinned: 0,
+          archived: 0,
+          created_at: now,
+          updated_at: now
+        });
         this.userSessionMap.set(sessKey, sessionId);
       }
 

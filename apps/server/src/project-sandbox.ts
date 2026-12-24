@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,10 +58,10 @@ const BLOCKED_OUTPUT_EXTS = new Set([
   '.reg'
 ]);
 
-let cachedPythonCmd: { bin: string; baseArgs: string[] } | null | undefined;
+let cachedPythonCmd: { bin: string; baseArgs: string[] } | null = null;
 
 export function detectPythonRuntime(): { bin: string; baseArgs: string[] } | null {
-  if (cachedPythonCmd !== undefined) return cachedPythonCmd;
+  if (cachedPythonCmd !== null) return cachedPythonCmd;
   const candidates: Array<{ bin: string; baseArgs: string[] }> =
     process.platform === 'win32'
       ? [
@@ -75,18 +75,21 @@ export function detectPythonRuntime(): { bin: string; baseArgs: string[] } | nul
         ];
   for (const c of candidates) {
     try {
-      execFileSync(c.bin, [...c.baseArgs, '--version'], {
+      const res = spawnSync(c.bin, [...c.baseArgs, '--version'], {
+        encoding: 'utf8',
         stdio: 'pipe',
         timeout: 2500,
         windowsHide: true
       });
-      cachedPythonCmd = c;
-      return c;
+      const versionText = `${res.stdout || ''}\n${res.stderr || ''}`;
+      if (res.status === 0 && !res.error && /Python\s+3\./i.test(versionText)) {
+        cachedPythonCmd = c;
+        return c;
+      }
     } catch {
       // try next candidate
     }
   }
-  cachedPythonCmd = null;
   return null;
 }
 

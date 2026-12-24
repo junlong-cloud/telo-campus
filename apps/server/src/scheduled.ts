@@ -13,6 +13,7 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
+import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { getUserSettings } from './settings.js';
 import { dispatchScheduledNotificationToIm } from './im.js';
 import { getAccessibleBotForUser } from './bots.js';
@@ -721,6 +722,8 @@ export async function executeScheduledTask(
     selectedKbIds = [];
   }
 
+  const schedTitle = `[定时] ${row.name}`.slice(0, 200);
+  const schedKbIdsJson = JSON.stringify(selectedKbIds);
   appDb.db
     .prepare(
       `INSERT INTO chat_sessions
@@ -732,14 +735,31 @@ export async function executeScheduledTask(
       user.tenantId,
       user.id,
       row.project_id,
-      `[定时] ${row.name}`,
+      schedTitle,
       modelId,
       settings.thinkingLevel,
-      JSON.stringify(selectedKbIds),
+      schedKbIdsJson,
       row.expert_id,
       startedAt,
       startedAt
     );
+  mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+    id: sessionId,
+    tenant_id: user.tenantId,
+    user_id: user.id,
+    project_id: row.project_id ?? null,
+    title: schedTitle,
+    mode: 'agent',
+    permission: 'plan',
+    model: modelId,
+    thinking_level: settings.thinkingLevel,
+    selected_kb_ids_json: schedKbIdsJson,
+    selected_expert_id: row.expert_id ?? null,
+    pinned: 0,
+    archived: 0,
+    created_at: startedAt,
+    updated_at: startedAt
+  });
 
   appDb.db
     .prepare(
