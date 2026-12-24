@@ -49,10 +49,13 @@ curl http://127.0.0.1:3100/api/health
 
 ### 场景 C：Docker Compose 一键生产编排（自带 MySQL 8.0）
 ```bash
-cp .env.example .env    # 务必完成下方「上线前 5 步安全检查」
+cp .env.example .env    # 务必完成下方「上线前 5 步安全检查」并替换 MYSQL_ROOT_PASSWORD / MYSQL_PASSWORD
 docker compose up -d --build
-docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy
+docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-campus 健康检查已校验 MySQL 就绪）
 ```
+- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 会自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
+- **多实例/隔离联调**：未硬编码 `container_name`，可直接用 `PORT=3199 MYSQL_HOST_PORT=33099 TELO_HOST_DATA_DIR=/tmp/telo-staging docker compose -p telo-staging up -d --build` 在同机起独立验证栈，测完用 `docker compose -p telo-staging down -v --rmi local` 一键回收。
+- **宿主机 WeKnora 连通**：`.env.example` 默认注释 `WEKNORA_BASE_URL`，在 Docker Compose 内自动回退到 `http://host.docker.internal:8080`（已配置 `extra_hosts: host.docker.internal:host-gateway`）；未填 `WEKNORA_API_KEY` 或端口离线时自动安全降级至内建检索。
 
 ---
 

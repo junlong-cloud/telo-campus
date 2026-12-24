@@ -55,6 +55,7 @@ export interface MysqlHealthSnapshot {
   database: string;
   sslMode: MysqlSslMode;
   allowPublicKeyRetrieval: boolean;
+  tableCount: number | null;
   lastPingAt: string | null;
   lastError: string | null;
   mirror: MysqlMirrorMetrics;
@@ -353,10 +354,17 @@ export function splitMysqlStatements(sqlContent: string): string[] {
  * Avoids deprecated `VALUES(col)` (MySQL 8.0.20+ warning 1287) and remains compatible with
  * MySQL 8.0 / 8.4 / 9.x and Dameng DM8 MySQL compatibility mode.
  */
+const TABLE_KEY_COLUMNS: Record<string, string[]> = {
+  project_handoffs: ['project_id'],
+  user_settings: ['user_id'],
+  tenant_governance: ['tenant_id'],
+  kb_access_grants: ['kb_id']
+};
+
 export function buildSafeUpsertSql(
   table: string,
   row: Record<string, string | number | null>,
-  keyColumns: string[] = ['id']
+  keyColumns: string[] = TABLE_KEY_COLUMNS[table] ?? ['id']
 ): { sql: string; params: Array<string | number | null> } | null {
   if (!ALLOWED_MIRROR_TABLES.has(table)) {
     throw new Error(`Unsupported MySQL mirror table: ${table}`);
@@ -440,6 +448,7 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
   let closed = false;
   let healthTimer: NodeJS.Timeout | null = null;
   let retryTimer: NodeJS.Timeout | null = null;
+  let lastTableCount: number | null = null;
 
   const metrics: MysqlMirrorMetrics = {
     enqueued: 0,
@@ -565,6 +574,7 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
           }
         }
         const [tblRows] = await conn.query<RowDataPacket[]>('SHOW TABLES');
+        lastTableCount = tblRows.length;
         adapter.ready = true;
         adapter.lastError = null;
         adapter.lastPingAt = new Date().toISOString();
@@ -793,6 +803,7 @@ export function createMysqlAdapter(repoRoot: string, explicitConfig?: MysqlConne
         database: config.database,
         sslMode,
         allowPublicKeyRetrieval,
+        tableCount: lastTableCount,
         lastPingAt: adapter.lastPingAt,
         lastError: adapter.lastError,
         mirror: { ...metrics, pending: mirrorQueue.length }

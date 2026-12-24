@@ -1367,6 +1367,10 @@ export function autoRepairPptxBuffer(buffer: Buffer): AutoRepairResult {
       let y = Number(offM[4]);
       let cx = Number(extM[2]);
       let cy = Number(extM[4]);
+      const tolerance = 30000;
+      if (x >= -tolerance && y >= -tolerance && x + cx <= slideCx + tolerance && y + cy <= slideCy + tolerance) {
+        return spXml;
+      }
       const margin = 120000;
       const origVals = `${x},${y},${cx},${cy}`;
       if (x < 0) x = margin;

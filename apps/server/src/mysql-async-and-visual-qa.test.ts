@@ -29,6 +29,7 @@ import {
 import { buildProDocxBuffer, buildProDocxWithQa } from './office-engine.js';
 import { buildPptxBuffer, buildPptxWithQa, buildZipArchive, readZipArchive } from './pptx-studio.js';
 import {
+  autoRepairPptxBuffer,
   formatDeliverableQaNotice,
   inspectAndAutoRepairDeliverable,
   inspectDeliverableBuffer
@@ -475,6 +476,82 @@ test('PowerPoint (.pptx) QA passes clean decks, detects slide/shape/table/image/
   });
   assert.equal(corruptReport.passed, false);
   assert.equal(corruptReport.issues[0]?.code, 'OFFICE_CORRUPT_ZIP');
+});
+
+test('autoRepairPptxBuffer preserves full-bleed background shapes within 30000 EMU tolerance while clamping out-of-bounds shapes', async () => {
+  const basePptx = buildPptxBuffer({
+    title: '全幅背景保护回归测试',
+    theme: 'academic-navy',
+    slides: [
+      { layout: 'title', title: '封面页', subtitle: '全幅背景坐标校验' },
+      { layout: 'bullets', title: '正文页', bullets: ['条目一', '条目二'] }
+    ]
+  });
+
+  // 1. Slide with only legitimate full-bleed background (0,0,12192000,6858000) & slight bleed within 30000 EMU -> no clamping
+  const fullBleedEntries = readZipArchive(basePptx);
+  const fullBleedBg =
+    '<p:sp><p:nvSpPr><p:cNvPr id="901" name="FullBleedBg"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+    '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm>' +
+    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>';
+  const slightBleedBanner =
+    '<p:sp><p:nvSpPr><p:cNvPr id="902" name="SlightBleedBanner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+    '<p:spPr><a:xfrm><a:off x="-15000" y="-10000"/><a:ext cx="12207000" cy="600000"/></a:xfrm>' +
+    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>';
+  const s1Clean = fullBleedEntries
+    .get('ppt/slides/slide1.xml')!
+    .toString('utf8')
+    .replace('</p:spTree>', `${fullBleedBg}${slightBleedBanner}</p:spTree>`);
+  fullBleedEntries.set('ppt/slides/slide1.xml', Buffer.from(s1Clean, 'utf8'));
+  const cleanFullBleedPptx = buildZipArchive(
+    Array.from(fullBleedEntries.entries()).map(([name, content]) => ({ name, content }))
+  );
+
+  const noOpRepair = autoRepairPptxBuffer(cleanFullBleedPptx);
+  assert.equal(noOpRepair.repaired, false, 'Valid full-bleed shapes within 30000 EMU must not trigger auto-repair');
+  assert.ok(!noOpRepair.fixedIssueCodes.includes('PPTX_SHAPE_OUT_OF_BOUNDS'));
+
+  // 2. Slide combining full-bleed background + slight bleed + genuinely out-of-bounds shape -> preserve valid shapes, clamp only out-of-bounds shape
+  const mixedEntries = readZipArchive(cleanFullBleedPptx);
+  const outOfBoundsShape =
+    '<p:sp><p:nvSpPr><p:cNvPr id="903" name="OverflowShape"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+    '<p:spPr><a:xfrm><a:off x="12500000" y="7000000"/><a:ext cx="1800000" cy="600000"/></a:xfrm>' +
+    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>';
+  const s1Mixed = mixedEntries
+    .get('ppt/slides/slide1.xml')!
+    .toString('utf8')
+    .replace('</p:spTree>', `${outOfBoundsShape}</p:spTree>`);
+  mixedEntries.set('ppt/slides/slide1.xml', Buffer.from(s1Mixed, 'utf8'));
+  const mixedPptx = buildZipArchive(
+    Array.from(mixedEntries.entries()).map(([name, content]) => ({ name, content }))
+  );
+
+  const repaired = await inspectAndAutoRepairDeliverable(mixedPptx, {
+    format: 'pptx',
+    autoRepair: true,
+    enableVisualRender: false
+  });
+  assert.equal(repaired.report.autoRepair?.applied, true);
+  assert.ok(repaired.report.autoRepair?.fixedIssueCodes.includes('PPTX_SHAPE_OUT_OF_BOUNDS'));
+  assert.ok(!repaired.report.issues.some((i) => i.code === 'PPTX_SHAPE_OUT_OF_BOUNDS'));
+
+  const repairedSlide1 = readZipArchive(repaired.buffer).get('ppt/slides/slide1.xml')!.toString('utf8');
+  const fullBleedSp = /<p:sp\b[\s\S]*?name="FullBleedBg"[\s\S]*?<\/p:sp>/.exec(repairedSlide1)?.[0] || '';
+  assert.ok(
+    fullBleedSp.includes('<a:off x="0" y="0"/>') && fullBleedSp.includes('<a:ext cx="12192000" cy="6858000"/>'),
+    `Full-bleed background shape must remain untouched, got: ${fullBleedSp}`
+  );
+  const bannerSp = /<p:sp\b[\s\S]*?name="SlightBleedBanner"[\s\S]*?<\/p:sp>/.exec(repairedSlide1)?.[0] || '';
+  assert.ok(
+    bannerSp.includes('<a:off x="-15000" y="-10000"/>') && bannerSp.includes('<a:ext cx="12207000" cy="600000"/>'),
+    `Slight-bleed banner within 30000 EMU tolerance must remain untouched, got: ${bannerSp}`
+  );
+  const overflowSp = /<p:sp\b[\s\S]*?name="OverflowShape"[\s\S]*?<\/p:sp>/.exec(repairedSlide1)?.[0] || '';
+  const ovOff = /<a:off\b[^>]*x="(-?\d+)"[^>]*y="(-?\d+)"/i.exec(overflowSp);
+  const ovExt = /<a:ext\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/i.exec(overflowSp);
+  assert.ok(ovOff && ovExt, 'Clamped overflow shape must still exist with valid xfrm');
+  assert.ok(Number(ovOff[1]) >= 0 && Number(ovOff[1]) + Number(ovExt[1]) <= 12192000, 'Overflow shape x+cx must be clamped inside slide width');
+  assert.ok(Number(ovOff[2]) >= 0 && Number(ovOff[2]) + Number(ovExt[2]) <= 6858000, 'Overflow shape y+cy must be clamped inside slide height');
 });
 
 // ============================================================================

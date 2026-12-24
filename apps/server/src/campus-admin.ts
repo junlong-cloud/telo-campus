@@ -363,6 +363,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       return;
     }
     try {
+      await appDb.mysqlPool.flushMirrorQueue(2_000);
       const reconciliation = await appDb.mysqlRepo.reconcileWithSqlite(appDb.db, {
         repairMissingInMysql: doRepair
       });

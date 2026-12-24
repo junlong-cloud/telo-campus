@@ -1,0 +1,33 @@
+# Version control & OS metadata
+.git/
+.gitignore
+.gitattributes
+.DS_Store
+Thumbs.db
+
+# Host dependencies & build outputs (never leak Windows/macOS native artifacts into Linux image)
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+.vite/
+.vite-tmp/
+coverage/
+.nyc_output/
+
+# Secrets, local runtime state & temporary files
+.env
+.env.*
+!.env.example
+data/
+.tmp/
+*.log
+*.db
+*.db-shm
+*.db-wal
+.master-key
+
+# Non-runtime directories
+apps/desktop/
+docs/
