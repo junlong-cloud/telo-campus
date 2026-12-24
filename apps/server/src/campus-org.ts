@@ -56,6 +56,7 @@ export interface UserOrgContext {
   primaryMajorId: string | null;
   deptIds: Set<string>;
   majorIds: Set<string>;
+  adminDeptIds: Set<string>;
   orgRoles: Set<CampusOrgRole>;
 }
 
@@ -71,6 +72,7 @@ export function getUserOrgContext(
 
   const deptIds = new Set<string>();
   const majorIds = new Set<string>();
+  const adminDeptIds = new Set<string>();
   const orgRoles = new Set<CampusOrgRole>();
   if (uRow?.dept_id) deptIds.add(uRow.dept_id);
   if (uRow?.major_id) majorIds.add(uRow.major_id);
@@ -90,7 +92,13 @@ export function getUserOrgContext(
   for (const m of memberRows) {
     if (m.dept_id) deptIds.add(m.dept_id);
     if (m.major_id) majorIds.add(m.major_id);
-    if (m.org_role) orgRoles.add(normalizeOrgRole(m.org_role));
+    if (m.org_role) {
+      const normalized = normalizeOrgRole(m.org_role);
+      orgRoles.add(normalized);
+      if (normalized === 'dept_admin' && m.dept_id) {
+        adminDeptIds.add(m.dept_id);
+      }
+    }
   }
 
   return {
@@ -101,6 +109,7 @@ export function getUserOrgContext(
     primaryMajorId: uRow?.major_id || Array.from(majorIds)[0] || null,
     deptIds,
     majorIds,
+    adminDeptIds,
     orgRoles
   };
 }
@@ -152,10 +161,66 @@ export function canUserManageScopedResource(
 ): boolean {
   if (resource.tenantId !== user.tenantId) return false;
   if (user.role === 'admin' || resource.ownerUserId === user.id) return true;
+  const vis = normalizeVisibility(resource.visibility);
+  if (vis === 'private') return false;
   const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
   if (org.orgRoles.has('campus_admin')) return true;
-  if (resource.deptId && org.deptIds.has(resource.deptId) && org.orgRoles.has('dept_admin')) return true;
+  if (resource.deptId && org.adminDeptIds.has(resource.deptId)) return true;
   return false;
+}
+
+/**
+ * Validates and resolves `(visibility, deptId, majorId)` for resource creation/update.
+ * Prevents non-admin users from publishing `campus_shared` resources or spoofing another dept/major's ID.
+ */
+export function resolveAuthorizedResourceScope(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
+  input: {
+    visibility?: string | null;
+    deptId?: string | null;
+    majorId?: string | null;
+  }
+): { ok: true; visibility: ResourceVisibility; deptId: string | null; majorId: string | null } | { ok: false; error: string } {
+  const vis = normalizeVisibility(input.visibility);
+  const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  const isCampusAdmin = user.role === 'admin' || org.orgRoles.has('campus_admin');
+
+  if (vis === 'campus_shared' && !isCampusAdmin) {
+    return { ok: false, error: '仅校级管理员可发布全校共享资源' };
+  }
+
+  let deptId: string | null =
+    input.deptId !== undefined
+      ? input.deptId
+        ? String(input.deptId).trim()
+        : null
+      : vis === 'dept_shared' || vis === 'major_shared'
+        ? org.primaryDeptId
+        : null;
+  let majorId: string | null =
+    input.majorId !== undefined
+      ? input.majorId
+        ? String(input.majorId).trim()
+        : null
+      : vis === 'major_shared'
+        ? org.primaryMajorId
+        : null;
+
+  if (!isCampusAdmin) {
+    if (deptId && !org.deptIds.has(deptId)) {
+      return { ok: false, error: '无权指定非本院系的共享范围' };
+    }
+    if (majorId && !org.majorIds.has(majorId)) {
+      return { ok: false, error: '无权指定非本专业的共享范围' };
+    }
+    if (vis === 'private') {
+      deptId = null;
+      majorId = null;
+    }
+  }
+
+  return { ok: true, visibility: vis, deptId, majorId };
 }
 
 // ============================================================================
@@ -541,6 +606,7 @@ export interface TokenQuotaCheckResult {
   usedTokens?: number;
   limitTokens?: number;
   period?: TokenQuotaPeriod;
+  reservationId?: string;
 }
 
 export interface TokenQuotaReservationResult extends TokenQuotaCheckResult {
@@ -548,10 +614,12 @@ export interface TokenQuotaReservationResult extends TokenQuotaCheckResult {
   reservedTokens?: number;
 }
 
+const MAX_TOKEN_LIMIT_CAP = 1_000_000_000_000; // 1T tokens ceiling to prevent SQLite int64 overflow
 const DEFAULT_QUOTA_RESERVE_TOKENS = Math.max(
   0,
-  Number(process.env.TELO_QUOTA_RESERVE_TOKENS || '256') || 256
+  Number(process.env.TELO_QUOTA_RESERVE_TOKENS || '2000') || 2000
 );
+const reservationDbRegistry = new Map<string, AppDatabase>();
 
 function runSqliteImmediateTx<T>(db: AppDatabase['db'], fn: () => T): T {
   let started = false;
@@ -658,21 +726,40 @@ export function checkTokenQuotaForUser(
       (p.scope_type === 'major' && org.majorIds.has(p.scope_id));
     if (!matches) continue;
 
+    const limit = Number(p.token_limit);
     const settled = getPeriodUsedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, p.period);
     const activeReserved = getPeriodActiveReservedTokens(appDb, user.tenantId, p.scope_type, p.scope_id, nowIso);
-    const used = settled + activeReserved;
-    if (used >= Number(p.token_limit)) {
+    const effectiveUsed = settled + activeReserved;
+    if (effectiveUsed >= limit) {
       return {
         allowed: false,
         violatedScope: p.scope_type,
-        usedTokens: used,
-        limitTokens: Number(p.token_limit),
+        usedTokens: effectiveUsed,
+        limitTokens: limit,
         period: p.period,
-        reason: `${scopeLabelMap[p.scope_type]}${periodLabelMap[p.period]}额度已用尽（已用 ${used.toLocaleString()} / 上限 ${Number(p.token_limit).toLocaleString()} Tokens），请联系管理员扩容或等待下周期自动刷新。`
+        reason: `${scopeLabelMap[p.scope_type]}${periodLabelMap[p.period]}额度已用尽（已用 ${settled.toLocaleString()}${activeReserved > 0 ? ` + 在途预占 ${activeReserved.toLocaleString()}` : ''} / 上限 ${limit.toLocaleString()} Tokens），请联系管理员扩容或等待下周期自动刷新。`
       };
     }
   }
+
   return { allowed: true };
+}
+
+/**
+ * Atomic quota check + in-flight token reservation backed by `token_quota_reservations`
+ * (SQLite `BEGIN IMMEDIATE` + MySQL write-through mirror) to defeat concurrent burst bypasses.
+ * Callers MUST settle via `settleTokenQuotaReservation` or release via `releaseTokenQuotaReservation` in `finally`.
+ */
+export function tryReserveTokenQuotaForUser(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
+  estimatedReserveTokens?: number
+): TokenQuotaReservationResult {
+  return reserveTokenQuotaForUser(appDb, user, {
+    ...(estimatedReserveTokens !== undefined ? { estimatedTokens: estimatedReserveTokens } : {}),
+    clampToRemaining: true,
+    source: 'inflight_guard'
+  });
 }
 
 /**
@@ -685,6 +772,7 @@ export function reserveTokenQuotaForUser(
   user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
   opts?: {
     estimatedTokens?: number;
+    clampToRemaining?: boolean;
     deptId?: string | null;
     majorId?: string | null;
     taskId?: string | null;
@@ -755,7 +843,10 @@ export function reserveTokenQuotaForUser(
     }
 
     const explicitEstimate =
-      opts?.estimatedTokens !== undefined ? Math.max(0, Math.floor(opts.estimatedTokens)) : null;
+      opts?.estimatedTokens !== undefined && Number.isFinite(opts.estimatedTokens)
+        ? Math.max(0, Math.floor(opts.estimatedTokens))
+        : null;
+    const strictExplicit = explicitEstimate !== null && !opts?.clampToRemaining;
     let minRemaining = Number.POSITIVE_INFINITY;
 
     for (const p of matched) {
@@ -768,7 +859,7 @@ export function reserveTokenQuotaForUser(
 
       const exceeds =
         effectiveUsed >= limit ||
-        (explicitEstimate !== null && explicitEstimate > 0 && effectiveUsed + explicitEstimate > limit);
+        (strictExplicit && explicitEstimate! > 0 && effectiveUsed + explicitEstimate! > limit);
       if (exceeds) {
         return {
           allowed: false,
@@ -781,12 +872,12 @@ export function reserveTokenQuotaForUser(
       }
     }
 
-    const reserveTokens =
-      explicitEstimate !== null
-        ? explicitEstimate
-        : DEFAULT_QUOTA_RESERVE_TOKENS > 0
-          ? Math.min(DEFAULT_QUOTA_RESERVE_TOKENS, Math.max(1, Math.floor(minRemaining)))
-          : 0;
+    const desiredReserve = explicitEstimate !== null ? explicitEstimate : DEFAULT_QUOTA_RESERVE_TOKENS;
+    const reserveTokens = strictExplicit
+      ? explicitEstimate!
+      : desiredReserve > 0
+        ? Math.min(desiredReserve, Math.max(1, Math.floor(minRemaining)))
+        : 0;
 
     const reservationId = newId('qres');
     const deptId = opts?.deptId ?? org.primaryDeptId;
@@ -835,6 +926,13 @@ export function reserveTokenQuotaForUser(
     };
   });
 
+  if (result.allowed && result.reservationId) {
+    if (reservationDbRegistry.size > 10_000) {
+      const oldestKey = reservationDbRegistry.keys().next().value;
+      if (oldestKey) reservationDbRegistry.delete(oldestKey);
+    }
+    reservationDbRegistry.set(result.reservationId, appDb);
+  }
   if (createdMirrorRow) {
     mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', createdMirrorRow);
   }
@@ -1020,6 +1118,7 @@ export function settleTokenQuotaReservation(
   if (resvMirrorRow) {
     mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', resvMirrorRow);
   }
+  reservationDbRegistry.delete(reservationId);
   if (ledgerMirrorRow) {
     mirrorCampusRowToMysql(appDb.mysqlPool, 'token_usage_ledger', ledgerMirrorRow);
   }
@@ -1029,22 +1128,44 @@ export function settleTokenQuotaReservation(
 export function releaseTokenQuotaReservation(
   appDb: AppDatabase,
   reservationId: string | null | undefined
+): boolean;
+export function releaseTokenQuotaReservation(
+  reservationId: string | null | undefined
+): boolean;
+export function releaseTokenQuotaReservation(
+  appDbOrReservationId: AppDatabase | string | null | undefined,
+  maybeReservationId?: string | null | undefined
 ): boolean {
+  let appDb: AppDatabase | undefined;
+  let reservationId: string | null | undefined;
+  if (typeof appDbOrReservationId === 'string' || appDbOrReservationId == null) {
+    reservationId = appDbOrReservationId ?? undefined;
+    appDb = reservationId ? reservationDbRegistry.get(reservationId) : undefined;
+  } else {
+    appDb = appDbOrReservationId;
+    reservationId = maybeReservationId;
+  }
   if (!reservationId) return false;
-  const now = new Date().toISOString();
-  const row = appDb.db
-    .prepare("SELECT * FROM token_quota_reservations WHERE id = ? AND status = 'active'")
-    .get(reservationId) as Record<string, string | number | null> | undefined;
-  if (!row) return false;
-  appDb.db
-    .prepare("UPDATE token_quota_reservations SET status = 'released', settled_at = ? WHERE id = ? AND status = 'active'")
-    .run(now, reservationId);
-  mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', {
-    ...row,
-    status: 'released',
-    settled_at: now
-  });
-  return true;
+  reservationDbRegistry.delete(reservationId);
+  if (!appDb) return false;
+  try {
+    const now = new Date().toISOString();
+    const row = appDb.db
+      .prepare("SELECT * FROM token_quota_reservations WHERE id = ? AND status = 'active'")
+      .get(reservationId) as Record<string, string | number | null> | undefined;
+    if (!row) return false;
+    appDb.db
+      .prepare("UPDATE token_quota_reservations SET status = 'released', settled_at = ? WHERE id = ? AND status = 'active'")
+      .run(now, reservationId);
+    mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_reservations', {
+      ...row,
+      status: 'released',
+      settled_at: now
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function deleteDepartmentRecord(appDb: AppDatabase, tenantId: string, id: string): void {
@@ -1129,12 +1250,26 @@ export function upsertTokenQuotaPolicy(
   actorName: string,
   input: UpsertTokenQuotaPolicyRequest
 ): TokenQuotaPolicyDTO {
-  const scopeType = VALID_QUOTA_SCOPES.has(input.scopeType) ? input.scopeType : 'campus';
+  if (!VALID_QUOTA_SCOPES.has(input.scopeType)) {
+    throw new Error('无效的额度作用域 scopeType，仅支持 campus / dept / major / user');
+  }
+  if (!VALID_QUOTA_PERIODS.has(input.period)) {
+    throw new Error('无效的额度刷新周期 period，仅支持 daily / weekly / monthly');
+  }
+  const scopeType = input.scopeType;
   const scopeId = scopeType === 'campus' ? 'all' : String(input.scopeId || '').trim();
   if (!scopeId) throw new Error('请指定额度策略适用对象 ID');
-  const period = VALID_QUOTA_PERIODS.has(input.period) ? input.period : 'monthly';
-  const tokenLimit = Math.max(0, Math.floor(Number(input.tokenLimit) || 0));
-  const warnRatio = Math.max(0.1, Math.min(1, Number(input.warnRatio ?? 0.8) || 0.8));
+  const period = input.period;
+  const rawLimit = Number(input.tokenLimit);
+  if (!Number.isFinite(rawLimit) || rawLimit < 0 || rawLimit > MAX_TOKEN_LIMIT_CAP) {
+    throw new Error(`tokenLimit 必须为 0 至 ${MAX_TOKEN_LIMIT_CAP.toLocaleString()} 之间的有效数值`);
+  }
+  const tokenLimit = Math.floor(rawLimit);
+  const rawWarn = input.warnRatio === undefined ? 0.8 : Number(input.warnRatio);
+  if (!Number.isFinite(rawWarn) || rawWarn < 0.1 || rawWarn > 1) {
+    throw new Error('warnRatio 必须为 0.1 至 1.0 之间的有效数值');
+  }
+  const warnRatio = rawWarn;
   const enabled = input.enabled !== false ? 1 : 0;
   const now = new Date().toISOString();
 
@@ -1205,8 +1340,12 @@ export function recordTokenUsageLedger(
     completionTokens: number;
   }
 ): TokenUsageLedgerItemDTO {
-  const promptTokens = Math.max(0, Math.floor(Number(input.promptTokens) || 0));
-  const completionTokens = Math.max(0, Math.floor(Number(input.completionTokens) || 0));
+  const rawPrompt = Number(input.promptTokens);
+  const rawCompletion = Number(input.completionTokens);
+  const promptTokens = Number.isFinite(rawPrompt) ? Math.max(0, Math.min(1_000_000_000, Math.floor(rawPrompt))) : 0;
+  const completionTokens = Number.isFinite(rawCompletion)
+    ? Math.max(0, Math.min(1_000_000_000, Math.floor(rawCompletion)))
+    : 0;
   const totalTokens = promptTokens + completionTokens;
   const org = getUserOrgContext(appDb, input.tenantId, input.userId);
   const deptId = input.deptId ?? org.primaryDeptId;
@@ -1278,7 +1417,8 @@ export function listTokenUsageLedger(
   tenantId: string,
   opts?: { deptId?: string; userId?: string; limit?: number }
 ): TokenUsageLedgerItemDTO[] {
-  const limit = Math.max(1, Math.min(200, Number(opts?.limit ?? 50)));
+  const rawLimit = Number(opts?.limit ?? 50);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
   const clauses = ['l.tenant_id = ?'];
   const params: Array<string | number> = [tenantId];
   if (opts?.deptId) {
@@ -1596,7 +1736,8 @@ export function listAiAuditLogs(
   tenantId: string,
   opts?: { action?: string; deptId?: string; limit?: number }
 ): AiAuditLogDTO[] {
-  const limit = Math.max(1, Math.min(200, Number(opts?.limit ?? 60)));
+  const rawLimit = Number(opts?.limit ?? 60);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 60;
   const clauses = ['tenant_id = ?'];
   const params: Array<string | number> = [tenantId];
   if (opts?.action) {

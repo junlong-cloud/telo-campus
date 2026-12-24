@@ -14,6 +14,11 @@
    - **高校 Bot 编排框架与资产分发真生效**：`Telo Bot` 提示词内置分步调研/摘要瘦身/`modelTier` 分级路由（36 步上限），`teaching-expert` 挂载 `campus-bk-research`（28 步上限，总管派活自动启用），内置首推「职业本科专业调研与人培编审团（`renpei-research-team`）」；后台「资产统一分发」已在技能/助手运行时按全校/院系/专业生效；
    - **全入口统一控额与记账**：网页频道（`channels`）、直接会话（`sessions`）与开放任务 API（`/api/v1/tasks`）全部接入统一 Token 额度池（超限返回 429 + 写审计）与 `token_usage_ledger` 消费账本；
    - **前端共享范围与联调脚本**：新建/编辑项目与连接器弹窗均支持直接选择「个人私有 / 本专业教研室共享 / 本院系共享 / 全校共享」，并提供 `npm run smoke:campus` 3 分钟若依联调脚本。
+3. **Track B 职业本科调研报告 Bot 模式 + Skill 盲测飞轮升级（`feat/track-b-survey-bot-loop`）**：
+   - **Runtime / Harness 升级**：`buildCompactDelegationDigest` 升级为关键事实保真压缩（55% 瘦身同时 100% 保留文号/OSTA编码/量化红线/待补缺口）；总管 `ask_clarification` 确认节点自动触发 `resetPhaseBudget` 并同步 `project-context.md`；修复同轮顺序委派同一专家写不同 `.md` 文件的 `already_delivered` 误拦截；`assessDelegationQuality` 扩展 `.md` / `.json` 缺件拦截；
+   - **Bot 与 Skill 升级**：`BUILTIN_PROMPT_VERSION` 升至 18，为 `telo-bot`/`researcher` 补齐 `campus-bk-research` 协同规范；`campus-bk-research/SKILL.md`（1,590 字 ≤ 1,850 红线）配套升级 `01-三批附件分步调研规程.md` 并新增 `02-职业本科调研报告成稿与红队核验规范.md`；
+   - **Word 排版引擎升级**：修复 `office-engine.ts` 与 `harness.ts` 对 GFM 单短横 `:-:` 居中表的解析缺陷，新增居中加粗表题 `keepNext` 防孤立、`【待学校补充/待联网核验】` 琥珀色醒目高亮、宽表列宽优化、H1–H3 三级目录、章前自动分页与中文首行缩进；
+   - **评测与战报**：新增 `apps/server/src/survey-bot-eval.ts`（`npm run eval:survey-bot`）与三轮盲测战报 `docs/reviews/survey-bot-blind-eval-report.md`（8 维盲测分从 V1 `63.5` 跃升至 V3 `95.5`，7 维内容排版分 `85.5/90`）。
 
 ## 二、团队接手下一步建议（含当前 MySQL 边界说明）
 

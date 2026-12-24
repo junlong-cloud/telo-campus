@@ -13,29 +13,32 @@ import {
 } from '@earendil-works/pi-ai';
 import { streamSimple as streamOpenAICompletions } from '@earendil-works/pi-ai/api/openai-completions';
 import { streamSimple as streamAnthropicMessages } from '@earendil-works/pi-ai/api/anthropic-messages';
-import type {
-  AgentRunDTO,
-  BotDTO,
-  ChannelAttachmentDTO,
-  ClarityQuestionDTO,
-  ClarityRequestDTO,
-  DelegateTraceItemDTO,
-  EnhancePromptResponse,
-  KbToolCitationDTO,
-  MessageDTO,
-  PermissionPolicy,
-  ResolveClarityRequest,
-  RunMode,
-  SkillTelemetryTriggerMode,
-  ThinkingLevel,
-  TokenStatsDTO,
-  ToolApprovalDTO,
-  ToolEventDTO,
-  UserDTO
+import {
+  deriveDelegationTaskTitle,
+  type AgentRunDTO,
+  type BotDTO,
+  type ChannelAttachmentDTO,
+  type ClarityQuestionDTO,
+  type ClarityRequestDTO,
+  type DelegateTraceItemDTO,
+  type EnhancePromptResponse,
+  type KbToolCitationDTO,
+  type MessageDTO,
+  type PermissionPolicy,
+  type ResolveClarityRequest,
+  type RunMode,
+  type SkillTelemetryTriggerMode,
+  type ThinkingLevel,
+  type TokenStatsDTO,
+  type ToolApprovalDTO,
+  type ToolEventDTO,
+  type UserDTO
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
 import {
+  canUserIdAccessProject,
+  canUserIdManageProject,
   getProjectWorkspaceDir,
   listProjectFilesForUser,
   readProjectFileBufferByNameForUser,
@@ -101,7 +104,13 @@ import {
   type HarnessBudgetConfig
 } from './harness.js';
 import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser } from './bots.js';
-import { buildTeloChiefTools, ensureBotDmChannel } from './telo-chief-tools.js';
+import {
+  buildTeloChiefTools,
+  ensureBotDmChannel,
+  finishDelegationStep,
+  recordDelegationStepStart,
+  resolveDelegationScopeFromSessionKey
+} from './telo-chief-tools.js';
 import type { BrowserEngineManager } from './browser-engine.js';
 import {
   detectPythonRuntime,
@@ -285,6 +294,7 @@ export interface SessionRunOutcome {
   validatorReport: string;
   reworkCount?: number;
   errorCode?: string;
+  errorMessage?: string;
 }
 
 interface PendingApprovalEntry {
@@ -1070,6 +1080,70 @@ function createMockPiStreamFn(availableToolNames: Set<string>): StreamFn {
         stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: tc, partial });
         stream.push({ type: 'done', reason: 'toolUse', message: partial });
         stream.end(partial);
+        return;
+      }
+
+      // v0.19 deterministic mock probe: specialist delegation step fails on first try, succeeds on single-step retry
+      if (userText.includes('__DELEGATE_STEP_FAIL__') && availableToolNames.has('delegate_to_bot')) {
+        const tc = {
+          type: 'toolCall' as const,
+          id: `tc_del_stepfail_${Date.now()}`,
+          name: 'delegate_to_bot',
+          arguments: {
+            targetBot: 'teaching-expert',
+            task: '起草第 1 批国标与专业简介对照附件（__SUB_STEP_FAIL_ONCE__）',
+            doneMeans: '产出 A1-国标对照重试件.md 并给出核心结论'
+          }
+        };
+        const partial: AssistantMessage = { ...baseMsg, content: [tc], stopReason: 'toolUse' };
+        stream.push({ type: 'start', partial });
+        stream.push({ type: 'toolcall_start', contentIndex: 0, partial });
+        stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: tc, partial });
+        stream.push({ type: 'done', reason: 'toolUse', message: partial });
+        stream.end(partial);
+        return;
+      }
+      if (userText.includes('__SUB_STEP_FAIL_ONCE__') && !userText.includes('单步重试')) {
+        const errMsg: AssistantMessage = {
+          ...baseMsg,
+          stopReason: 'error',
+          errorMessage: '上游模型接口临时超时（模拟单步委派失败）'
+        };
+        stream.push({ type: 'error', reason: 'error', error: errMsg });
+        stream.end(errMsg);
+        return;
+      }
+      if (userText.includes('__SUB_STEP_FAIL_ONCE__') && userText.includes('单步重试')) {
+        if (availableToolNames.has('write_project_file')) {
+          const tc = {
+            type: 'toolCall' as const,
+            id: `tc_stepretry_ok_${Date.now()}`,
+            name: 'write_project_file',
+            arguments: {
+              name: 'attachments/A1-国标对照重试件.md',
+              content: '# A1 国家标准与专业简介对照\n\n- 专业代码：280102\n- 实践学时占比：>=50%\n- 状态：单步重试已补齐完成。\n'
+            }
+          };
+          const partial: AssistantMessage = { ...baseMsg, content: [tc], stopReason: 'toolUse' };
+          stream.push({ type: 'start', partial });
+          stream.push({ type: 'toolcall_start', contentIndex: 0, partial });
+          stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: tc, partial });
+          stream.push({ type: 'done', reason: 'toolUse', message: partial });
+          stream.end(partial);
+          return;
+        }
+        const okText = '单步重试已完成，已补齐第 1 批国家标准与专业简介对照结论。';
+        const finalMsg: AssistantMessage = {
+          ...baseMsg,
+          content: [{ type: 'text', text: okText }],
+          stopReason: 'stop'
+        };
+        stream.push({ type: 'start', partial: finalMsg });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: finalMsg });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: okText, partial: finalMsg });
+        stream.push({ type: 'text_end', contentIndex: 0, content: okText, partial: finalMsg });
+        stream.push({ type: 'done', reason: 'stop', message: finalMsg });
+        stream.end(finalMsg);
         return;
       }
 
@@ -2095,6 +2169,7 @@ export class PiRuntimeManager {
   private buildWorkspaceTools(opts: {
     user: UserDTO;
     sessionId: string;
+    parentRunId: string;
     sourceType: AgentRunDTO['sourceType'];
     sourceTitle: string;
     projectId: string | null;
@@ -2124,6 +2199,7 @@ export class PiRuntimeManager {
     const {
       user,
       sessionId,
+      parentRunId,
       sourceType,
       sourceTitle,
       projectId,
@@ -2842,11 +2918,28 @@ export class PiRuntimeManager {
               skipped: false
             });
           } else {
+            // Reset coordinator stage active timeout & extend turn headroom after human confirmation checkpoint
+            guard.resetPhaseBudget(`clarity_${cleanTitle.slice(0, 24) || 'confirmed'}`);
             turnConfirmedClarities.push({
               botName: bot?.name || 'Telo Bot',
               title: cleanTitle,
               summary: compactSummary
             });
+            if (projectId) {
+              try {
+                upsertProjectContextEntries(this.appDb, user.tenantId, user.id, projectId, {
+                  section: 'decisions',
+                  entries: [`${cleanTitle}：${compactSummary}`],
+                  updaterName: bot?.name || 'Telo Bot',
+                  sourceType: artifactSourceMeta.sourceType,
+                  sourceId: artifactSourceMeta.sourceId,
+                  sourceTitle: artifactSourceMeta.sourceTitle
+                });
+                emit('project_files_changed', { projectId, fileName: 'project-context.md' });
+              } catch {
+                // non-fatal best-effort sync
+              }
+            }
             onClarityResolvedTextNote?.(confirmNote);
           }
           return {
@@ -3099,14 +3192,27 @@ export class PiRuntimeManager {
             }
             const prevDelivered = deliveredByBotId.get(target.id);
             if (prevDelivered && prevDelivered.files.length > 0) {
-              const reqText = `${String(params.task || '')} ${String(params.doneMeans || '')}`.toLowerCase();
+              const rawReqText = `${String(params.task || '')} ${String(params.doneMeans || '')}`;
+              const reqText = rawReqText.toLowerCase();
               const requestedOfficeExts = Array.from(
                 new Set(
                   (reqText.match(/\.(docx|xlsx|pptx|pdf)\b/g) || []).map((e) => e.slice(1))
                 )
               );
               const missingRequestedExt = requestedOfficeExts.some((ext) => !prevDelivered.exts.has(ext));
-              if (!missingRequestedExt) {
+              // Allow sequential delegation to the same specialist when explicitly targeting a distinct new filename (e.g. A3-*.md after A2-*.md)
+              const prevFileLowerSet = new Set(prevDelivered.files.map((f) => f.toLowerCase()));
+              const explicitRequestedFiles = Array.from(
+                new Set(
+                  (
+                    rawReqText.match(
+                      /[\w\u4e00-\u9fa5-]+(?:\.[\w\u4e00-\u9fa5-]+)*\.(?:md|json|csv|docx|xlsx|pptx|pdf|html)\b/gi
+                    ) || []
+                  ).map((f) => f.toLowerCase())
+                )
+              );
+              const requestsDistinctNewFile = explicitRequestedFiles.some((f) => !prevFileLowerSet.has(f));
+              if (!missingRequestedExt && !requestsDistinctNewFile) {
                 return {
                   content: [
                     {
@@ -3294,11 +3400,38 @@ export class PiRuntimeManager {
 
             const subStart = Date.now();
             const subSessionId = newId('sub');
+            const stepId = newId('dstep');
+            const taskTitle = deriveDelegationTaskTitle(taskText, target.name);
+            const scopeInfo = resolveDelegationScopeFromSessionKey(rootSourceType, sessionId);
+            const doneMeansText = String(params.doneMeans || '').trim();
+            recordDelegationStepStart(this.appDb, {
+              stepId,
+              tenantId: user.tenantId,
+              userId: user.id,
+              scopeType: scopeInfo.scopeType,
+              scopeId: scopeInfo.scopeId,
+              parentRunId,
+              targetBot: target.slug,
+              targetBotId: target.id,
+              targetBotName: target.name,
+              avatarStyle: target.avatarStyle,
+              taskPrompt: taskText,
+              taskTitle,
+              doneMeans: doneMeansText,
+              projectId: targetProjectId,
+              targetChannelId: targetChannelId || null,
+              targetChannelName: targetChannelName || null,
+              modelTier: resolvedModelTier,
+              compactReturn: params.compactReturn
+            });
             emit('delegate_start', {
+              stepId,
               botId: target.id,
+              targetBot: target.slug,
               botName: target.name,
               avatarStyle: target.avatarStyle,
               task: taskText.slice(0, 140),
+              taskTitle,
               channelId: targetChannelId,
               channelName: targetChannelName
             });
@@ -3311,7 +3444,6 @@ export class PiRuntimeManager {
                   ? '\n如果遇到简报中未明确、且会直接影响成品方向的关键专业前提，可调用 ask_clarification 发起结构化确认（卡片会自动呈现在 Telo Bot 对话中，用户确认后你会立刻继续推进）；若简报已给出明确前提则直接执行，不要重复发问。'
                   : '\n当前处于非交互式外部消息/定时通道，如信息不完整请基于合理默认假设直接推进并在文中标明【待补充】。')
             ];
-            const doneMeansText = String(params.doneMeans || '').trim();
             if (doneMeansText) {
               subContextParts.push(`## 总管验收标准（done-means，完工前必须逐项自检满足）\n${doneMeansText}`);
             }
@@ -3488,6 +3620,9 @@ export class PiRuntimeManager {
               });
 
               const finalSubOutcome = subOutcome;
+              if (finalSubOutcome.errorCode || finalSubOutcome.errorMessage) {
+                throw new Error(finalSubOutcome.errorMessage || `委派执行未完成（${finalSubOutcome.errorCode}）`);
+              }
               const reworkCount = finalSubOutcome.reworkCount || 0;
               const cleanSubContent = finalSubOutcome.content
                 .replace(
@@ -3559,20 +3694,36 @@ export class PiRuntimeManager {
                 });
               }
 
+              const compactSummary = cleanSubContent
+                .replace(/\*\*(.+?)\*\*/g, '$1')
+                .replace(/`([^`]+)`/g, '$1')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 180);
+
+              finishDelegationStep(this.appDb, stepId, {
+                status: 'completed',
+                durationMs,
+                compactSummary,
+                attachments: finalSubOutcome.attachments,
+                retryable: false
+              });
+
               const trace: DelegateTraceItemDTO = {
                 runId: finalSubOutcome.runId,
+                stepId,
                 botId: target.id,
+                targetBot: target.slug,
                 botName: target.name,
                 avatarStyle: target.avatarStyle,
                 task: taskText.slice(0, 140),
+                taskTitle,
                 status: 'done',
                 durationMs,
-                summary: cleanSubContent
-                  .replace(/\*\*(.+?)\*\*/g, '$1')
-                  .replace(/`([^`]+)`/g, '$1')
-                  .replace(/\s+/g, ' ')
-                  .trim()
-                  .slice(0, 180),
+                summary: compactSummary,
+                compactSummary,
+                retryable: false,
+                retryCount: 0,
                 validatorStatus: reworkCount > 0
                   ? 'repaired'
                   : finalSubOutcome.validatorReport
@@ -3661,23 +3812,35 @@ export class PiRuntimeManager {
                   .run(`${target.name} 执行遇到异常`, errNow, errNow, targetChannelId);
                 emit('workspace_updated', { scopes: ['channels'], action: 'delegate_failed', channelId: targetChannelId });
               }
+              finishDelegationStep(this.appDb, stepId, {
+                status: 'failed',
+                durationMs,
+                error: errMsg,
+                retryable: true
+              });
               const trace: DelegateTraceItemDTO = {
                 runId: newId('run'),
+                stepId,
                 botId: target.id,
+                targetBot: target.slug,
                 botName: target.name,
                 avatarStyle: target.avatarStyle,
                 task: taskText.slice(0, 140),
+                taskTitle,
                 status: 'error',
                 durationMs,
                 summary: errMsg,
+                error: errMsg,
+                retryable: true,
+                retryCount: 0,
                 channelId: targetChannelId || undefined,
                 channelName: targetChannelName || undefined
               };
               delegateTraces.push(trace);
               emit('delegate_end', trace);
               return {
-                content: [{ type: 'text', text: `委派给 ${target.name} 执行失败：${errMsg}` }],
-                details: { trace, channelId: targetChannelId },
+                content: [{ type: 'text', text: `委派给 ${target.name} 执行失败（步骤 ID: ${stepId}，支持在界面点击「仅重试这一步」单独重跑）：${errMsg}` }],
+                details: { trace, stepId, retryable: true, channelId: targetChannelId },
                 isError: true
               };
             }
@@ -3895,6 +4058,13 @@ export class PiRuntimeManager {
           additionalProperties: false
         },
         execute: async (_id, params: { name: string; content: string }) => {
+          if (!canUserIdManageProject(this.appDb, user.tenantId, user.id, projectId)) {
+            return {
+              content: [{ type: 'text', text: '无权向他人只读共享项目写入文件，请先复制至自己的项目空间。' }],
+              details: {},
+              isError: true
+            };
+          }
           const saved = upsertProjectFileForUser(
             this.appDb,
             user.tenantId,
@@ -4819,13 +4989,21 @@ export class PiRuntimeManager {
               };
             }
             const format = lowerName.endsWith('.pptx') ? 'pptx' : 'docx';
+            const canWriteProject = Boolean(canUserIdManageProject(this.appDb, user.tenantId, user.id, projectId));
+            if (params.autoRepair && !canWriteProject) {
+              return {
+                content: [{ type: 'text', text: '无权对他人只读共享项目中的成品执行自动修复写回，请先复制至自己的项目空间或以 autoRepair=false 仅做只读质检。' }],
+                details: {},
+                isError: true
+              };
+            }
             const checked = await inspectAndAutoRepairDeliverable(found.buffer, {
               format,
               fileName: found.file.name,
-              autoRepair: Boolean(params.autoRepair),
+              autoRepair: Boolean(params.autoRepair) && canWriteProject,
               enableVisualRender: params.enableVisualRender !== false
             });
-            if (checked.report.autoRepair?.applied) {
+            if (checked.report.autoRepair?.applied && canWriteProject) {
               upsertProjectFileForUser(
                 this.appDb,
                 user.tenantId,
@@ -5649,7 +5827,11 @@ export class PiRuntimeManager {
         ? 'off'
         : rawThinking;
     const effectiveSkipPersonalMemory = skipPersonalMemory || delegateDepth > 0;
-    const effectiveProjectId = projectId || bot?.defaultProjectId || null;
+    const rawProjectId = projectId || bot?.defaultProjectId || null;
+    const effectiveProjectId =
+      rawProjectId && canUserIdAccessProject(this.appDb, user.tenantId, user.id, rawProjectId)
+        ? rawProjectId
+        : null;
     const effectiveKbIds = Array.from(new Set([...selectedKbIds, ...(bot?.kbIds || [])]));
 
     const runId = createAgentRun(this.appDb, {
@@ -5867,7 +6049,13 @@ export class PiRuntimeManager {
 
     // v0.15.0: Built-in Bots use the unified 3-layer progressive skill system (retiring the broken dual-track roleAssetSlug loader);
     // standalone sessions without a Bot retain selectedExpertId support.
-    const expertCtx = !bot && selectedExpertId ? loadExpertPromptContext(this.appDb.repoRoot, selectedExpertId) : null;
+    const govForExpert = user.role === 'admin' ? null : getTenantGovernance(this.appDb, user.tenantId);
+    const expertAllowed =
+      !selectedExpertId ||
+      user.role === 'admin' ||
+      !govForExpert?.disabledExpertIds.includes(selectedExpertId);
+    const expertCtx =
+      !bot && selectedExpertId && expertAllowed ? loadExpertPromptContext(this.appDb.repoRoot, selectedExpertId) : null;
     const activeValidatorName = bot?.validatorName || null;
 
     // v0.10.0: All bots and sessions inherit all enabled general cross-cutting skills by default,
@@ -6068,6 +6256,7 @@ export class PiRuntimeManager {
     const tools = this.buildWorkspaceTools({
       user,
       sessionId,
+      parentRunId: runId,
       sourceType,
       sourceTitle,
       projectId: effectiveProjectId,
@@ -6683,7 +6872,8 @@ export class PiRuntimeManager {
       attachments,
       harnessEvents: guard.harnessEvents,
       validatorReport,
-      ...(warmReworkCount > 0 ? { reworkCount: warmReworkCount } : {})
+      ...(warmReworkCount > 0 ? { reworkCount: warmReworkCount } : {}),
+      ...(finalStatus === 'error' && runError ? { errorCode: 'agent_error', errorMessage: runError } : {})
     };
   }
 

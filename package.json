@@ -16,8 +16,10 @@
     "typecheck": "npm --workspace=@teachcub/shared run typecheck && npm --workspace=@teachcub/server run typecheck && npm --workspace=@teachcub/web run typecheck",
     "test": "npm --workspace=@teachcub/server run test",
     "test:e2e": "node scripts/e2e-regression.mjs",
+    "test:e2e:campus": "node scripts/e2e-campus.mjs",
     "eval": "npm --workspace=@teachcub/server run eval",
     "eval:biz": "npm --workspace=@teachcub/server run eval:biz",
+    "eval:survey-bot": "npm --workspace=@teachcub/server run eval:survey-bot",
     "db:init-mysql": "node scripts/init-mysql.mjs",
     "smoke:campus": "node scripts/smoke-campus-api.mjs"
   },

@@ -42,6 +42,9 @@ const DOC_COLOR_ZEBRA = 'FAFBFD';
 const DOC_COLOR_TOTAL_FILL = 'F4EFE2';
 const DOC_COLOR_QUOTE_FILL = 'FAF8F2';
 const DOC_COLOR_CODE_FILL = 'F5F7FA';
+const DOC_COLOR_GAP_TEXT = 'B45309';
+const DOC_COLOR_GAP_FILL = 'FEF3C7';
+const DOC_COLOR_BK_HIGHLIGHT = 'EFF6FF';
 const DOC_CONTENT_WIDTH_TWIPS = 9026; // A4 (11906) - 2 * 1440 (1 inch margins)
 
 export interface ProDocxOptions {
@@ -101,8 +104,9 @@ function parseInlineRuns(
   const size = base.size ?? 21; // 10.5pt
   const color = base.color ?? DOC_COLOR_TEXT;
 
-  // Match **bold**, *italic*, `code`, or [label](url)
-  const tokenRe = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  // Match **bold**, *italic*, `code`, [label](url), or 【待...】 gap callout markers
+  const tokenRe =
+    /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|【待(?:学校|实地|校本|联网)?(?:补充|核实|核验|调研|确认|完善)[^】]{0,90}】)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -120,7 +124,18 @@ function parseInlineRuns(
       );
     }
     const token = match[0];
-    if (token.startsWith('**') && token.endsWith('**')) {
+    if (token.startsWith('【待') && token.endsWith('】')) {
+      runs.push(
+        new TextRun({
+          text: token,
+          size,
+          color: DOC_COLOR_GAP_TEXT,
+          bold: true,
+          font: makeFont(),
+          shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_GAP_FILL }
+        })
+      );
+    } else if (token.startsWith('**') && token.endsWith('**')) {
       runs.push(
         new TextRun({
           text: token.slice(2, -2),
@@ -200,7 +215,7 @@ function isTableSeparatorLine(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed.includes('|')) return false;
   const cells = splitTableRow(trimmed);
-  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c.trim()));
+  return cells.length >= 2 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim()));
 }
 
 function splitTableRow(line: string): string[] {
@@ -305,20 +320,25 @@ function buildStyledDocxTable(
   const paddedHeaders = Array.from({ length: colCount }, (_, i) => headers[i] ?? '');
   const paddedRows = rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ''));
 
-  // Compute proportional column widths in twips
+  // Compute proportional column widths in twips with balanced wide-column headroom for analytical tables
   const colWeights = Array.from({ length: colCount }, (_, ci) => {
     let maxW = Math.max(4, visualTextWidth(paddedHeaders[ci] || ''));
-    for (const r of paddedRows.slice(0, 60)) {
+    let sumW = 0;
+    const sampleRows = paddedRows.slice(0, 60);
+    for (const r of sampleRows) {
       const w = visualTextWidth((r[ci] || '').replace(/\*\*/g, ''));
       if (w > maxW) maxW = w;
+      sumW += w;
     }
-    return Math.min(40, Math.max(6, maxW));
+    const avgW = sampleRows.length > 0 ? sumW / sampleRows.length : maxW;
+    const blended = Math.round(maxW * 0.65 + avgW * 0.35);
+    return Math.min(72, Math.max(6, blended));
   });
   const totalWeight = colWeights.reduce((a, b) => a + b, 0) || colCount;
-  const minColTwips = Math.min(850, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
+  const minColTwips = Math.min(720, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
   const rawWidths = colWeights.map((w) => Math.max(minColTwips, Math.floor((w / totalWeight) * DOC_CONTENT_WIDTH_TWIPS)));
   const rawSum = rawWidths.reduce((a, b) => a + b, 0);
-  const colWidths = rawWidths.map((w) => Math.max(600, Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS)));
+  const colWidths = rawWidths.map((w) => Math.max(540, Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS)));
   // Adjust rounding difference onto widest column
   const diff = DOC_CONTENT_WIDTH_TWIPS - colWidths.reduce((a, b) => a + b, 0);
   if (colWidths.length > 0 && diff !== 0) {
@@ -371,7 +391,14 @@ function buildStyledDocxTable(
   const bodyRows = paddedRows.map((row, ri) => {
     const firstCell = (row[0] || '').replace(/\*\*/g, '').trim();
     const isTotalRow = /^(合计|总计|小计|汇总|总学时|总学分)/.test(firstCell);
-    const fill = isTotalRow ? DOC_COLOR_TOTAL_FILL : ri % 2 === 1 ? DOC_COLOR_ZEBRA : 'FFFFFF';
+    const isBkFocusRow = !isTotalRow && row.some((c) => /职业本科[^，。；]{0,12}\*|\*（职业本科）/.test(c || ''));
+    const fill = isTotalRow
+      ? DOC_COLOR_TOTAL_FILL
+      : isBkFocusRow
+        ? DOC_COLOR_BK_HIGHLIGHT
+        : ri % 2 === 1
+          ? DOC_COLOR_ZEBRA
+          : 'FFFFFF';
     const isLast = ri === paddedRows.length - 1;
 
     return new TableRow({
@@ -427,7 +454,7 @@ function extractOutlineHeadings(markdownBody: string): Array<{ level: number; te
       continue;
     }
     if (inCode) continue;
-    const m = /^(#{1,2})\s+(.+)$/.exec(raw.trim());
+    const m = /^(#{1,3})\s+(.+)$/.exec(raw.trim());
     if (m) {
       out.push({
         level: m[1]!.length,
@@ -440,11 +467,12 @@ function extractOutlineHeadings(markdownBody: string): Array<{ level: number; te
 
 function parseMarkdownToDocxChildren(
   markdownBody: string,
-  opts: { projectDir?: string; allowImages: boolean }
+  opts: { projectDir?: string; allowImages: boolean; formalChineseIndent?: boolean }
 ): Array<Paragraph | Table> {
   const lines = cleanText(markdownBody).replace(/\r\n/g, '\n').split('\n');
   const children: Array<Paragraph | Table> = [];
   let i = 0;
+  let seenFirstMajorPart = false;
 
   while (i < lines.length) {
     const line = lines[i]!;
@@ -595,10 +623,14 @@ function parseMarkdownToDocxChildren(
                   ? HeadingLevel.HEADING_5
                   : HeadingLevel.HEADING_6;
       const size = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
+      const isMajorPart = level === 1 && /^(?:第[一二三四五六七八九十]+部分|附\s*录)/.test(headingText);
+      const shouldPageBreakBefore = isMajorPart && seenFirstMajorPart;
+      if (isMajorPart) seenFirstMajorPart = true;
       children.push(
         new Paragraph({
           heading: levelEnum,
           keepNext: true,
+          pageBreakBefore: shouldPageBreakBefore,
           spacing: { before: level === 1 ? 260 : level === 2 ? 200 : 140, after: level <= 2 ? 120 : 80, line: 280 },
           border:
             level === 1
@@ -688,10 +720,51 @@ function parseMarkdownToDocxChildren(
       continue;
     }
 
-    // Normal paragraph
+    // Table caption (e.g. "表3-2-1 ...", "表A1-1 ..." or "**表3-2-1 ...**") bound cleanly to following table via keepNext
+    const plainCaption = trimmed.replace(/^\*\*|\*\*$/g, '').trim();
+    if (/^表\s*[A-Za-z0-9一二三四五六七八九十]+[-－—.A-Za-z0-9]*\s+\S+/.test(plainCaption) && plainCaption.length <= 90) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          keepNext: true,
+          spacing: { before: 140, after: 60, line: 260 },
+          children: parseInlineRuns(plainCaption, {
+            size: 20,
+            color: DOC_COLOR_PRIMARY,
+            bold: true
+          })
+        })
+      );
+      i++;
+      continue;
+    }
+
+    // Standalone Figure caption (e.g. "图3-1-1 ...", "图A1-1 ...")
+    if (/^图\s*[A-Za-z0-9一二三四五六七八九十]+[-－—.A-Za-z0-9]*\s+\S+/.test(plainCaption) && plainCaption.length <= 90) {
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 40, after: 120, line: 260 },
+          children: parseInlineRuns(plainCaption, {
+            size: 18,
+            color: DOC_COLOR_MUTED,
+            bold: false
+          })
+        })
+      );
+      i++;
+      continue;
+    }
+
+    // Normal paragraph (apply formal 2-char Chinese first-line indent on narrative paragraphs in formal reports)
+    const applyIndent =
+      Boolean(opts.formalChineseIndent) &&
+      trimmed.length >= 42 &&
+      !/^(?:备注|注[:：]|说明[:：]|来源[:：]|数据来源[:：]|□|☐|①|②|③|④|\*\*[^*]+[:：])/.test(trimmed);
     children.push(
       new Paragraph({
         spacing: { before: 40, after: 110, line: 324 },
+        indent: applyIndent ? { firstLine: 420 } : undefined,
         children: parseInlineRuns(trimmed, { size: 21, color: DOC_COLOR_TEXT })
       })
     );
@@ -817,7 +890,8 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
   const useTemplate = Boolean(opts.templateBuffer && opts.templateBuffer.length > 0);
   const bodyBlocks = parseMarkdownToDocxChildren(markdownBody, {
     projectDir: opts.projectDir,
-    allowImages: !useTemplate
+    allowImages: !useTemplate,
+    formalChineseIndent: Boolean(opts.includeCover)
   });
   const hasBodyBlocks = bodyBlocks.length > 0;
   const children: Array<Paragraph | Table> = [];
@@ -970,17 +1044,20 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
           ]
         })
       );
-      for (const h of outlineHeadings.slice(0, 40)) {
+      for (const h of outlineHeadings.slice(0, 72)) {
+        const prefix = h.level === 1 ? '▪ ' : h.level === 2 ? '· ' : '  ◦ ';
+        const leftIndent = h.level === 1 ? 0 : h.level === 2 ? 320 : 620;
+        const fSize = h.level === 1 ? 21 : h.level === 2 ? 19 : 18;
         children.push(
           new Paragraph({
-            spacing: { before: h.level === 1 ? 70 : 30, after: 40 },
-            indent: { left: h.level === 1 ? 0 : 360 },
+            spacing: { before: h.level === 1 ? 75 : 26, after: 34 },
+            indent: { left: leftIndent },
             children: [
               new TextRun({
-                text: h.level === 1 ? `▪ ${h.text}` : `· ${h.text}`,
-                size: h.level === 1 ? 21 : 19,
+                text: `${prefix}${h.text}`,
+                size: fSize,
                 bold: h.level === 1,
-                color: h.level === 1 ? DOC_COLOR_PRIMARY : DOC_COLOR_MUTED,
+                color: h.level === 1 ? DOC_COLOR_PRIMARY : h.level === 2 ? DOC_COLOR_TEXT : DOC_COLOR_MUTED,
                 font: makeFont()
               })
             ]

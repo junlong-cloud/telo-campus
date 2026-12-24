@@ -19,6 +19,21 @@ import type { AuthedRequest } from './auth.js';
 import { maskApiKey, newId } from './crypto.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 import type { WeChatILinkManager } from './wechat-ilink.js';
+import { canUserIdAccessProject } from './files.js';
+import { getAccessibleBotForUser } from './bots.js';
+import {
+  recordAiAuditLog,
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  tryReserveTokenQuotaForUser
+} from './campus-org.js';
+import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync } from './ssrf.js';
+
+function timingSafeTokenMatch(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 
 const VALID_PLATFORMS = new Set<ImPlatform>(['wechat', 'dingtalk', 'feishu', 'wecom', 'qq']);
 const ACTIVE_IM_PLATFORMS = new Set<ImPlatform>(['wechat']);
@@ -295,21 +310,26 @@ async function sendOutboundWebhook(
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const resp = await fetch(targetUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
-    clearTimeout(timer);
+    const resp = await fetchWithSsrfGuard(
+      targetUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      },
+      {
+        allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+        allowLoopback: false,
+        maxRedirects: 0,
+        timeoutMs: 6000
+      }
+    );
     if (resp.ok) {
       return { ok: true, detail: `已成功推送到外部渠道（HTTP ${resp.status}）` };
     }
     return { ok: false, detail: `外部渠道返回 HTTP ${resp.status}` };
   } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : '推送请求失败' };
+    return { ok: false, detail: sanitizeErrorMessage(err, 160) };
   }
 }
 
@@ -436,10 +456,10 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
   router.post('/im/webhook/:botId/:webhookToken', async (req, res) => {
     const { botId, webhookToken } = req.params;
     const row = appDb.db
-      .prepare('SELECT * FROM im_bots WHERE id = ? AND webhook_token = ?')
-      .get(botId, webhookToken) as ImBotRow | undefined;
+      .prepare('SELECT * FROM im_bots WHERE id = ?')
+      .get(botId) as ImBotRow | undefined;
 
-    if (!row) {
+    if (!row || !timingSafeTokenMatch(String(webhookToken || ''), String(row.webhook_token || ''))) {
       res.status(404).json({ error: '无效的 IM 机器人回调地址或令牌' });
       return;
     }
@@ -463,9 +483,9 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       return;
     }
 
-    // Access mode allowlist check
+    // Access mode allowlist check (fail closed when allowlist mode has no entries)
     const allowlist = parseJsonStringArray(row.allowlist_json);
-    if (row.access_mode === 'allowlist' && allowlist.length > 0 && !allowlist.includes(sender)) {
+    if (row.access_mode === 'allowlist' && (allowlist.length === 0 || !allowlist.includes(sender))) {
       recordImLog(appDb, {
         tenantId: row.tenant_id,
         userId: row.user_id,
@@ -481,7 +501,7 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
     }
 
     const ownerRow = appDb.db
-      .prepare('SELECT id, tenant_id, username, display_name, role, auth_source, created_at FROM users WHERE id = ?')
+      .prepare('SELECT id, tenant_id, username, display_name, role, auth_source, disabled, created_at FROM users WHERE id = ?')
       .get(row.user_id) as
       | {
           id: string;
@@ -490,12 +510,13 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
           display_name: string;
           role: string;
           auth_source: string;
+          disabled?: number;
           created_at: string;
         }
       | undefined;
 
-    if (!ownerRow) {
-      res.status(404).json({ error: '机器人所属账号不存在' });
+    if (!ownerRow || ownerRow.disabled) {
+      res.status(403).json({ error: '机器人所属账号不存在或已被停用' });
       return;
     }
 
@@ -509,10 +530,30 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       createdAt: ownerRow.created_at
     };
 
+    const quota = tryReserveTokenQuotaForUser(appDb, ownerUser);
+    if (!quota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: ownerUser.tenantId,
+        userId: ownerUser.id,
+        actorName: ownerUser.displayName,
+        action: 'quota_blocked',
+        targetType: 'im_webhook',
+        targetId: row.id,
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（IM 回调）'
+      });
+      res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
+      return;
+    }
+
     const now = new Date().toISOString();
     const sessionId = newId('sess');
     const selectedKbIds = parseJsonStringArray(row.selected_kb_ids_json);
     const modelId = row.model || 'deepseek-flash';
+    const safeProjectId =
+      row.project_id && canUserIdAccessProject(appDb, ownerUser.tenantId, ownerUser.id, row.project_id)
+        ? row.project_id
+        : null;
 
     appDb.db
       .prepare(
@@ -523,7 +564,7 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         sessionId,
         row.tenant_id,
         row.user_id,
-        row.project_id,
+        safeProjectId,
         `[IM·${row.name}] ${text.slice(0, 22)}`,
         modelId,
         JSON.stringify(selectedKbIds),
@@ -543,7 +584,7 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       const outcome = await runtime.runSessionTurn({
         user: ownerUser,
         sessionId,
-        projectId: row.project_id,
+        projectId: safeProjectId,
         selectedExpertId: row.expert_id,
         selectedKbIds,
         mode: 'agent',
@@ -554,6 +595,18 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         userContent: text,
         emit: () => {}
       });
+
+      if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
+        recordTokenUsageLedger(appDb, {
+          tenantId: ownerUser.tenantId,
+          userId: ownerUser.id,
+          runId: outcome.runId || null,
+          source: 'im_webhook',
+          model: outcome.model || modelId,
+          promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
+          completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
+        });
+      }
 
       const doneAt = new Date().toISOString();
       appDb.db
@@ -599,7 +652,7 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         logId: log.id
       });
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : '执行对话失败';
+      const errMsg = sanitizeErrorMessage(err, 220);
       recordImLog(appDb, {
         tenantId: row.tenant_id,
         userId: row.user_id,
@@ -612,6 +665,8 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         sessionId
       });
       res.status(500).json({ error: errMsg });
+    } finally {
+      releaseTokenQuotaReservation(quota.reservationId);
     }
   });
 
@@ -673,6 +728,26 @@ export function createImRouter(
       webhookUrl: (body.webhookUrl || '').trim(),
       webhookSecret: (body.webhookSecret || '').trim()
     };
+    if (creds.webhookUrl) {
+      const urlCheck = validateUrlSync(creds.webhookUrl, {
+        allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+        allowLoopback: false
+      });
+      if (!urlCheck.ok) {
+        res.status(400).json({ error: `Webhook 地址不安全：${urlCheck.error}` });
+        return;
+      }
+    }
+    const reqProjectId = body.projectId ? String(body.projectId).trim() : null;
+    if (reqProjectId && !canUserIdAccessProject(appDb, user.tenantId, user.id, reqProjectId)) {
+      res.status(403).json({ error: '指定的项目空间不存在或无权绑定' });
+      return;
+    }
+    const reqExpertId = body.expertId ? String(body.expertId).trim() : null;
+    if (reqExpertId && reqExpertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, reqExpertId)) {
+      res.status(403).json({ error: '指定的数字助手不存在或无权绑定' });
+      return;
+    }
     const enabled = body.enabled !== false ? 1 : 0;
     const status =
       platform === 'wechat' && !creds.webhookUrl && !creds.appId ? 'pending_qr' : 'connected';
@@ -695,8 +770,8 @@ export function createImRouter(
         status,
         encryptCreds(appDb, creds),
         webhookToken,
-        body.projectId || null,
-        body.expertId || null,
+        reqProjectId,
+        reqExpertId,
         JSON.stringify(Array.isArray(body.selectedKbIds) ? body.selectedKbIds : []),
         (body.model || 'deepseek-flash').trim(),
         accessMode,
@@ -732,10 +807,39 @@ export function createImRouter(
           : prevCreds.webhookSecret
     };
 
+    if (nextCreds.webhookUrl) {
+      const urlCheck = validateUrlSync(nextCreds.webhookUrl, {
+        allowPrivateCampusLan: process.env.TELO_ALLOW_PRIVATE_CALLBACKS === '1',
+        allowLoopback: false
+      });
+      if (!urlCheck.ok) {
+        res.status(400).json({ error: `Webhook 地址不安全：${urlCheck.error}` });
+        return;
+      }
+    }
+
     const name = body.name !== undefined ? body.name.trim() || existing.name : existing.name;
     const enabled = body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled;
-    const projectId = body.projectId !== undefined ? body.projectId : existing.project_id;
-    const expertId = body.expertId !== undefined ? body.expertId : existing.expert_id;
+    const projectId =
+      body.projectId !== undefined
+        ? body.projectId
+          ? String(body.projectId).trim()
+          : null
+        : existing.project_id;
+    if (projectId && !canUserIdAccessProject(appDb, user.tenantId, user.id, projectId)) {
+      res.status(403).json({ error: '指定的项目空间不存在或无权绑定' });
+      return;
+    }
+    const expertId =
+      body.expertId !== undefined
+        ? body.expertId
+          ? String(body.expertId).trim()
+          : null
+        : existing.expert_id;
+    if (expertId && expertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, expertId)) {
+      res.status(403).json({ error: '指定的数字助手不存在或无权绑定' });
+      return;
+    }
     const selectedKbIdsJson =
       body.selectedKbIds !== undefined ? JSON.stringify(body.selectedKbIds) : existing.selected_kb_ids_json;
     const model = body.model !== undefined ? body.model.trim() || existing.model : existing.model;
@@ -887,10 +991,19 @@ export function createImRouter(
     }
 
     // Otherwise run a real end-to-end Pi Agent simulation turn for this bot
+    const quota = tryReserveTokenQuotaForUser(appDb, user);
+    if (!quota.allowed) {
+      res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
+      return;
+    }
     const sessionId = newId('sess');
     const now = new Date().toISOString();
     const selectedKbIds = parseJsonStringArray(existing.selected_kb_ids_json);
     const modelId = existing.model || 'deepseek-flash';
+    const safeProjectId =
+      existing.project_id && canUserIdAccessProject(appDb, user.tenantId, user.id, existing.project_id)
+        ? existing.project_id
+        : null;
 
     appDb.db
       .prepare(
@@ -901,7 +1014,7 @@ export function createImRouter(
         sessionId,
         user.tenantId,
         user.id,
-        existing.project_id,
+        safeProjectId,
         `[IM测试·${existing.name}]`,
         modelId,
         JSON.stringify(selectedKbIds),
@@ -917,20 +1030,36 @@ export function createImRouter(
       )
       .run(newId('msg'), user.tenantId, user.id, sessionId, testText, now);
 
-    const outcome = await runtime.runSessionTurn({
-      user,
-      sessionId,
-      projectId: existing.project_id,
-      selectedExpertId: existing.expert_id,
-      selectedKbIds,
-      mode: 'agent',
-      permission: 'accept-edits',
-      modelId,
-      thinkingLevel: 'medium',
-      history: [],
-      userContent: testText,
-      emit: () => {}
-    });
+    let outcome;
+    try {
+      outcome = await runtime.runSessionTurn({
+        user,
+        sessionId,
+        projectId: safeProjectId,
+        selectedExpertId: existing.expert_id,
+        selectedKbIds,
+        mode: 'agent',
+        permission: 'accept-edits',
+        modelId,
+        thinkingLevel: 'medium',
+        history: [],
+        userContent: testText,
+        emit: () => {}
+      });
+      if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
+        recordTokenUsageLedger(appDb, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          runId: outcome.runId || null,
+          source: 'im_test_push',
+          model: outcome.model || modelId,
+          promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
+          completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
+        });
+      }
+    } finally {
+      releaseTokenQuotaReservation(quota.reservationId);
+    }
 
     const log = recordImLog(appDb, {
       tenantId: user.tenantId,

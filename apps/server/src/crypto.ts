@@ -34,11 +34,24 @@ export class SecretBox {
   private readonly key: Buffer;
 
   constructor(dataDir: string) {
+    const envHex = String(process.env.TELO_MASTER_KEY || '').trim();
+    if (envHex) {
+      const buf = Buffer.from(envHex, 'hex');
+      if (buf.length !== 32) {
+        throw new Error('环境变量 TELO_MASTER_KEY 必须为 64 位十六进制字符串（32 字节）');
+      }
+      this.key = buf;
+      return;
+    }
     fs.mkdirSync(dataDir, { recursive: true });
     const keyFile = path.join(dataDir, '.master-key');
     if (fs.existsSync(keyFile)) {
       const hex = fs.readFileSync(keyFile, 'utf8').trim();
-      this.key = Buffer.from(hex, 'hex');
+      const buf = Buffer.from(hex, 'hex');
+      if (buf.length !== 32) {
+        throw new Error('密钥文件 .master-key 已损坏（长度不为 32 字节），拒绝启动');
+      }
+      this.key = buf;
     } else {
       this.key = crypto.randomBytes(32);
       fs.writeFileSync(keyFile, this.key.toString('hex'), { mode: 0o600 });

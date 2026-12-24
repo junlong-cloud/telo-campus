@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import type { DelegateTraceItemDTO, ToolEventDTO } from '@teachcub/shared';
-import { ChevronDown, ChevronRight, Loader2, PauseCircle } from 'lucide-react';
+import type { CollabProgressStepDTO, DelegateTraceItemDTO, ToolEventDTO } from '@teachcub/shared';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Loader2,
+  PauseCircle
+} from 'lucide-react';
 import { isSteerToolEvent } from './PromptQueueBar';
 import { parseMessageAttachments } from '../utils/attachments';
 
@@ -45,19 +53,114 @@ export function getActiveWorkingActionLabel(
   return null;
 }
 
+/**
+ * Derives compact multi-bot / phased progress steps from live delegation traces
+ * and/or task checklist tool events for the lightweight progress strip.
+ */
+export function buildCollabProgressSteps(
+  toolEvents: ToolEventDTO[],
+  delegates?: DelegateTraceItemDTO[]
+): CollabProgressStepDTO[] {
+  const steps: CollabProgressStepDTO[] = [];
+
+  if (delegates && delegates.length > 0) {
+    for (let i = 0; i < delegates.length; i += 1) {
+      const d = delegates[i]!;
+      const status: CollabProgressStepDTO['status'] =
+        d.status === 'done' ? 'done' : d.status === 'error' ? 'failed' : 'running';
+      const detail =
+        d.status === 'running'
+          ? d.currentStep || d.taskTitle || d.task
+          : d.status === 'error'
+            ? d.error || d.summary || '执行遇到异常'
+            : d.compactSummary || d.taskTitle || d.summary;
+      steps.push({
+        id: d.stepId || d.runId || `del-${i}`,
+        label: d.botName,
+        detail: detail ? detail.slice(0, 60) : undefined,
+        status,
+        durationMs: d.durationMs,
+        stepId: d.stepId,
+        retryable: d.retryable
+      });
+    }
+  }
+
+  // Also inspect the latest manage_task_checklist output for staged progress items
+  const latestChecklist = [...(toolEvents || [])]
+    .reverse()
+    .find((ev) => ev.toolName === 'manage_task_checklist' && ev.resultPreview);
+  if (latestChecklist && latestChecklist.resultPreview) {
+    const checklistSteps: CollabProgressStepDTO[] = [];
+    const lines = latestChecklist.resultPreview.split(/\r?\n/);
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx]!.trim();
+      const m = /^(?:[-*•]\s*)?\[(x|X|✓|✔|~|>|!|\s)\]\s+(.+)$/.exec(line);
+      if (!m || !m[2]) continue;
+      const mark = m[1]!;
+      const label = m[2].trim().slice(0, 28);
+      const status: CollabProgressStepDTO['status'] =
+        mark === 'x' || mark === 'X' || mark === '✓' || mark === '✔'
+          ? 'done'
+          : mark === '~' || mark === '>'
+            ? 'running'
+            : mark === '!'
+              ? 'failed'
+              : 'pending';
+      checklistSteps.push({
+        id: `chk-${idx}`,
+        label,
+        status
+      });
+    }
+    if (checklistSteps.length > 0 && steps.length === 0) {
+      return checklistSteps.slice(0, 6);
+    }
+    // If delegates exist AND checklist has remaining pending phases, surface up to 2 pending phases cleanly
+    if (checklistSteps.length > 0 && steps.length > 0) {
+      const pendingPhases = checklistSteps.filter((c) => c.status === 'pending').slice(0, 2);
+      for (const p of pendingPhases) {
+        if (!steps.some((s) => s.label === p.label)) {
+          steps.push(p);
+        }
+      }
+    }
+  }
+
+  return steps;
+}
+
 export interface WorkingStatusBarProps {
   active: boolean;
   paused?: boolean;
   pausedReason?: 'clarity' | 'approval' | null;
   activeActionLabel?: string | null;
+  steps?: CollabProgressStepDTO[];
+  placement?: 'inline' | 'top';
   compact?: boolean;
 }
+
+const StepStatusIcon: React.FC<{ status: CollabProgressStepDTO['status'] }> = ({ status }) => {
+  switch (status) {
+    case 'done':
+      return <CheckCircle2 size={12} className="telo-step-ico is-done" />;
+    case 'running':
+      return <Loader2 size={12} className="spin telo-step-ico is-running" />;
+    case 'failed':
+      return <AlertTriangle size={12} className="telo-step-ico is-failed" />;
+    case 'pending':
+    default:
+      return <Circle size={11} className="telo-step-ico is-pending" />;
+  }
+};
 
 export const WorkingStatusBar: React.FC<WorkingStatusBarProps> = ({
   active,
   paused = false,
   pausedReason = null,
   activeActionLabel = null,
+  steps = [],
+  placement = 'inline',
   compact = false
 }) => {
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -91,6 +194,52 @@ export const WorkingStatusBar: React.FC<WorkingStatusBarProps> = ({
     return () => window.clearInterval(id);
   }, [active, paused]);
 
+  const hasSteps = steps.length > 0;
+  if (!active && !hasSteps) return null;
+
+  const doneCount = steps.filter((s) => s.status === 'done').length;
+  const failedCount = steps.filter((s) => s.status === 'failed').length;
+  const progressPct = hasSteps ? Math.round((doneCount / steps.length) * 100) : 0;
+
+  // Lightweight sticky top progress ribbon (only rendered when multi-bot or staged steps are active)
+  if (placement === 'top') {
+    if (!active || !hasSteps) return null;
+    return (
+      <div
+        className="telo-collab-top-progress"
+        role="status"
+        aria-live="polite"
+        data-testid="collab-top-progress-bar"
+      >
+        <div className="telo-collab-progress-row">
+          <span className="telo-collab-progress-summary">
+            协作进度 {doneCount}/{steps.length}
+            {failedCount > 0 ? ` · ${failedCount} 项异常` : ''}
+          </span>
+          <div className="telo-collab-steps-track" aria-label="各阶段与子助手状态">
+            {steps.map((step) => (
+              <span
+                key={step.id}
+                className={`telo-collab-step-pill is-${step.status}`}
+                title={step.detail ? `${step.label}：${step.detail}` : step.label}
+              >
+                <StepStatusIcon status={step.status} />
+                <span className="telo-collab-step-label">{step.label}</span>
+              </span>
+            ))}
+          </div>
+          <span className="telo-working-timer">{formatWorkingElapsed(elapsedSec)}</span>
+        </div>
+        <div className="telo-collab-progress-rail" aria-hidden="true">
+          <div
+            className={`telo-collab-progress-fill ${failedCount > 0 ? 'has-error' : ''}`}
+            style={{ width: `${Math.max(active && progressPct === 0 ? 12 : progressPct, 0)}%` }}
+          />
+        </div>
+      </div>
+    );
+  }
+
   if (!active) return null;
 
   const pausedText =
@@ -102,29 +251,59 @@ export const WorkingStatusBar: React.FC<WorkingStatusBarProps> = ({
 
   return (
     <div
-      className={`telo-working-bar ${paused ? 'is-paused' : ''} ${compact ? 'is-compact' : ''}`}
+      className={`telo-working-bar ${paused ? 'is-paused' : ''} ${compact ? 'is-compact' : ''} ${hasSteps ? 'has-steps' : ''}`}
       role="status"
       aria-live="polite"
       data-testid="working-status-bar"
     >
-      <div className="telo-working-left">
-        {paused ? (
-          <PauseCircle size={14} strokeWidth={2.2} className="telo-working-pause-ico" />
-        ) : (
-          <Loader2 size={14} strokeWidth={2.2} className="spin telo-working-spin" />
-        )}
-        <span key={paused ? 'paused' : phraseIdx} className="telo-working-phrase">
-          {currentPhrase}
-        </span>
-        {!paused && activeActionLabel && (
-          <span className="telo-working-action" title={activeActionLabel}>
-            · {activeActionLabel}
+      <div className="telo-working-main-row">
+        <div className="telo-working-left">
+          {paused ? (
+            <PauseCircle size={14} strokeWidth={2.2} className="telo-working-pause-ico" />
+          ) : (
+            <Loader2 size={14} strokeWidth={2.2} className="spin telo-working-spin" />
+          )}
+          <span key={paused ? 'paused' : phraseIdx} className="telo-working-phrase">
+            {currentPhrase}
           </span>
-        )}
+          {!paused && activeActionLabel && (
+            <span className="telo-working-action" title={activeActionLabel}>
+              · {activeActionLabel}
+            </span>
+          )}
+        </div>
+        <span className="telo-working-timer" data-testid="working-status-timer">
+          {paused ? `已暂停 · ${formatWorkingElapsed(elapsedSec)}` : formatWorkingElapsed(elapsedSec)}
+        </span>
       </div>
-      <span className="telo-working-timer" data-testid="working-status-timer">
-        {paused ? `已暂停 · ${formatWorkingElapsed(elapsedSec)}` : formatWorkingElapsed(elapsedSec)}
-      </span>
+
+      {hasSteps && (
+        <div className="telo-working-steps-strip" data-testid="working-collab-steps">
+          <div className="telo-collab-progress-row">
+            <span className="telo-collab-progress-summary">
+              {doneCount}/{steps.length}
+            </span>
+            <div className="telo-collab-steps-track">
+              {steps.map((step) => (
+                <span
+                  key={step.id}
+                  className={`telo-collab-step-pill is-${step.status}`}
+                  title={step.detail ? `${step.label}：${step.detail}` : step.label}
+                >
+                  <StepStatusIcon status={step.status} />
+                  <span className="telo-collab-step-label">{step.label}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="telo-collab-progress-rail" aria-hidden="true">
+            <div
+              className={`telo-collab-progress-fill ${failedCount > 0 ? 'has-error' : ''}`}
+              style={{ width: `${Math.max(progressPct === 0 ? 12 : progressPct, 0)}%` }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -123,8 +123,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   }, []);
 
   useEffect(() => {
+    if (currentUser.role !== 'admin') {
+      setLoading(false);
+      return;
+    }
     void loadAll();
-  }, [loadAll]);
+  }, [currentUser.role, loadAll]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -318,9 +322,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           <Shield size={28} color="var(--ds-warning)" />
           <h2>需要系统管理员权限</h2>
           <p>当前账号为普通成员角色，无法访问独立管理后台。</p>
-          <button type="button" className="btn primary" onClick={onBackToChat}>
-            返回工作台
-          </button>
+          {!embedMode && (
+            <button type="button" className="btn primary" onClick={onBackToChat}>
+              返回工作台
+            </button>
+          )}
         </div>
       </main>
     );
@@ -330,7 +336,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     <main className="main-pane">
       <header className="conversation-topbar">
         <div className="topbar-left">
-          {sidebarCollapsed && (
+          {!embedMode && sidebarCollapsed && (
             <button
               type="button"
               className="icon-btn"

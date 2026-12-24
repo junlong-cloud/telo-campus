@@ -28,13 +28,19 @@ function enhanceMarkdownHtml(rawHtml: string): string {
   // 1. Style external links with clean arrow indicator; intercept local/relative file links for sidebar preview
   doc.querySelectorAll('a[href]').forEach((a) => {
     const href = (a.getAttribute('href') || '').trim();
-    if (/^https?:\/\//i.test(href)) {
+    const cleanedHref = href.replace(/[\u0000-\u0020\u007f]+/g, '');
+    if (/^https?:\/\//i.test(cleanedHref)) {
       a.classList.add('telo-ext-link');
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
       return;
     }
-    if (!href || /^(?:mailto:|tel:|#|\/api\/)/i.test(href)) return;
+    if (!cleanedHref || /^(?:mailto:|tel:|#|\/api\/)/i.test(cleanedHref)) return;
+    // Block any unknown/dangerous scheme (e.g. javascript:, data:, vbscript:)
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleanedHref) || cleanedHref.startsWith('//')) {
+      a.removeAttribute('href');
+      return;
+    }
     let decodedHref = href;
     try {
       decodedHref = decodeURIComponent(href);
@@ -47,6 +53,7 @@ function enhanceMarkdownHtml(rawHtml: string): string {
       a.classList.add('telo-tok-file', `ext-${ext}`);
       a.setAttribute('data-file-ref', candidate);
       a.setAttribute('title', `点击在右侧边栏预览 ${candidate}`);
+      a.setAttribute('href', '#');
       a.removeAttribute('target');
     }
   });
@@ -58,7 +65,15 @@ function enhanceMarkdownHtml(rawHtml: string): string {
     wrap.className = 'telo-md-table-wrap';
     const bar = doc.createElement('div');
     bar.className = 'telo-md-table-bar';
-    bar.innerHTML = '<span>结构化表格</span><button type="button" class="telo-md-copy-btn" data-copy="table">复制表格</button>';
+    const labelSpan = doc.createElement('span');
+    labelSpan.textContent = '结构化表格';
+    const copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'telo-md-copy-btn';
+    copyBtn.setAttribute('data-copy', 'table');
+    copyBtn.textContent = '复制表格';
+    bar.appendChild(labelSpan);
+    bar.appendChild(copyBtn);
     const scroller = doc.createElement('div');
     scroller.className = 'telo-md-table-scroll';
     table.parentNode?.insertBefore(wrap, table);
@@ -77,7 +92,15 @@ function enhanceMarkdownHtml(rawHtml: string): string {
     wrap.className = 'telo-md-code-wrap';
     const bar = doc.createElement('div');
     bar.className = 'telo-md-code-bar';
-    bar.innerHTML = `<span>${lang}</span><button type="button" class="telo-md-copy-btn" data-copy="code">复制</button>`;
+    const langSpan = doc.createElement('span');
+    langSpan.textContent = lang;
+    const copyBtn = doc.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'telo-md-copy-btn';
+    copyBtn.setAttribute('data-copy', 'code');
+    copyBtn.textContent = '复制';
+    bar.appendChild(langSpan);
+    bar.appendChild(copyBtn);
     pre.parentNode?.insertBefore(wrap, pre);
     wrap.appendChild(bar);
     wrap.appendChild(pre);

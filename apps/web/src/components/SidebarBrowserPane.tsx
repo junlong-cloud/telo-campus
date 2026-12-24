@@ -258,7 +258,8 @@ export const SidebarBrowserPane: React.FC<SidebarBrowserPaneProps> = ({
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     try {
-      win.postMessage(payload, window.location.origin);
+      // Sandboxed iframe runs with opaque 'null' origin; target exclusively iframeRef.current.contentWindow
+      win.postMessage(payload, '*');
     } catch {
       // ignore cross-frame race during reload
     }
@@ -487,10 +488,26 @@ export const SidebarBrowserPane: React.FC<SidebarBrowserPaneProps> = ({
     syncPinsToIframe(currentHtmlAnnotations);
   }, [isHtmlMode, currentHtmlAnnotations, activeHtmlTab?.id, syncPinsToIframe]);
 
-  // Listen to postMessage events from same-origin TeloAnnotateBridge inside iframe
+  // Listen to postMessage events from sandboxed TeloAnnotateBridge inside iframe
   useEffect(() => {
+    const sanitizePickedRect = (raw: unknown): PickedRect | null => {
+      if (!raw || typeof raw !== 'object') return null;
+      const r = raw as Record<string, unknown>;
+      const num = (v: unknown, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+      return {
+        x: num(r.x),
+        y: num(r.y),
+        width: Math.max(0, num(r.width)),
+        height: Math.max(0, num(r.height)),
+        pageX: num(r.pageX),
+        pageY: num(r.pageY),
+        viewportWidth: Math.max(1, num(r.viewportWidth, 1)),
+        viewportHeight: Math.max(1, num(r.viewportHeight, 1))
+      };
+    };
+
     const onMessage = (e: MessageEvent) => {
-      if (e.origin !== window.location.origin) return;
+      if (e.origin !== 'null' && e.origin !== window.location.origin) return;
       if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
       const msg = e.data;
       if (!msg || typeof msg !== 'object') return;
@@ -502,22 +519,26 @@ export const SidebarBrowserPane: React.FC<SidebarBrowserPaneProps> = ({
       }
 
       if (msg.type === 'telo:element-picked' && msg.rect) {
+        const rect = sanitizePickedRect(msg.rect);
+        if (!rect) return;
         setPendingHtmlPick({
           mode: 'element',
-          selector: typeof msg.selector === 'string' ? msg.selector : undefined,
-          tagName: typeof msg.tagName === 'string' ? msg.tagName : undefined,
-          elementText: typeof msg.elementText === 'string' ? msg.elementText : '',
-          rect: msg.rect as PickedRect
+          selector: typeof msg.selector === 'string' ? msg.selector.slice(0, 240) : undefined,
+          tagName: typeof msg.tagName === 'string' ? msg.tagName.slice(0, 40) : undefined,
+          elementText: typeof msg.elementText === 'string' ? msg.elementText.slice(0, 500) : '',
+          rect
         });
         setHtmlCommentDraft('');
         return;
       }
 
       if (msg.type === 'telo:region-picked' && msg.rect) {
+        const rect = sanitizePickedRect(msg.rect);
+        if (!rect) return;
         setPendingHtmlPick({
           mode: 'region',
-          elementText: typeof msg.elementText === 'string' ? msg.elementText : '',
-          rect: msg.rect as PickedRect
+          elementText: typeof msg.elementText === 'string' ? msg.elementText.slice(0, 500) : '',
+          rect
         });
         setHtmlCommentDraft('');
         return;
@@ -541,11 +562,11 @@ export const SidebarBrowserPane: React.FC<SidebarBrowserPaneProps> = ({
     async (rawUrl: string) => {
       const target = normalizeInputUrl(rawUrl);
       if (!target) return;
+      if (!/^https?:\/\//i.test(target)) {
+        setErrorMsg('仅支持访问 http:// 或 https:// 网页地址');
+        return;
+      }
       if (desktopNative && !useAiBrowserView) {
-        if (!/^https?:\/\//i.test(target)) {
-          setErrorMsg('仅支持访问 http:// 或 https:// 网页地址');
-          return;
-        }
         setErrorMsg(null);
         setViewMode('external');
         setUrlInput(target);
@@ -1254,6 +1275,7 @@ export const SidebarBrowserPane: React.FC<SidebarBrowserPaneProps> = ({
             <iframe
               key={activeHtmlTab.id}
               ref={iframeRef}
+              sandbox="allow-scripts"
               src={api.getProjectFileRawPreviewUrl(
                 activeHtmlTab.projectId,
                 activeHtmlTab.fileId,

@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx --test src/**/*.test.ts",
     "eval": "tsx src/harness-eval.ts",
-    "eval:biz": "tsx src/biz-eval.ts"
+    "eval:biz": "tsx src/biz-eval.ts",
+    "eval:survey-bot": "tsx src/survey-bot-eval.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "^1.8.0",

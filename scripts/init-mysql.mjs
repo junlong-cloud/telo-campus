@@ -201,9 +201,14 @@ async function runSchemaPass(passLabel) {
 
 try {
   const safeDb = database.replace(/`/g, '');
-  await conn.query(
-    `CREATE DATABASE IF NOT EXISTS \`${safeDb}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
-  );
+  try {
+    await conn.query(
+      `CREATE DATABASE IF NOT EXISTS \`${safeDb}\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    );
+  } catch (err) {
+    // Non-root campus DB users often have privileges only on the pre-created schema
+    if (err?.code !== 'ER_DBACCESS_DENIED_ERROR' && err?.code !== 'ER_ACCESS_DENIED_ERROR') throw err;
+  }
   await conn.query(`USE \`${safeDb}\``);
 
   const pass1 = await runSchemaPass('第 1 轮建表');

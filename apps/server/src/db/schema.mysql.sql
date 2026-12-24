@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   tool_events_json MEDIUMTEXT NOT NULL,
   wiki_notices_json TEXT NULL,
   attachments_json MEDIUMTEXT NULL,
+  delegate_traces_json MEDIUMTEXT NULL,
   created_at VARCHAR(40) NOT NULL,
   KEY idx_chat_messages_session (session_id, user_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -642,4 +643,38 @@ CREATE TABLE IF NOT EXISTS ai_audit_logs (
   KEY idx_ai_audit_tenant_time (tenant_id, created_at),
   KEY idx_ai_audit_dept_time (tenant_id, dept_id, created_at),
   KEY idx_ai_audit_user_time (tenant_id, user_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS delegation_steps (
+  step_id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  user_id VARCHAR(64) NOT NULL,
+  scope_type VARCHAR(16) NOT NULL DEFAULT 'channel',
+  scope_id VARCHAR(64) NOT NULL,
+  parent_run_id VARCHAR(64) NOT NULL DEFAULT '',
+  message_id VARCHAR(64) NULL,
+  target_bot VARCHAR(128) NOT NULL,
+  target_bot_id VARCHAR(64) NOT NULL DEFAULT '',
+  target_bot_name VARCHAR(128) NOT NULL DEFAULT '',
+  avatar_style VARCHAR(64) NOT NULL DEFAULT 'bot-blue',
+  task_title VARCHAR(255) NOT NULL DEFAULT '',
+  task_prompt LONGTEXT NOT NULL,
+  done_means TEXT NOT NULL,
+  project_id VARCHAR(64) NULL,
+  target_channel_id VARCHAR(64) NULL,
+  target_channel_name VARCHAR(128) NULL,
+  model_tier VARCHAR(16) NOT NULL DEFAULT 'default',
+  compact_return TINYINT NOT NULL DEFAULT 1,
+  status VARCHAR(16) NOT NULL DEFAULT 'running',
+  error TEXT NOT NULL,
+  compact_summary TEXT NOT NULL,
+  attachments_json MEDIUMTEXT NOT NULL,
+  duration_ms INT NOT NULL DEFAULT 0,
+  retryable TINYINT NOT NULL DEFAULT 0,
+  retry_count INT NOT NULL DEFAULT 0,
+  created_at VARCHAR(40) NOT NULL,
+  updated_at VARCHAR(40) NOT NULL,
+  finished_at VARCHAR(40) NULL,
+  KEY idx_delegation_steps_scope (tenant_id, user_id, scope_type, scope_id, created_at),
+  KEY idx_delegation_steps_parent_run (parent_run_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

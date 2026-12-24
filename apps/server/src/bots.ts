@@ -35,9 +35,9 @@ import {
   updateBotNoteForUser,
   upsertBotNoteForUser
 } from './bot-intelligence.js';
-import { canUserAccessScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
+import { canUserAccessScopedResource, canUserManageScopedResource, isCampusResourceAuthorizedForUser } from './campus-org.js';
 
-const BUILTIN_PROMPT_VERSION = 17;
+const BUILTIN_PROMPT_VERSION = 18;
 
 interface BotRow {
   id: string;
@@ -130,10 +130,10 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '空间总管与任务调度中枢（高校教研总入口）：作为老师唯一对话入口，听懂目标、统筹项目与校级底座资料，将专业活派给合适的专职助手并行或接力完成，收回精简摘要核验后简明交付。',
     requiredPremises: '核心目标与期望交付物；查地方或校本口径且资料未提及时再确认专业、地区与年份。',
     doneMeans: '专业活已交由对应专职助手实做落盘并验收通过，向用户交付简明结论、成品文件清单与待补项；长任务按批停下等老师确认。',
-    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身，长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：专业调研报告、人培方案等重活先按批次产出 Markdown 附件，每批给 3–5 条关键结论与待拍板项，等老师确认后再继续下一批。\n底线：绝不口头假装已派活或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
-    workflowHint: '读项目口径卡与已有资料 → 精准派活（parallel 并行 + modelTier 分级 + compactReturn 瘦身）→ 每批审阅汇报 → 验收收回成品交付。',
+    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身（自动保真文号/编码/红线数字与缺口），长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：职业本科专业调研报告严格守住阶段 1 边界（不越界写完整人培方案），按「三批 Markdown 附件并行起草（A1-A3 / B1-B3 / C1-C2）→ 每批 ask_clarification 审定确认并落盘口径卡 → 强模型综合导带图表原生 .docx 与 stage1_summary.json → 审核助手红队终审」推进。\n底线：绝不口头假装已派活或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
+    workflowHint: '读项目口径卡与底座资料 → 组建专家团并按批并行派活（fast 初稿 + compactReturn 瘦身）→ 每批确认卡停下审定 → strong 档综合出 Word/图表/交接 JSON → 红队终审后交付。',
     allowedDelegateSlugs: ['*'],
-    skillIds: ['verification-before-completion', 'meeting-minutes'],
+    skillIds: ['campus-bk-research', 'verification-before-completion', 'meeting-minutes'],
     toolMode: 'selected',
     toolIds: [
       'list_project_files',
@@ -170,7 +170,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '文字秘书与公文主笔：承接公文、发言致辞、会议纪要、正式报告起草与中文自然化精修，从初稿到规范 .docx 成品全权交付。',
     requiredPremises: '文种用途、受众与核心素材；背景里有就不问，缺了真做不下去才问并记进背景。',
     doneMeans: '文种准确、论点清晰、语言自然无模板 AI 腔、缺实证处标【待补充】，需成稿时已导出规范 .docx（有母版自动套版）。',
-    backgroundNotes: '品味：像替领导把关的老文字秘书——开头直奔重点、每条措施落地到人和时间，绝不堆宏大空话和互联网黑话。\n底线：绝不编造文号、领导批示或统计数据；纪要只将明确拍板事项写入决议。',
+    backgroundNotes: '品味：像替领导把关的老文字秘书——开头直奔重点、每条措施落地到人和时间，绝不堆宏大空话和互联网黑话；承接专业调研报告等正式长文成稿时，严格落齐封面、目录、居中表题（表X-Y）、可视化配图与【待学校补充】醒目标注。\n底线：绝不编造文号、领导批示或统计数据；纪要只将明确拍板事项写入决议。',
     workflowHint: '读全原稿与口径卡 → 起草并去 AI 味精修 → 导出专业排版 .docx。',
     allowedDelegateSlugs: [],
     skillIds: ['official-writing', 'speechwriting', 'meeting-minutes', 'humanizer-chinese', 'docx'],
@@ -212,7 +212,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '商业与教务数据分析师：负责 Excel/CSV 数据体检、清洗对账、口径核查、多维统计与带真公式的多表 .xlsx 交付。',
     requiredPremises: '原始数据表与关键统计口径；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '全部合计、占比、均值与差异均经 run_project_script（exceljs/xlsx）实算核平，输出带真实公式的多表 .xlsx 并附直击重点的事实结论。',
-    backgroundNotes: '品味：先给 3 句业务结论与 Top 异常，再交付分层清晰的多 Sheet 工作簿（汇总看板/清洗明细/异常清单），绝不覆盖原文件。\n底线：严禁心算汇总或编造行业均值，公式与回读核平必须零报错。',
+    backgroundNotes: '品味：先给 3 句业务结论与 Top 异常，再交付分层清晰的多 Sheet 工作簿（汇总看板/清洗明细/异常清单），绝不覆盖原文件；在专业调研场景中，善用 run_project_script 完成 OSTA 编码校验、国标量化对比统计，并按需生成基于真实标准/数据的清晰 PNG 统计图供 Word 嵌入。\n底线：严禁心算汇总或编造行业均值与问卷样本数，公式与回读核平必须零报错。',
     workflowHint: '脚本体检源表 → 算平指标并写出真公式多表 .xlsx → 回读核验并输出结论。',
     allowedDelegateSlugs: [],
     skillIds: ['xlsx', 'data-analysis-sop', 'data-check', 'data-sql', 'to-questionnaire', 'verification-before-completion'],
@@ -395,10 +395,10 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '政策与行业情报研究员：承接多源取证、官网文件与长 PDF 精读、赛道调研与晨报简讯，按需建定时任务只报增量变化并交付对比表。',
     requiredPremises: '调研问题、省份/学校与年份及关注对象；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '每条关键事实与数据附真实出处（发文单位/文件名/链接），未查到直说绝不编造；按需直接导出 Word 或 Excel 对比表。',
-    backgroundNotes: '品味：查公开政策优先精炼关键词 web_search（善用 site: 限官网）+ fetch_webpage 直接抽正文，不浪费步骤乱开浏览器；结论先行、用对比表代替流水摘抄。\n底线：绝不编造文号、链接或行业均值。',
+    backgroundNotes: '品味：查公开政策优先精炼关键词 web_search（善用 site: 限官网）+ fetch_webpage 直接抽正文，不浪费步骤乱开浏览器；结论先行、用对比表代替流水摘抄；承接职业本科专业调研附件时，按「国家→省域→市域」三层梳理政策与产业趋势，未核验招生/产值/样本数一律标【待联网核验】或【待学校补充】。\n底线：绝不编造文号、链接、合作企业名单或行业均值。',
     workflowHint: '查知识库与项目底稿 → 精准联网取证抽正文 → 交叉核验并交付带出处纪要/对比表。',
     allowedDelegateSlugs: [],
-    skillIds: ['research-sector', 'research-morning-note', 'pdf', 'docx', 'xlsx', 'verification-before-completion'],
+    skillIds: ['campus-bk-research', 'research-sector', 'research-morning-note', 'pdf', 'docx', 'xlsx', 'verification-before-completion'],
     toolMode: 'selected',
     toolIds: [
       'read_project_file',
@@ -440,7 +440,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '独立红队把关专家：站在终审评委立场，按评分表与合规标准逐条审校申报书、人培方案、公文与标书，查清硬伤与勾稽矛盾后输出报告。',
     requiredPremises: '待审文件与评分或审校依据；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '完成逐条查证与脚本数字勾稽，输出按致命/重要/建议分级的带出处独立审校报告（可导 Word/Excel）。',
-    backgroundNotes: '品味：宁抓 5 条真扣分硬伤，不凑 20 条标点废话；每条意见写明原文位置、风险后果和具体改法。\n底线：默认只读输出独立审校意见，绝不擅自覆写原稿，不替专家打分或承诺通过。',
+    backgroundNotes: '品味：宁抓 5 条真扣分硬伤，不凑 20 条标点废话；每条意见写明原文位置、风险后果和具体改法；红队审校专业调研报告时重点严查：① 国家教学标准与政策文号/年份是否零编造、② 是否虚构问卷样本数或企业数、③ 高职专科/职业本科/应用型本科三维定位是否清晰区分、④ OSTA 证岗课衔接与 stage1_summary.json 勾稽是否一致。\n底线：默认只读输出独立审校意见，绝不擅自覆写原稿，不替专家打分或承诺通过。',
     workflowHint: '通读全文与评分项 → 脚本核验数字勾稽 → 分级输出可落地审校报告。',
     allowedDelegateSlugs: [],
     skillIds: ['material-review', 'grill-me', 'verification-before-completion', 'docx', 'xlsx'],
@@ -477,7 +477,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '专业带头人与教研专家：专攻人才培养方案、课程大纲与逐讲讲义、理实一体教案、分级题库与批改讲评，从调研到规范成品一站交付。',
     requiredPremises: '专业或课程名、培养层次与学制；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '学分守恒（限选去重）、学时拆解、实践占比与分值权重均经脚本实算核平，缺校本数据标【待补充】，已交付规范 .docx/.xlsx 成品。',
-    backgroundNotes: '品味：做人培坚持“历史方案 + 校级公共课底板 + 产业岗位能力”驱动，先锁课程骨架与岗课诊断再分章精修；写讲义教案直击实操重难点，不堆空话。\n底线：绝不心算学分学时或编造校本数据；绝不擅删校级锁定公共课。',
+    backgroundNotes: '品味：做职业本科专业调研坚持“国标政策底座 + 四大岗位群三级纵向阶梯（专科→职本*→应本）+ 三类教育层次三维横向区分 + OSTA 证岗课映射 + 可投放标准化问卷工具”闭环，严守阶段 1 边界不越界写阶段 2 完整培养方案；做人培则坚持“历史方案 + 校级公共课底板 + 产业岗位能力”驱动，先锁骨架再分章精修。\n底线：绝不心算学分学时或编造校本数据/问卷样本数；绝不擅删校级锁定公共课。',
     workflowHint: '载入校本底稿与口径 → 锁骨架/岗课诊断 → 分章编写并脚本硬校验 → 导出真排版成品。',
     allowedDelegateSlugs: [],
     skillIds: [
@@ -936,10 +936,10 @@ const BUILTIN_TEAM_SEEDS: BuiltinTeamSeed[] = [
     slug: 'renpei-research-team',
     name: '职业本科专业调研与人培编审团',
     category: 'workflow',
-    summary: '面向职业本科与高职专业建设：按三批 Markdown 附件并行调研、每批由老师确认口径、静默生成结构化交接资产并综合导出正式调研报告与人才培养方案。',
+    summary: '面向职业本科与高职专业建设：按三批 Markdown 附件并行分工（A1-A3 / B1-B3 / C1-C2）、每批人工确认卡拍板、强模型综合导出带可视化图表的正式 Word 调研报告与 stage1_summary.json，并由独立红队把关验收。',
     samplePrompts: [
-      '启动 280402 服装工程技术职业本科专业调研，先出第 1 批政策与国标对标附件，汇总关键发现给我确认。',
-      '基于已确认的三批调研附件和下游能力矩阵，先锁专业培养目标与课程学分骨架，经脚本核平后导出规范 Word。'
+      '启动 280402 服装工程技术职业本科专业人才需求调研，按三批附件推进，先并行产出第 1 批政策国标与院校对标附件（A1–A3）给我审定。',
+      '三批调研附件均已确认，请综合导出带封面、目录、三维对比表与可视化图表的正式 Word 调研报告及 stage1_summary.json，并请审核助手做红队把关。'
     ],
     memberSlugs: [
       { slug: 'teaching-expert', roleBadge: '教研主笔' },
@@ -1488,6 +1488,31 @@ export function getBotByIdOrSlug(appDb: AppDatabase, tenantId: string, idOrSlug:
   return row ? mapBotRow(row) : null;
 }
 
+export function getAccessibleBotForUser(
+  appDb: AppDatabase,
+  user: UserDTO,
+  idOrSlug: string
+): BotDTO | null {
+  const target = String(idOrSlug || '').trim();
+  if (!target) return null;
+  const visible = listBotsForUser(appDb, user);
+  return visible.find((b) => b.id === target || b.slug === target) ?? null;
+}
+
+function canUserMutateBotRow(appDb: AppDatabase, user: UserDTO, raw: BotRow): boolean {
+  if (raw.tenant_id !== user.tenantId) return false;
+  if (user.role === 'admin') return true;
+  if (raw.is_builtin || !raw.created_by) return false;
+  if (raw.created_by === user.id) return true;
+  return canUserManageScopedResource(appDb, user, {
+    tenantId: raw.tenant_id,
+    ownerUserId: raw.created_by,
+    visibility: raw.visibility,
+    deptId: raw.dept_id,
+    majorId: raw.major_id
+  });
+}
+
 /**
  * Restore a built-in bot's prompt, skills, tool list, capabilityPolicy and mcpPolicy back to factory defaults
  * while strictly preserving user's chosen model, default workspace, KBs, avatar, and all bot_notes / agent_runs.
@@ -1823,6 +1848,21 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
     const initCapPolicy = normalizeBotCapabilityPolicy(body.capabilityPolicy, DEFAULT_BOT_CAPABILITY_POLICY);
     const initMcpPolicy = normalizeBotMcpPolicy(body.mcpPolicy);
+    // Restrict visibility for non-admin users so teachers cannot inject campus-wide bots
+    let requestedVis = String(body.visibility || (user.role === 'admin' ? 'all' : 'owner')).trim();
+    if (user.role !== 'admin' && (requestedVis === 'all' || requestedVis === 'campus_shared')) {
+      requestedVis = 'owner';
+    }
+    const defaultProjectId = body.defaultProjectId ? String(body.defaultProjectId).trim() : null;
+    if (defaultProjectId && user.role !== 'admin') {
+      const ownedProj = appDb.db
+        .prepare('SELECT id FROM projects WHERE id = ? AND tenant_id = ? AND user_id = ?')
+        .get(defaultProjectId, user.tenantId, user.id);
+      if (!ownedProj) {
+        res.status(403).json({ error: '指定的默认工作区项目不存在或无权绑定' });
+        return;
+      }
+    }
     appDb.db
       .prepare(
         `INSERT INTO bots (
@@ -1851,8 +1891,8 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         String(body.model || '').trim(),
         body.thinkingLevel || 'default',
         body.creditSource || 'auto',
-        body.visibility || 'all',
-        body.defaultProjectId ?? null,
+        requestedVis,
+        defaultProjectId,
         JSON.stringify(Array.isArray(body.allowedDelegateBotIds) ? body.allowedDelegateBotIds : []),
         JSON.stringify(Array.isArray(body.skillIds) ? body.skillIds : []),
         body.toolMode === 'selected' ? 'selected' : 'all',
@@ -1891,6 +1931,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
     const id = newId('bot');
     const slug = `custom-${id.slice(-8)}`;
     const now = new Date().toISOString();
+    const quickVis = user.role === 'admin' ? 'all' : 'owner';
     appDb.db
       .prepare(
         `INSERT INTO bots (
@@ -1900,7 +1941,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
           skill_ids_json, tool_mode, tool_ids_json, kb_ids_json, validator_name,
           role_asset_slug, max_turns, enabled, installed, is_builtin, created_by,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, '', 'default', 'auto', 'all', NULL, '[]', ?, 'selected', ?, '[]', NULL, NULL, ?, 1, 1, 0, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'specialist', ?, ?, ?, ?, ?, '', 'default', 'auto', ?, NULL, '[]', ?, 'selected', ?, '[]', NULL, NULL, ?, 1, 1, 0, ?, ?, ?)`
       )
       .run(
         id,
@@ -1916,6 +1957,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
         spec.doneMeans || '',
         spec.backgroundNotes || '',
         spec.workflowHint || '',
+        quickVis,
         JSON.stringify(spec.skillIds || []),
         JSON.stringify(spec.toolIds || []),
         spec.maxTurns || 18,
@@ -1939,12 +1981,34 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.patch('/bots/:id', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const existing = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
-    if (!existing) {
+    const rawRow = appDb.db
+      .prepare('SELECT * FROM bots WHERE tenant_id = ? AND (id = ? OR slug = ?) LIMIT 1')
+      .get(user.tenantId, req.params.id, req.params.id) as BotRow | undefined;
+    if (!rawRow) {
       res.status(404).json({ error: '未找到该助手' });
       return;
     }
+    if (!canUserMutateBotRow(appDb, user, rawRow)) {
+      res.status(403).json({ error: '仅系统管理员或该自定义助手创建者可修改此助手配置' });
+      return;
+    }
+    const existing = mapBotRow(rawRow);
     const b = (req.body || {}) as UpdateBotRequest;
+    if (b.visibility !== undefined && user.role !== 'admin') {
+      if (b.visibility === 'all' || b.visibility === ('campus_shared' as unknown)) {
+        res.status(403).json({ error: '仅系统管理员可将助手发布为全校可见' });
+        return;
+      }
+    }
+    if (b.defaultProjectId !== undefined && b.defaultProjectId && user.role !== 'admin') {
+      const ownedProj = appDb.db
+        .prepare('SELECT id FROM projects WHERE id = ? AND tenant_id = ? AND user_id = ?')
+        .get(String(b.defaultProjectId).trim(), user.tenantId, user.id);
+      if (!ownedProj) {
+        res.status(403).json({ error: '指定的默认工作区项目不存在或无权绑定' });
+        return;
+      }
+    }
     const now = new Date().toISOString();
 
     const nextName = b.name !== undefined ? String(b.name).trim().slice(0, 24) || existing.name : existing.name;
@@ -2041,6 +2105,10 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.post('/bots/:id/reset', (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (user.role !== 'admin') {
+      res.status(403).json({ error: '仅系统管理员可重置内置助手的全局默认配置' });
+      return;
+    }
     try {
       const bot = resetBuiltInBotForUser(appDb, user.tenantId, req.params.id);
       res.json({ bot });
@@ -2054,7 +2122,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
   // Per-Bot persistent notes (rules / lessons / background) — folds legacy wiki_pages.bot_id idempotently
   router.get('/bots/:id/notes', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2066,7 +2134,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.post('/bots/:id/notes', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2086,7 +2154,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.patch('/bots/:id/notes/:noteId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2106,7 +2174,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.delete('/bots/:id/notes/:noteId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2118,7 +2186,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
   // Unified Bot Activity: top "它的会话" strip + "笔记 → 做过的" work log with validated jump targets
   router.get('/bots/:id/activity', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2247,7 +2315,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.delete('/bots/:id/activity/:runId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2262,7 +2330,7 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.post('/bots/:id/workspace', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.id);
     if (!bot) {
       res.status(404).json({ error: '未找到该助手' });
       return;
@@ -2273,11 +2341,18 @@ export function createBotsRouter(appDb: AppDatabase): Router {
 
   router.delete('/bots/:id', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const existing = getBotByIdOrSlug(appDb, user.tenantId, req.params.id);
-    if (!existing) {
+    const rawRow = appDb.db
+      .prepare('SELECT * FROM bots WHERE tenant_id = ? AND (id = ? OR slug = ?) LIMIT 1')
+      .get(user.tenantId, req.params.id, req.params.id) as BotRow | undefined;
+    if (!rawRow) {
       res.status(404).json({ error: '未找到该助手' });
       return;
     }
+    if (!canUserMutateBotRow(appDb, user, rawRow)) {
+      res.status(403).json({ error: '仅系统管理员或该自定义助手创建者可删除或卸载此助手' });
+      return;
+    }
+    const existing = mapBotRow(rawRow);
     if (existing.roleType === 'coordinator') {
       res.status(400).json({ error: '空间总协调者 Telo Bot 不能移除' });
       return;

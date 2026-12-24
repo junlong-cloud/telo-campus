@@ -1,18 +1,34 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import {
+  deriveDelegationTaskTitle,
   synthesizeBotAvatarFromText,
   type AgentRunDTO,
   type BotAvatarStyle,
   type BotDTO,
+  type ChannelAttachmentDTO,
+  type ChannelMessageDTO,
+  type DelegateTraceItemDTO,
+  type DelegationStepDTO,
+  type DelegationStepStatus,
+  type MessageDTO,
+  type RetryDelegationStepResponse,
   type ScheduleConfigDTO,
+  type ThinkingLevel,
   type UserDTO,
   type WorkspaceUpdateScope
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
-import { ensureTenantDefaultBots, getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser } from './bots.js';
+import {
+  ensureBotDefaultWorkspaceForUser,
+  ensureTenantDefaultBots,
+  getBotByIdOrSlug,
+  listBotsForUser,
+  listBotTeamsForUser
+} from './bots.js';
 import { listAccessibleKbIdsForUser } from './kb.js';
 import { getUserSettings } from './settings.js';
+import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
 import {
   computeNextRunHint,
   computeNextRunHintFromConfig,
@@ -25,6 +41,7 @@ import {
 } from './scheduled.js';
 import { makeSummary, makeWikiSlug, saveWikiRevision, stripMarkdownToPlain } from './library.js';
 import type { HarnessGuard } from './harness.js';
+import type { PiRuntimeManager } from './pi-runtime.js';
 
 export const TELO_CHIEF_TOOL_NAMES = [
   'list_workspace_resources',
@@ -1699,4 +1716,630 @@ export function buildTeloChiefTools(opts: BuildTeloChiefToolsOptions): AgentTool
   }
 
   return tools;
+}
+
+// ============================================================================
+// v0.19 Bot Collaboration UX: Structured Delegation Steps & Single-Step Retry
+// ============================================================================
+
+interface DelegationStepRow {
+  step_id: string;
+  tenant_id: string;
+  user_id: string;
+  scope_type: string;
+  scope_id: string;
+  parent_run_id: string;
+  message_id: string | null;
+  target_bot: string;
+  target_bot_id: string;
+  target_bot_name: string;
+  avatar_style: string;
+  task_title: string;
+  task_prompt: string;
+  done_means: string;
+  project_id: string | null;
+  target_channel_id: string | null;
+  target_channel_name: string | null;
+  model_tier: string;
+  compact_return: number;
+  status: string;
+  error: string;
+  compact_summary: string;
+  attachments_json: string;
+  duration_ms: number;
+  retryable: number;
+  retry_count: number;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+
+function mapDelegationStepRow(row: DelegationStepRow): DelegationStepDTO {
+  let attachments: ChannelAttachmentDTO[] = [];
+  try {
+    const parsed = JSON.parse(row.attachments_json || '[]');
+    if (Array.isArray(parsed)) attachments = parsed as ChannelAttachmentDTO[];
+  } catch {
+    attachments = [];
+  }
+  const status: DelegationStepStatus =
+    row.status === 'completed' || row.status === 'failed' ? row.status : 'running';
+  const modelTier =
+    row.model_tier === 'fast' || row.model_tier === 'strong' ? row.model_tier : 'default';
+  return {
+    stepId: row.step_id,
+    scopeType: row.scope_type === 'session' ? 'session' : 'channel',
+    scopeId: row.scope_id,
+    parentRunId: row.parent_run_id || '',
+    messageId: row.message_id || null,
+    targetBot: row.target_bot,
+    targetBotId: row.target_bot_id,
+    targetBotName: row.target_bot_name || row.target_bot,
+    avatarStyle: (row.avatar_style as BotAvatarStyle) || 'bot-blue',
+    taskTitle: row.task_title || deriveDelegationTaskTitle(row.task_prompt, row.target_bot_name),
+    taskPrompt: row.task_prompt,
+    doneMeans: row.done_means || undefined,
+    projectId: row.project_id || null,
+    targetChannelId: row.target_channel_id || null,
+    targetChannelName: row.target_channel_name || null,
+    modelTier,
+    compactReturn: Boolean(row.compact_return),
+    status,
+    error: row.error || undefined,
+    compactSummary: row.compact_summary || undefined,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    durationMs: Number(row.duration_ms || 0),
+    retryable: Boolean(row.retryable),
+    retryCount: Number(row.retry_count || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    finishedAt: row.finished_at || null
+  };
+}
+
+export function resolveDelegationScopeFromSessionKey(
+  sourceType: AgentRunDTO['sourceType'],
+  sessionId: string
+): { scopeType: 'channel' | 'session'; scopeId: string } {
+  const raw = String(sessionId || '').trim();
+  if (sourceType === 'channel' || raw.startsWith('chn:')) {
+    const parts = raw.split(':');
+    const channelId = parts[0] === 'chn' && parts[1] ? parts[1] : raw;
+    return { scopeType: 'channel', scopeId: channelId };
+  }
+  return { scopeType: 'session', scopeId: raw };
+}
+
+export function recordDelegationStepStart(
+  appDb: AppDatabase,
+  opts: {
+    stepId?: string;
+    tenantId: string;
+    userId: string;
+    scopeType: 'channel' | 'session';
+    scopeId: string;
+    parentRunId: string;
+    targetBot: string;
+    targetBotId: string;
+    targetBotName: string;
+    avatarStyle?: BotAvatarStyle;
+    taskPrompt: string;
+    taskTitle?: string;
+    doneMeans?: string;
+    projectId?: string | null;
+    targetChannelId?: string | null;
+    targetChannelName?: string | null;
+    modelTier?: 'default' | 'fast' | 'strong';
+    compactReturn?: boolean;
+  }
+): DelegationStepDTO {
+  const stepId = opts.stepId || newId('dstep');
+  const now = new Date().toISOString();
+  const taskTitle = opts.taskTitle || deriveDelegationTaskTitle(opts.taskPrompt, opts.targetBotName);
+  appDb.db
+    .prepare(
+      `INSERT INTO delegation_steps (
+        step_id, tenant_id, user_id, scope_type, scope_id, parent_run_id, message_id,
+        target_bot, target_bot_id, target_bot_name, avatar_style, task_title, task_prompt, done_means,
+        project_id, target_channel_id, target_channel_name, model_tier, compact_return,
+        status, error, compact_summary, attachments_json, duration_ms, retryable, retry_count,
+        created_at, updated_at, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', '', '', '[]', 0, 0, 0, ?, ?, NULL)`
+    )
+    .run(
+      stepId,
+      opts.tenantId,
+      opts.userId,
+      opts.scopeType,
+      opts.scopeId,
+      opts.parentRunId || '',
+      opts.targetBot,
+      opts.targetBotId,
+      opts.targetBotName,
+      opts.avatarStyle || 'bot-blue',
+      taskTitle,
+      opts.taskPrompt,
+      opts.doneMeans || '',
+      opts.projectId ?? null,
+      opts.targetChannelId ?? null,
+      opts.targetChannelName ?? null,
+      opts.modelTier || 'default',
+      opts.compactReturn === false ? 0 : 1,
+      now,
+      now
+    );
+
+  const created = appDb.db
+    .prepare('SELECT * FROM delegation_steps WHERE step_id = ?')
+    .get(stepId) as unknown as DelegationStepRow;
+  return mapDelegationStepRow(created);
+}
+
+export function finishDelegationStep(
+  appDb: AppDatabase,
+  stepId: string,
+  opts: {
+    status: 'completed' | 'failed';
+    durationMs: number;
+    compactSummary?: string;
+    error?: string;
+    attachments?: ChannelAttachmentDTO[];
+    retryable?: boolean;
+  }
+): DelegationStepDTO | null {
+  const now = new Date().toISOString();
+  const retryableFlag =
+    opts.retryable !== undefined ? (opts.retryable ? 1 : 0) : opts.status === 'failed' ? 1 : 0;
+  appDb.db
+    .prepare(
+      `UPDATE delegation_steps
+       SET status = ?, error = ?, compact_summary = ?, attachments_json = ?,
+           duration_ms = ?, retryable = ?, updated_at = ?, finished_at = ?
+       WHERE step_id = ?`
+    )
+    .run(
+      opts.status,
+      (opts.error || '').slice(0, 1000),
+      (opts.compactSummary || '').slice(0, 600),
+      JSON.stringify(opts.attachments || []),
+      Math.max(0, Math.round(opts.durationMs || 0)),
+      retryableFlag,
+      now,
+      now,
+      stepId
+    );
+  const row = appDb.db
+    .prepare('SELECT * FROM delegation_steps WHERE step_id = ?')
+    .get(stepId) as unknown as DelegationStepRow | undefined;
+  return row ? mapDelegationStepRow(row) : null;
+}
+
+export function attachMessageIdToDelegationSteps(
+  appDb: AppDatabase,
+  parentRunId: string,
+  messageId: string
+): void {
+  if (!parentRunId || !messageId) return;
+  appDb.db
+    .prepare(
+      `UPDATE delegation_steps
+       SET message_id = ?, updated_at = ?
+       WHERE parent_run_id = ? AND (message_id IS NULL OR message_id = '')`
+    )
+    .run(messageId, new Date().toISOString(), parentRunId);
+}
+
+export function listDelegationStepsForScope(
+  appDb: AppDatabase,
+  tenantId: string,
+  userId: string,
+  scopeType: 'channel' | 'session',
+  scopeId: string,
+  limit = 40
+): DelegationStepDTO[] {
+  const rows = appDb.db
+    .prepare(
+      `SELECT * FROM delegation_steps
+       WHERE tenant_id = ? AND user_id = ? AND scope_type = ? AND scope_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(tenantId, userId, scopeType, scopeId, limit) as unknown as DelegationStepRow[];
+  return rows.map(mapDelegationStepRow);
+}
+
+export function getDelegationStepById(
+  appDb: AppDatabase,
+  tenantId: string,
+  userId: string,
+  stepId: string
+): DelegationStepDTO | null {
+  const row = appDb.db
+    .prepare('SELECT * FROM delegation_steps WHERE step_id = ? AND tenant_id = ? AND user_id = ? LIMIT 1')
+    .get(stepId, tenantId, userId) as unknown as DelegationStepRow | undefined;
+  return row ? mapDelegationStepRow(row) : null;
+}
+
+export interface ExecuteRetryStepResult {
+  httpStatus: number;
+  body: RetryDelegationStepResponse;
+}
+
+export async function executeRetryDelegationStep(opts: {
+  appDb: AppDatabase;
+  runtime: PiRuntimeManager;
+  user: UserDTO;
+  scopeType: 'channel' | 'session';
+  scopeId: string;
+  stepId: string;
+  extraHint?: string;
+  fallbackProjectId?: string | null;
+  selectedKbIds?: string[];
+  defaultModel?: string;
+  thinkingLevel?: ThinkingLevel;
+}): Promise<ExecuteRetryStepResult> {
+  const { appDb, runtime, user, scopeType, scopeId, stepId } = opts;
+  const existing = getDelegationStepById(appDb, user.tenantId, user.id, stepId);
+  if (!existing || existing.scopeType !== scopeType || existing.scopeId !== scopeId) {
+    return {
+      httpStatus: 404,
+      body: { ok: false, step: existing!, error: '未找到对应的委派子步骤记录' }
+    };
+  }
+  if (existing.status === 'running') {
+    return {
+      httpStatus: 409,
+      body: { ok: false, step: existing, error: '该子步骤正在执行中，请勿重复点击' }
+    };
+  }
+  if (!existing.retryable && existing.status === 'completed') {
+    return {
+      httpStatus: 400,
+      body: { ok: false, step: existing, error: '该子步骤已完成，无需重复重试' }
+    };
+  }
+
+  // Enforce campus Token quota pool before retrying
+  const tokenQuota = checkTokenQuotaForUser(appDb, user);
+  if (!tokenQuota.allowed) {
+    recordAiAuditLog(appDb, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      actorName: user.displayName,
+      action: 'quota_blocked',
+      targetType: scopeType === 'channel' ? 'web_channel_retry' : 'web_session_retry',
+      targetId: scopeId,
+      status: 'blocked',
+      summary: tokenQuota.reason || 'Token 配额超限拦截'
+    });
+    return {
+      httpStatus: 429,
+      body: { ok: false, step: existing, error: tokenQuota.reason || '当前 Token 额度池已用尽，请联系管理员调整配额' }
+    };
+  }
+
+  ensureTenantDefaultBots(appDb, user.tenantId);
+  const targetBot =
+    getBotByIdOrSlug(appDb, user.tenantId, existing.targetBotId) ||
+    getBotByIdOrSlug(appDb, user.tenantId, existing.targetBot);
+  if (!targetBot) {
+    return {
+      httpStatus: 404,
+      body: { ok: false, step: existing, error: `未找到目标专家「${existing.targetBotName}」` }
+    };
+  }
+
+  const nextRetryCount = existing.retryCount + 1;
+  const startNow = new Date().toISOString();
+  appDb.db
+    .prepare(
+      `UPDATE delegation_steps
+       SET status = 'running', error = '', retry_count = ?, updated_at = ?
+       WHERE step_id = ?`
+    )
+    .run(nextRetryCount, startNow, stepId);
+
+  const settings = getUserSettings(appDb, user.id);
+  let effectiveProjectId = existing.projectId || opts.fallbackProjectId || targetBot.defaultProjectId || null;
+  if (!effectiveProjectId) {
+    effectiveProjectId = ensureBotDefaultWorkspaceForUser(appDb, user, targetBot).projectId;
+  }
+
+  const extraHint = String(opts.extraHint || '').trim();
+  const retryPrompt = [
+    `【单步重试 · 第 ${nextRetryCount} 次】请仅针对以下失败子任务重新执行并直接交付结果，无需重复之前已成功的其他专家工作。`,
+    existing.taskPrompt,
+    existing.doneMeans ? `验收标准：${existing.doneMeans}` : '',
+    extraHint ? `教师补充说明：${extraHint}` : ''
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const resolvedModel = targetBot.model || opts.defaultModel || settings.defaultModel || 'deepseek-flash';
+  const resolvedThinking: ThinkingLevel =
+    targetBot.thinkingLevel !== 'default'
+      ? (targetBot.thinkingLevel as ThinkingLevel)
+      : opts.thinkingLevel || (settings.thinkingLevel as ThinkingLevel) || 'default';
+  const targetKbIds = Array.from(new Set([...(opts.selectedKbIds || []), ...(targetBot.kbIds || [])]));
+  const subSessionId = newId('subretry');
+  const startedAtMs = Date.now();
+
+  const patchOriginalMessageTrace = (patch: Partial<DelegateTraceItemDTO>) => {
+    if (!existing.messageId) return;
+    if (scopeType === 'channel') {
+      const msgRow = appDb.db
+        .prepare('SELECT delegate_traces_json FROM channel_messages WHERE id = ? AND channel_id = ?')
+        .get(existing.messageId, scopeId) as { delegate_traces_json?: string } | undefined;
+      if (!msgRow) return;
+      let traces: DelegateTraceItemDTO[] = [];
+      try {
+        traces = JSON.parse(msgRow.delegate_traces_json || '[]') as DelegateTraceItemDTO[];
+      } catch {
+        traces = [];
+      }
+      const nextTraces = traces.map((t) =>
+        t.stepId === stepId || (!t.stepId && t.botId === targetBot.id && t.status === 'error')
+          ? { ...t, ...patch, stepId }
+          : t
+      );
+      appDb.db
+        .prepare('UPDATE channel_messages SET delegate_traces_json = ? WHERE id = ?')
+        .run(JSON.stringify(nextTraces), existing.messageId);
+    } else {
+      const msgRow = appDb.db
+        .prepare('SELECT delegate_traces_json FROM chat_messages WHERE id = ? AND session_id = ?')
+        .get(existing.messageId, scopeId) as { delegate_traces_json?: string } | undefined;
+      if (!msgRow) return;
+      let traces: DelegateTraceItemDTO[] = [];
+      try {
+        traces = JSON.parse(msgRow.delegate_traces_json || '[]') as DelegateTraceItemDTO[];
+      } catch {
+        traces = [];
+      }
+      const nextTraces = traces.map((t) =>
+        t.stepId === stepId || (!t.stepId && t.botId === targetBot.id && t.status === 'error')
+          ? { ...t, ...patch, stepId }
+          : t
+      );
+      appDb.db
+        .prepare('UPDATE chat_messages SET delegate_traces_json = ? WHERE id = ?')
+        .run(JSON.stringify(nextTraces), existing.messageId);
+    }
+  };
+
+  try {
+    const subOutcome = await runtime.runSessionTurn({
+      user,
+      sessionId: subSessionId,
+      projectId: effectiveProjectId,
+      selectedExpertId: null,
+      selectedKbIds: targetKbIds,
+      mode: settings.defaultMode || 'agent',
+      permission: settings.defaultPermission === 'ask' ? 'accept-edits' : settings.defaultPermission || 'accept-edits',
+      modelId: resolvedModel,
+      thinkingLevel: resolvedThinking,
+      history: [],
+      userContent: retryPrompt,
+      emit: () => {},
+      bot: targetBot,
+      sourceType: 'delegate',
+      rootSourceType: scopeType === 'channel' ? 'channel' : 'session',
+      channelId: existing.targetChannelId || (scopeType === 'channel' ? scopeId : null),
+      sourceTitle: `单步重试 · ${targetBot.name}`,
+      extraContextBlock: `## 单步断点续跑说明\n此前委派给你的子任务「${existing.taskTitle}」执行中断，教师发起了单步重试。请直接聚焦完成本子任务并落盘所需文件，给出简洁清晰的交付摘要。`,
+      delegateDepth: 1
+    });
+
+    if (subOutcome.errorCode === 'missing_api_key') {
+      throw new Error('模型尚未配置有效 API Key，无法执行单步重试');
+    }
+
+    const durationMs = Date.now() - startedAtMs;
+    if ((subOutcome.tokenStats?.promptTokens || 0) + (subOutcome.tokenStats?.completionTokens || 0) > 0) {
+      recordTokenUsageLedger(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        runId: subOutcome.runId || null,
+        source: scopeType === 'channel' ? 'web_channel' : 'web_session',
+        model: subOutcome.model || resolvedModel,
+        promptTokens: Number(subOutcome.tokenStats?.promptTokens ?? 0),
+        completionTokens: Number(subOutcome.tokenStats?.completionTokens ?? 0)
+      });
+    }
+
+    const cleanContent = String(subOutcome.content || '').trim();
+    const compactSummary = stripMarkdownToPlain(cleanContent).replace(/\s+/g, ' ').trim().slice(0, 240);
+    const updatedStep = finishDelegationStep(appDb, stepId, {
+      status: 'completed',
+      durationMs,
+      compactSummary,
+      attachments: subOutcome.attachments,
+      retryable: false
+    })!;
+
+    patchOriginalMessageTrace({
+      runId: subOutcome.runId,
+      status: 'done',
+      durationMs,
+      summary: compactSummary || '单步重试已完成',
+      compactSummary,
+      error: undefined,
+      retryable: false,
+      retryCount: nextRetryCount
+    });
+
+    const doneAt = new Date().toISOString();
+    const recoveredText = `**已完成单步重试 · ${targetBot.name}（${existing.taskTitle}）**\n\n${cleanContent}`;
+    let postedMessage: ChannelMessageDTO | MessageDTO | undefined;
+
+    if (scopeType === 'channel') {
+      const msgId = newId('cmsg');
+      const recoveredTrace: DelegateTraceItemDTO = {
+        runId: subOutcome.runId,
+        stepId,
+        botId: targetBot.id,
+        targetBot: targetBot.slug,
+        botName: targetBot.name,
+        avatarStyle: targetBot.avatarStyle,
+        task: existing.taskPrompt.slice(0, 140),
+        taskTitle: existing.taskTitle,
+        status: 'done',
+        durationMs,
+        summary: compactSummary || '单步重试已完成',
+        compactSummary,
+        retryable: false,
+        retryCount: nextRetryCount,
+        channelId: existing.targetChannelId || undefined,
+        channelName: existing.targetChannelName || undefined
+      };
+      appDb.db
+        .prepare(
+          `INSERT INTO channel_messages (
+            id, tenant_id, user_id, channel_id, parent_message_id,
+            sender_type, sender_name, sender_bot_id, sender_avatar_style, sender_avatar_text,
+            content, thinking, model, duration_ms, tool_events_json,
+            delegate_traces_json, attachments_json, token_stats_json, wiki_notices_json, run_id, task_session_id, created_at
+          ) VALUES (?, ?, ?, ?, NULL, 'bot', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, NULL, ?)`
+        )
+        .run(
+          msgId,
+          user.tenantId,
+          user.id,
+          scopeId,
+          targetBot.name,
+          targetBot.id,
+          targetBot.avatarStyle,
+          targetBot.avatarText,
+          recoveredText,
+          subOutcome.thinking || '',
+          subOutcome.model || resolvedModel,
+          durationMs,
+          JSON.stringify(subOutcome.toolEvents || []),
+          JSON.stringify([recoveredTrace]),
+          JSON.stringify(subOutcome.attachments || []),
+          JSON.stringify(subOutcome.tokenStats || {}),
+          subOutcome.runId,
+          doneAt
+        );
+      appDb.db
+        .prepare('UPDATE chat_channels SET last_message_preview = ?, last_message_at = ?, updated_at = ? WHERE id = ?')
+        .run(`${targetBot.name}（已重试完成）：${compactSummary.slice(0, 42)}`, doneAt, doneAt, scopeId);
+
+      postedMessage = {
+        id: msgId,
+        channelId: scopeId,
+        parentMessageId: null,
+        replyCount: 0,
+        senderType: 'bot',
+        senderName: targetBot.name,
+        senderBotId: targetBot.id,
+        senderAvatarStyle: targetBot.avatarStyle,
+        senderAvatarText: targetBot.avatarText,
+        content: recoveredText,
+        thinking: subOutcome.thinking || undefined,
+        model: subOutcome.model || resolvedModel,
+        durationMs,
+        toolEvents: subOutcome.toolEvents,
+        delegateTraces: [recoveredTrace],
+        attachments: subOutcome.attachments,
+        tokenStats: subOutcome.tokenStats,
+        wikiNotices: [],
+        replyTo: null,
+        runId: subOutcome.runId,
+        taskSessionId: null,
+        createdAt: doneAt
+      };
+    } else {
+      const msgId = newId('msg');
+      const recoveredTrace: DelegateTraceItemDTO = {
+        runId: subOutcome.runId,
+        stepId,
+        botId: targetBot.id,
+        targetBot: targetBot.slug,
+        botName: targetBot.name,
+        avatarStyle: targetBot.avatarStyle,
+        task: existing.taskPrompt.slice(0, 140),
+        taskTitle: existing.taskTitle,
+        status: 'done',
+        durationMs,
+        summary: compactSummary || '单步重试已完成',
+        compactSummary,
+        retryable: false,
+        retryCount: nextRetryCount
+      };
+      appDb.db
+        .prepare(
+          `INSERT INTO chat_messages
+           (id, tenant_id, user_id, session_id, role, content, thinking, model, token_stats_json, tool_events_json, delegate_traces_json, wiki_notices_json, attachments_json, created_at)
+           VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, '[]', ?, ?)`
+        )
+        .run(
+          msgId,
+          user.tenantId,
+          user.id,
+          scopeId,
+          recoveredText,
+          subOutcome.thinking || '',
+          subOutcome.model || resolvedModel,
+          JSON.stringify(subOutcome.tokenStats || {}),
+          JSON.stringify(subOutcome.toolEvents || []),
+          JSON.stringify([recoveredTrace]),
+          JSON.stringify(subOutcome.attachments || []),
+          doneAt
+        );
+      appDb.db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(doneAt, scopeId);
+      postedMessage = {
+        id: msgId,
+        sessionId: scopeId,
+        role: 'assistant',
+        content: recoveredText,
+        thinking: subOutcome.thinking || undefined,
+        model: subOutcome.model || resolvedModel,
+        tokenStats: Object.keys(subOutcome.tokenStats || {}).length ? subOutcome.tokenStats : undefined,
+        toolEvents: subOutcome.toolEvents.length ? subOutcome.toolEvents : undefined,
+        delegateTraces: [recoveredTrace],
+        attachments: subOutcome.attachments.length ? subOutcome.attachments : undefined,
+        createdAt: doneAt
+      };
+    }
+
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        step: updatedStep,
+        message: postedMessage,
+        attachments: subOutcome.attachments
+      }
+    };
+  } catch (err) {
+    const durationMs = Date.now() - startedAtMs;
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const failedStep = finishDelegationStep(appDb, stepId, {
+      status: 'failed',
+      durationMs,
+      error: errMsg,
+      retryable: true
+    })!;
+    patchOriginalMessageTrace({
+      status: 'error',
+      durationMs,
+      summary: errMsg,
+      error: errMsg,
+      retryable: true,
+      retryCount: nextRetryCount
+    });
+    return {
+      httpStatus: 500,
+      body: {
+        ok: false,
+        step: failedStep,
+        error: `单步重试失败：${errMsg}`
+      }
+    };
+  }
 }

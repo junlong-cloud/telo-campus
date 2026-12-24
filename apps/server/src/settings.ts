@@ -24,8 +24,9 @@ import {
   validateStorageTargetDir
 } from './db.js';
 import type { AuthedRequest } from './auth.js';
-import { requireAdmin } from './admin.js';
+import { getTenantGovernance, requireAdmin } from './admin.js';
 import { maskApiKey, newId } from './crypto.js';
+import { fetchWithSsrfGuard, isCloudMetadataHostOrIp, sanitizeErrorMessage } from './ssrf.js';
 
 interface ProviderRow {
   id: string;
@@ -265,6 +266,11 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
 
   // v0.7.0: Mira-style Model Scanner (input Base URL + API Key -> scan available models live)
   router.post('/providers/scan', async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'admin' && !getTenantGovernance(appDb, user.tenantId).allowUserCustomProviders) {
+      res.status(403).json({ error: '管理员已禁用个人自定义模型服务商接入，请使用学校统一分发的模型服务' });
+      return;
+    }
     const body = (req.body || {}) as Partial<ScanProviderModelsRequest>;
     const rawUrl = (body.baseUrl || '').trim().replace(/\/+$/, '');
     const apiKey = (body.apiKey || '').trim();
@@ -334,8 +340,6 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
     const NOISE_RE = /(?:embedding|rerank|whisper|tts|dall-e|moderation|realtime|audio|transcribe|bge-|text-similarity)/i;
 
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
       const modelsUrl = isAnthropic
         ? rawUrl.endsWith('/v1')
           ? `${rawUrl}/models`
@@ -347,8 +351,17 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
           ? { Authorization: `Bearer ${apiKey}` }
           : {};
 
-      const resp = await fetch(modelsUrl, { headers, signal: controller.signal });
-      clearTimeout(timer);
+      const isAdminOrDesktop = user.role === 'admin' || process.env.TELO_RUNTIME_TARGET === 'desktop';
+      const resp = await fetchWithSsrfGuard(
+        modelsUrl,
+        { headers },
+        {
+          allowPrivateCampusLan: isAdminOrDesktop,
+          allowLoopback: isAdminOrDesktop,
+          maxRedirects: 0,
+          timeoutMs: 9000
+        }
+      );
       const latencyMs = Date.now() - started;
 
       if (!resp.ok) {
@@ -448,6 +461,10 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
 
   router.post('/providers', (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (user.role !== 'admin' && !getTenantGovernance(appDb, user.tenantId).allowUserCustomProviders) {
+      res.status(403).json({ error: '管理员已禁用个人自定义模型服务商接入，请使用学校统一分发的模型服务' });
+      return;
+    }
     const body = (req.body || {}) as Partial<CreateProviderRequest>;
     const name = (body.name || '').trim();
     const baseUrl = (body.baseUrl || '').trim().replace(/\/+$/, '');
@@ -459,6 +476,18 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
     if (!name || !baseUrl) {
       res.status(400).json({ error: '请填写服务商名称和接口地址' });
       return;
+    }
+    if (!baseUrl.startsWith('mock://')) {
+      try {
+        const parsed = new URL(baseUrl);
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || isCloudMetadataHostOrIp(parsed.hostname)) {
+          res.status(400).json({ error: '安全策略拦截了不合法或指向云元数据的服务地址' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: '接口地址格式无效' });
+        return;
+      }
     }
     if (!models.length) {
       res.status(400).json({ error: '请至少填写一个模型名称' });
@@ -520,6 +549,10 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
 
   router.patch('/providers/:id', (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    if (user.role !== 'admin' && !getTenantGovernance(appDb, user.tenantId).allowUserCustomProviders) {
+      res.status(403).json({ error: '管理员已禁用个人自定义模型服务商修改' });
+      return;
+    }
     const existing = appDb.db
       .prepare('SELECT * FROM model_providers WHERE id = ? AND tenant_id = ? AND user_id = ?')
       .get(req.params.id, user.tenantId, user.id) as ProviderRow | undefined;
@@ -654,14 +687,18 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
     }
 
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
       const probeUrl = row.category === 'classifier' ? baseUrl : `${baseUrl}/models`;
-      const resp = await fetch(probeUrl, {
-        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-        signal: controller.signal
-      });
-      clearTimeout(timer);
+      const isAdminOrDesktop = user.role === 'admin' || process.env.TELO_RUNTIME_TARGET === 'desktop';
+      const resp = await fetchWithSsrfGuard(
+        probeUrl,
+        { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} },
+        {
+          allowPrivateCampusLan: isAdminOrDesktop,
+          allowLoopback: isAdminOrDesktop,
+          maxRedirects: 0,
+          timeoutMs: 8000
+        }
+      );
       const latencyMs = Date.now() - started;
 
       if (resp.ok || (row.category === 'classifier' && resp.status < 500 && resp.status !== 401 && resp.status !== 403)) {
@@ -681,7 +718,7 @@ export function createSettingsRouter(appDb: AppDatabase): Router {
       res.json({
         ok: false,
         latencyMs,
-        message: `无法连接到 ${baseUrl}（${err instanceof Error ? err.message : '网络异常'}）`
+        message: `无法连接到服务地址（${sanitizeErrorMessage(err, 160)}）`
       });
     }
   });

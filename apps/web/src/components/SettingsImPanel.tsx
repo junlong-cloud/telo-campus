@@ -533,10 +533,11 @@ export const SettingsImPanel: React.FC<SettingsImPanelProps> = ({
             </p>
 
             <div className="telo-qr-box" style={{ position: 'relative' }}>
-              <div
+              <img
                 className="telo-qr-svg"
                 style={{ opacity: qrStatus === 'expired' || qrStatus === 'error' ? 0.25 : 1 }}
-                dangerouslySetInnerHTML={{ __html: qrData.qrSvg }}
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrData.qrSvg)}`}
+                alt="微信扫码绑定二维码"
               />
             </div>
 

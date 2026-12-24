@@ -22,8 +22,10 @@ import {
   canUserAccessScopedResource,
   canUserManageScopedResource,
   getUserOrgContext,
-  normalizeVisibility
+  normalizeVisibility,
+  resolveAuthorizedResourceScope
 } from './campus-org.js';
+import { assertUrlSafeAsync, validateUrlSync } from './ssrf.js';
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 const MCP_REQUEST_TIMEOUT_MS = 20_000;
@@ -447,64 +449,18 @@ function isPrivateOrLoopbackHostOrIp(host: string): boolean {
 export function validateConnectorUrl(
   rawUrl: string
 ): { ok: true; url: URL } | { ok: false; error: string } {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) {
-    return { ok: false, error: '请填写连接器服务地址（HTTP / HTTPS）' };
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { ok: false, error: '服务地址格式无效，请以 https:// 或 http:// 开头' };
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { ok: false, error: '仅支持 http:// 或 https:// 协议的远程 MCP 连接器地址' };
-  }
-  const host = normalizeHost(parsed.hostname);
-  if (!host) {
-    return { ok: false, error: '服务地址缺少有效主机名' };
-  }
-  if (isMetadataHostOrIp(host)) {
-    return {
-      ok: false,
-      error: `安全策略已拦截对云元数据/链路本地地址（${parsed.hostname}）的访问`
-    };
-  }
-  if (!isLocalMcpAllowed() && isPrivateOrLoopbackHostOrIp(host)) {
-    return {
-      ok: false,
-      error: `安全策略已拦截对本机或内网地址（${parsed.hostname}）的访问，请使用公开可访问的 HTTPS MCP 地址`
-    };
-  }
-  return { ok: true, url: parsed };
+  const checked = validateUrlSync(rawUrl, {
+    allowPrivateCampusLan: isLocalMcpAllowed(),
+    allowLoopback: isLocalMcpAllowed()
+  });
+  return checked;
 }
 
 async function assertConnectorUrlSafeForRequest(rawUrl: string): Promise<URL> {
-  const validated = validateConnectorUrl(rawUrl);
-  if (!validated.ok) {
-    throw new Error(validated.error);
-  }
-  const host = normalizeHost(validated.url.hostname);
-  if (net.isIP(host) === 0) {
-    try {
-      const records = await dns.lookup(host, { all: true });
-      const allowLocal = isLocalMcpAllowed();
-      for (const rec of records) {
-        if (isMetadataHostOrIp(rec.address)) {
-          throw new Error(`安全策略已拦截：域名 ${host} 解析到受限元数据地址`);
-        }
-        if (!allowLocal && isPrivateOrLoopbackHostOrIp(rec.address)) {
-          throw new Error(`安全策略已拦截：域名 ${host} 解析到内网或回环地址（${rec.address}）`);
-        }
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('安全策略已拦截')) {
-        throw err;
-      }
-      // DNS lookup errors (ENOTFOUND, etc.) will surface cleanly during fetch
-    }
-  }
-  return validated.url;
+  return assertUrlSafeAsync(rawUrl, {
+    allowPrivateCampusLan: isLocalMcpAllowed(),
+    allowLoopback: isLocalMcpAllowed()
+  });
 }
 
 function sanitizeCustomHeaders(input: unknown): Record<string, string> {
@@ -1641,24 +1597,18 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
       Object.keys(customHeaders).length > 0 ? appDb.secretBox.encrypt(JSON.stringify(customHeaders)) : '';
 
     const enabled = body.enabled !== false ? 1 : 0;
-    const requestedVis = normalizeVisibility(body.visibility);
-    const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
-    if (requestedVis === 'campus_shared' && user.role !== 'admin' && !org.orgRoles.has('campus_admin')) {
-      res.status(403).json({ error: '仅校级管理员可发布全校共享连接器' });
+    const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
+      visibility: body.visibility,
+      deptId: body.deptId,
+      majorId: body.majorId
+    });
+    if (!scopeRes.ok) {
+      res.status(403).json({ error: scopeRes.error });
       return;
     }
-    const deptId =
-      body.deptId !== undefined
-        ? body.deptId || null
-        : requestedVis === 'dept_shared' || requestedVis === 'major_shared'
-          ? org.primaryDeptId
-          : null;
-    const majorId =
-      body.majorId !== undefined
-        ? body.majorId || null
-        : requestedVis === 'major_shared'
-          ? org.primaryMajorId
-          : null;
+    const requestedVis = scopeRes.visibility;
+    const deptId = scopeRes.deptId;
+    const majorId = scopeRes.majorId;
 
     const id = newId('mcp');
     const now = new Date().toISOString();
@@ -1915,10 +1865,18 @@ export function createConnectorsRouter(appDb: AppDatabase): Router {
     }
 
     const nextEnabled = body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled;
-    const nextVis =
-      body.visibility !== undefined ? normalizeVisibility(body.visibility) : normalizeVisibility(existing.visibility);
-    const nextDeptId = body.deptId !== undefined ? body.deptId || null : existing.dept_id || null;
-    const nextMajorId = body.majorId !== undefined ? body.majorId || null : existing.major_id || null;
+    const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
+      visibility: body.visibility !== undefined ? body.visibility : existing.visibility,
+      deptId: body.deptId !== undefined ? body.deptId : existing.dept_id,
+      majorId: body.majorId !== undefined ? body.majorId : existing.major_id
+    });
+    if (!scopeRes.ok) {
+      res.status(403).json({ error: scopeRes.error });
+      return;
+    }
+    const nextVis = scopeRes.visibility;
+    const nextDeptId = scopeRes.deptId;
+    const nextMajorId = scopeRes.majorId;
     const now = new Date().toISOString();
 
     appDb.db

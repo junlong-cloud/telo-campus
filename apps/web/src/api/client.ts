@@ -42,6 +42,7 @@ import type {
   CreateSessionRequest,
   CreateWikiPageRequest,
   DelegateTraceItemDTO,
+  DelegationStepDTO,
   EnhancePromptRequest,
   EnhancePromptResponse,
   ExpertDetailResponse,
@@ -86,6 +87,7 @@ import type {
   PptxDirectEditResponse,
   PredictNextInputRequest,
   PredictNextInputResponse,
+  PreferenceSuggestionDTO,
   ProjectDTO,
   ProjectFileContentResponse,
   ProjectFileDTO,
@@ -98,6 +100,7 @@ import type {
   ResolveClarityRequest,
   ResolveWikiConflictRequest,
   ResourceVisibility,
+  RetryDelegationStepResponse,
   ScanProviderModelsRequest,
   ScanProviderModelsResponse,
   ScheduledTaskDTO,
@@ -212,6 +215,24 @@ export interface StreamEventHandlers {
     resultPreview: string;
     citations?: KbToolCitationDTO[];
   }) => void;
+  onDelegateStart?: (payload: {
+    stepId?: string;
+    botId: string;
+    targetBot?: string;
+    botName: string;
+    avatarStyle: string;
+    task: string;
+    taskTitle?: string;
+    channelId?: string;
+    channelName?: string;
+  }) => void;
+  onDelegateProgress?: (payload: {
+    botId?: string;
+    botName?: string;
+    channelId?: string;
+    step: string;
+  }) => void;
+  onDelegateEnd?: (payload: DelegateTraceItemDTO) => void;
   onProjectFilesChanged?: (payload: { projectId: string }) => void;
   onBrowserUpdated?: (state: BrowserStateDTO) => void;
   onMemorySaved?: (payload: { memory: MemoryItemDTO }) => void;
@@ -298,6 +319,34 @@ function dispatchSseBlock(block: string, handlers: StreamEventHandlers): void {
           citations?: KbToolCitationDTO[];
         }
       );
+      break;
+    case 'delegate_start':
+      handlers.onDelegateStart?.(
+        parsed as {
+          stepId?: string;
+          botId: string;
+          targetBot?: string;
+          botName: string;
+          avatarStyle: string;
+          task: string;
+          taskTitle?: string;
+          channelId?: string;
+          channelName?: string;
+        }
+      );
+      break;
+    case 'delegate_progress':
+      handlers.onDelegateProgress?.(
+        parsed as {
+          botId?: string;
+          botName?: string;
+          channelId?: string;
+          step: string;
+        }
+      );
+      break;
+    case 'delegate_end':
+      handlers.onDelegateEnd?.(parsed as DelegateTraceItemDTO);
       break;
     case 'project_files_changed':
       handlers.onProjectFilesChanged?.(parsed as { projectId: string });
@@ -504,6 +553,13 @@ export const api = {
     requestJson<{ ok: true }>(`/api/sessions/${encodeURIComponent(id)}/abort`, {
       method: 'POST'
     }),
+  listSessionSteps: (id: string) =>
+    requestJson<{ steps: DelegationStepDTO[] }>(`/api/sessions/${encodeURIComponent(id)}/steps`),
+  retrySessionStep: (id: string, stepId: string, extraHint?: string) =>
+    requestJson<RetryDelegationStepResponse>(`/api/sessions/${encodeURIComponent(id)}/retry-step`, {
+      method: 'POST',
+      body: JSON.stringify({ stepId, ...(extraHint ? { extraHint } : {}) })
+    }),
   resolveApproval: (
     approvalId: string,
     decision: 'approved' | 'rejected',
@@ -695,13 +751,31 @@ export const api = {
       { method: 'POST' }
     ),
 
-  // v0.2.0: Personal Memories
+  // v0.2.0: Personal Memories & v0.19 Preference Learning
   listMemories: () => requestJson<MemoriesResponse>('/api/memories'),
-  createMemory: (content: string) =>
-    requestJson<{ memory: MemoryItemDTO }>('/api/memories', {
+  createMemory: (content: string, opts?: { botId?: string | null; sourceSessionId?: string | null }) =>
+    requestJson<{ memory: MemoryItemDTO; botNoteId?: string }>('/api/memories', {
       method: 'POST',
-      body: JSON.stringify({ content })
+      body: JSON.stringify({
+        content,
+        ...(opts?.botId ? { botId: opts.botId } : {}),
+        ...(opts?.sourceSessionId ? { sourceSessionId: opts.sourceSessionId } : {})
+      })
     }),
+  suggestMemoryPreference: (payload: {
+    userText: string;
+    assistantText: string;
+    attachmentNames?: string[];
+    botId?: string | null;
+    botName?: string | null;
+  }) =>
+    requestJson<{ suggestion: PreferenceSuggestionDTO | null; memoryEnabled: boolean }>(
+      '/api/memories/suggest-preference',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }
+    ),
   deleteMemory: (id: string) =>
     requestJson<{ ok: true }>(`/api/memories/${encodeURIComponent(id)}`, {
       method: 'DELETE'
@@ -1019,6 +1093,16 @@ export const api = {
     requestJson<{ ok: true }>(`/api/channels/${encodeURIComponent(channelId)}/abort`, {
       method: 'POST'
     }),
+  listChannelSteps: (channelId: string) =>
+    requestJson<{ steps: DelegationStepDTO[] }>(`/api/channels/${encodeURIComponent(channelId)}/steps`),
+  retryChannelStep: (channelId: string, stepId: string, extraHint?: string) =>
+    requestJson<RetryDelegationStepResponse>(
+      `/api/channels/${encodeURIComponent(channelId)}/retry-step`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ stepId, ...(extraHint ? { extraHint } : {}) })
+      }
+    ),
   listActiveChannelRuns: () =>
     requestJson<{ runs: ActiveRunSummaryDTO[] }>('/api/channels/active-runs'),
   attachChannelStream: async (
@@ -1040,10 +1124,13 @@ export const api = {
         citations?: KbToolCitationDTO[];
       }) => void;
       onDelegateStart?: (data: {
+        stepId?: string;
         botId: string;
+        targetBot?: string;
         botName: string;
         avatarStyle: string;
         task: string;
+        taskTitle?: string;
         channelId?: string;
         channelName?: string;
       }) => void;
@@ -1172,10 +1259,13 @@ export const api = {
         citations?: KbToolCitationDTO[];
       }) => void;
       onDelegateStart?: (data: {
+        stepId?: string;
         botId: string;
+        targetBot?: string;
         botName: string;
         avatarStyle: string;
         task: string;
+        taskTitle?: string;
         channelId?: string;
         channelName?: string;
       }) => void;

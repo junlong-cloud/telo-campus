@@ -109,7 +109,8 @@ const ALLOWED_MIRROR_TABLES = new Set([
   'token_usage_ledger',
   'token_quota_reservations',
   'campus_resource_grants',
-  'ai_audit_logs'
+  'ai_audit_logs',
+  'delegation_steps'
 ]);
 
 const SAFE_IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;

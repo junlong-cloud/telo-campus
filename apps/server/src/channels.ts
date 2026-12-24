@@ -23,13 +23,15 @@ import { newId } from './crypto.js';
 import {
   ensureBotDefaultWorkspaceForUser,
   ensureTenantDefaultBots,
+  getAccessibleBotForUser,
   getBotByIdOrSlug,
   listBotsForUser
 } from './bots.js';
 import { getUserSettings } from './settings.js';
-import { syncMessageAttachmentsToProject } from './files.js';
+import { canUserIdAccessProject, syncMessageAttachmentsToProject } from './files.js';
 import { getTenantGovernance, getUserTodayMessageCount } from './admin.js';
 import {
+  checkTokenQuotaForUser,
   recordAiAuditLog,
   recordTokenUsageLedger,
   releaseTokenQuotaReservation,
@@ -38,6 +40,11 @@ import {
 } from './campus-org.js';
 import { buildRollingGroupSummary } from './harness.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
+import {
+  attachMessageIdToDelegationSteps,
+  executeRetryDelegationStep,
+  listDelegationStepsForScope
+} from './telo-chief-tools.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
 
@@ -441,9 +448,9 @@ export function createChannelsRouter(
   router.post('/channels/dm/:botId', (req: AuthedRequest, res) => {
     const user = req.authUser!;
     ensureTenantDefaultBots(appDb, user.tenantId);
-    const bot = getBotByIdOrSlug(appDb, user.tenantId, req.params.botId);
+    const bot = getAccessibleBotForUser(appDb, user, req.params.botId);
     if (!bot) {
-      res.status(404).json({ error: '未找到该助手' });
+      res.status(404).json({ error: '未找到该助手或无权访问' });
       return;
     }
     const existing = appDb.db
@@ -461,6 +468,10 @@ export function createChannelsRouter(
 
     const id = newId('chn');
     const now = new Date().toISOString();
+    const safeBotProjectId =
+      bot.defaultProjectId && canUserIdAccessProject(appDb, user.tenantId, user.id, bot.defaultProjectId)
+        ? bot.defaultProjectId
+        : null;
     appDb.db
       .prepare(
         `INSERT INTO chat_channels (
@@ -478,7 +489,7 @@ export function createChannelsRouter(
         bot.avatarStyle,
         bot.avatarText,
         JSON.stringify([bot.id]),
-        bot.defaultProjectId ?? null,
+        safeBotProjectId,
         JSON.stringify(bot.kbIds || []),
         `已开始与 ${bot.name} 对话`,
         now,
@@ -520,6 +531,12 @@ export function createChannelsRouter(
     const now = new Date().toISOString();
     const memberNames = validBots.map((b) => b.name).join('、');
 
+    const requestedProjectId = body.projectId ? String(body.projectId).trim() : null;
+    if (requestedProjectId && !canUserIdAccessProject(appDb, user.tenantId, user.id, requestedProjectId)) {
+      res.status(403).json({ error: '指定的项目空间不存在或无权绑定' });
+      return;
+    }
+
     const groupStyle: BotAvatarStyle =
       primary.roleType === 'coordinator' || primary.avatarStyle === 'bot-blue' ? 'grad-sky' : primary.avatarStyle;
 
@@ -541,7 +558,7 @@ export function createChannelsRouter(
         groupStyle,
         name.slice(0, 1),
         JSON.stringify(uniqueIds),
-        body.projectId ?? null,
+        requestedProjectId,
         JSON.stringify(Array.isArray(body.kbIds) ? body.kbIds : []),
         `已拉入 ${memberNames}，输入 @ 可指定成员干活`,
         now,
@@ -581,11 +598,33 @@ export function createChannelsRouter(
     const now = new Date().toISOString();
     const nextName = body.name !== undefined ? String(body.name).trim().slice(0, 40) || existing.name : existing.name;
     const nextDesc = body.description !== undefined ? String(body.description).slice(0, 120) : existing.description;
-    const nextMembers =
-      body.memberBotIds !== undefined
-        ? JSON.stringify(Array.from(new Set(body.memberBotIds)))
-        : existing.member_bot_ids_json;
-    const nextProject = body.projectId !== undefined ? body.projectId : existing.project_id;
+    let nextMembers = existing.member_bot_ids_json;
+    if (body.memberBotIds !== undefined) {
+      const allowedBots = listBotsForUser(appDb, user);
+      const allowedBotIds = new Set(allowedBots.map((b) => b.id));
+      const filteredMembers = Array.from(
+        new Set(
+          (Array.isArray(body.memberBotIds) ? body.memberBotIds : [])
+            .map((id) => allowedBots.find((b) => b.id === id || b.slug === id)?.id || '')
+            .filter((id) => id && allowedBotIds.has(id))
+        )
+      );
+      if (filteredMembers.length === 0) {
+        res.status(403).json({ error: '所选助手不存在或无权加入群聊' });
+        return;
+      }
+      nextMembers = JSON.stringify(filteredMembers);
+    }
+    const nextProject =
+      body.projectId !== undefined
+        ? body.projectId
+          ? String(body.projectId).trim()
+          : null
+        : existing.project_id;
+    if (nextProject && !canUserIdAccessProject(appDb, user.tenantId, user.id, nextProject)) {
+      res.status(403).json({ error: '指定的项目空间不存在或无权绑定' });
+      return;
+    }
     const nextKbs = body.kbIds !== undefined ? JSON.stringify(body.kbIds) : existing.kb_ids_json;
     const nextSummary = body.groupSummary !== undefined ? String(body.groupSummary).slice(0, 1200) : existing.group_summary;
     const nextPinned = body.pinned !== undefined ? (body.pinned ? 1 : 0) : existing.pinned ? 1 : 0;
@@ -734,6 +773,48 @@ export function createChannelsRouter(
     res.json({ ok: true });
   });
 
+  router.get('/channels/:id/steps', (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const row = loadChannelRow(user.tenantId, user.id, req.params.id);
+    if (!row) {
+      res.status(404).json({ error: '未找到该消息对话' });
+      return;
+    }
+    const steps = listDelegationStepsForScope(appDb, user.tenantId, user.id, 'channel', row.id);
+    res.json({ steps });
+  });
+
+  router.post('/channels/:id/retry-step', async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const row = loadChannelRow(user.tenantId, user.id, req.params.id);
+    if (!row) {
+      res.status(404).json({ error: '未找到该消息对话' });
+      return;
+    }
+    const body = (req.body || {}) as { stepId?: string; extraHint?: string };
+    const stepId = String(body.stepId || '').trim();
+    if (!stepId) {
+      res.status(400).json({ error: '请提供需要重试的步骤 ID（stepId）' });
+      return;
+    }
+    const settings = getUserSettings(appDb, user.id);
+    const channelKbIds = parseJson<string[]>(row.kb_ids_json, []);
+    const result = await executeRetryDelegationStep({
+      appDb,
+      runtime,
+      user,
+      scopeType: 'channel',
+      scopeId: row.id,
+      stepId,
+      extraHint: body.extraHint,
+      fallbackProjectId: row.project_id,
+      selectedKbIds: channelKbIds,
+      defaultModel: settings.defaultModel || 'deepseek-flash',
+      thinkingLevel: (settings.thinkingLevel as ThinkingLevel) || 'default'
+    });
+    res.status(result.httpStatus).json(result.body);
+  });
+
   router.post('/channels/:id/messages', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const row = loadChannelRow(user.tenantId, user.id, req.params.id);
@@ -770,7 +851,7 @@ export function createChannelsRouter(
       }
     }
 
-    // Enforce Campus shared Token quota pool across all Web channel chats (atomic reservation)
+    // Enforce Campus shared Token quota pool across all Web channel chats (atomic DB reservation)
     const tokenQuota = reserveTokenQuotaForUser(appDb, user, {
       deptId: user.deptId ?? null,
       majorId: user.majorId ?? null,
@@ -1026,8 +1107,16 @@ export function createChannelsRouter(
         runSet.add(runKey);
 
         try {
-          for (const targetBot of targets) {
+          for (let botIdx = 0; botIdx < targets.length; botIdx += 1) {
+            const targetBot = targets[botIdx]!;
             if (isAborted()) break;
+            if (botIdx > 0) {
+              const midQuota = checkTokenQuotaForUser(appDb, user);
+              if (!midQuota.allowed) {
+                emit('error', { message: midQuota.reason || '当前 Token 额度池已用尽，后续助手已停止执行' });
+                break;
+              }
+            }
             emit('bot_start', {
               botId: targetBot.id,
               botName: targetBot.name,
@@ -1036,7 +1125,11 @@ export function createChannelsRouter(
             });
 
             // v0.10.0: Ensure every Bot has a dedicated default workspace when no manual project is bound
-            let effectiveProjectId = row.project_id || targetBot.defaultProjectId || null;
+            const candidateProj = row.project_id || targetBot.defaultProjectId || null;
+            let effectiveProjectId =
+              candidateProj && canUserIdAccessProject(appDb, user.tenantId, user.id, candidateProj)
+                ? candidateProj
+                : null;
             if (!effectiveProjectId) {
               const ws = ensureBotDefaultWorkspaceForUser(appDb, user, targetBot);
               effectiveProjectId = ws.projectId;
@@ -1203,8 +1296,8 @@ export function createChannelsRouter(
               appDb.db
                 .prepare(
                   `INSERT INTO chat_messages
-                   (id, tenant_id, user_id, session_id, role, content, thinking, model, token_stats_json, tool_events_json, wiki_notices_json, attachments_json, created_at)
-                   VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)`
+                   (id, tenant_id, user_id, session_id, role, content, thinking, model, token_stats_json, tool_events_json, delegate_traces_json, wiki_notices_json, attachments_json, created_at)
+                   VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
                 )
                 .run(
                   linkedTaskAssistantMsgId,
@@ -1216,6 +1309,7 @@ export function createChannelsRouter(
                   outcome.model || '',
                   JSON.stringify(outcome.tokenStats),
                   JSON.stringify(outcome.toolEvents),
+                  JSON.stringify(outcome.delegateTraces || []),
                   JSON.stringify(wikiNotices),
                   JSON.stringify(outcome.attachments || []),
                   doneAt
@@ -1254,6 +1348,8 @@ export function createChannelsRouter(
                 linkedTaskSessionId,
                 doneAt
               );
+
+            attachMessageIdToDelegationSteps(appDb, outcome.runId, msgId);
 
             const savedBotMsg = mapChannelMsgRowSafe(
               appDb,
