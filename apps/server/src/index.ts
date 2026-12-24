@@ -18,7 +18,16 @@ const bundle = createServer({
 
 bundle.app.listen(PORT, HOST, () => {
   console.log(`[Telo-Campus Server v0.19.0] listening on http://${HOST}:${PORT} (web · db=${bundle.appDb.dbDriver})`);
-  console.log('[Telo-Campus Server] 默认管理员初始账号：admin / admin123（首次运行自动初始化）');
+  const hasCustomAdminPwd = String(process.env.TELO_INITIAL_ADMIN_PASSWORD || '').trim().length >= 8;
+  if (hasCustomAdminPwd) {
+    console.log(
+      '[Telo-Campus Server] 初始管理员账号：admin（口令已由 TELO_INITIAL_ADMIN_PASSWORD 配置，仅首次空库初始化生效）'
+    );
+  } else {
+    console.log(
+      '[Telo-Campus Server] 默认管理员初始账号：admin / admin123（仅首次空库初始化生效；生产请配置 TELO_INITIAL_ADMIN_PASSWORD 并在首次登录后改密）'
+    );
+  }
 });
 
 let shuttingDown = false;

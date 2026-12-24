@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createServer } from './app.js';
+import { resolveInitialAdminPassword } from './db.js';
 import { signCampusSsoToken, verifyCampusSsoToken } from './campus-sso.js';
 import { sanitizeFileName } from './files.js';
 import { runProjectScriptForUser } from './project-sandbox.js';
@@ -841,5 +842,126 @@ test('RedTeam-3: Cross-dept/major IDOR, connector/bot escalation, protected exte
     else process.env.TELO_CAMPUS_SSO_SECRET = prevSsoSecret;
     if (prevProtected === undefined) delete process.env.TELO_PROTECTED_EXTERNAL_KB_IDS;
     else process.env.TELO_PROTECTED_EXTERNAL_KB_IDS = prevProtected;
+  }
+});
+
+test('RedTeam-4: M-07 TELO_INITIAL_ADMIN_PASSWORD custom seed, default compatibility & weak/short password warnings', async () => {
+  const prevInitPwd = process.env.TELO_INITIAL_ADMIN_PASSWORD;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const origWarn = console.warn;
+  const tempDirs: string[] = [];
+
+  const captureWarnings = () => {
+    const msgs: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      msgs.push(args.map((a) => String(a)).join(' '));
+    };
+    return msgs;
+  };
+
+  const listenOnLoopback = (app: ReturnType<typeof createServer>['app']) =>
+    new Promise<{ server: ReturnType<typeof app.listen>; base: string }>((resolve) => {
+      const server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as AddressInfo;
+        resolve({ server, base: `http://127.0.0.1:${addr.port}` });
+      });
+    });
+
+  try {
+    // 4a. Custom strong TELO_INITIAL_ADMIN_PASSWORD (>= 8 chars) takes effect on fresh init
+    const customPwd = 'CampusProd#2026!';
+    process.env.TELO_INITIAL_ADMIN_PASSWORD = customPwd;
+    delete process.env.NODE_ENV;
+    const warningsCustom = captureWarnings();
+
+    const dirCustom = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-m07-custom-'));
+    tempDirs.push(dirCustom);
+    const bundleCustom = createServer({ dataDir: dirCustom });
+    const { server: serverCustom, base: baseCustom } = await listenOnLoopback(bundleCustom.app);
+    try {
+      const badLogin = await fetch(`${baseCustom}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin123' })
+      });
+      assert.equal(badLogin.status, 401, 'Default admin123 must be rejected when TELO_INITIAL_ADMIN_PASSWORD is set');
+
+      const okLogin = await fetch(`${baseCustom}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: customPwd })
+      });
+      assert.equal(okLogin.status, 200, 'Configured TELO_INITIAL_ADMIN_PASSWORD must succeed');
+      assert.equal(
+        warningsCustom.some((w) => w.includes('TELO_INITIAL_ADMIN_PASSWORD')),
+        false,
+        'Strong custom initial password should not trigger security warnings'
+      );
+    } finally {
+      await new Promise<void>((r) => serverCustom.close(() => r()));
+      bundleCustom.close();
+    }
+
+    // 4b. Too-short TELO_INITIAL_ADMIN_PASSWORD (< 8 chars) warns clearly and falls back to admin123
+    process.env.TELO_INITIAL_ADMIN_PASSWORD = 'short7!';
+    const warningsShort = captureWarnings();
+    const dirShort = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-m07-short-'));
+    tempDirs.push(dirShort);
+    const bundleShort = createServer({ dataDir: dirShort });
+    const { server: serverShort, base: baseShort } = await listenOnLoopback(bundleShort.app);
+    try {
+      assert.ok(
+        warningsShort.some((w) => w.includes('长度不足 8 位') && w.includes('TELO_INITIAL_ADMIN_PASSWORD')),
+        `Expected short-password warning, got: ${warningsShort.join(' | ')}`
+      );
+      const fallbackLogin = await fetch(`${baseShort}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'admin123' })
+      });
+      assert.equal(fallbackLogin.status, 200, 'Short env password should safely fall back to admin123');
+    } finally {
+      await new Promise<void>((r) => serverShort.close(() => r()));
+      bundleShort.close();
+    }
+
+    // 4c. Unset in SQLite dev mode keeps admin123 silently; production or MySQL mode emits explicit weak-password warning
+    delete process.env.TELO_INITIAL_ADMIN_PASSWORD;
+    delete process.env.NODE_ENV;
+    const devRes = resolveInitialAdminPassword('sqlite');
+    assert.equal(devRes.password, 'admin123');
+    assert.equal(devRes.usedCustom, false);
+    assert.equal(devRes.warning, undefined, 'SQLite dev mode should stay quiet for test/dev compatibility');
+
+    const mysqlRes = resolveInitialAdminPassword('mysql');
+    assert.equal(mysqlRes.password, 'admin123');
+    assert.ok(mysqlRes.warning?.includes('默认弱口令 admin123'), 'MySQL mode without initial password must warn');
+
+    process.env.NODE_ENV = 'production';
+    const warningsProd = captureWarnings();
+    const dirProd = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-m07-prod-'));
+    tempDirs.push(dirProd);
+    const bundleProd = createServer({ dataDir: dirProd });
+    try {
+      assert.ok(
+        warningsProd.some((w) => w.includes('默认弱口令 admin123') && w.includes('TELO_INITIAL_ADMIN_PASSWORD')),
+        `Production mode without TELO_INITIAL_ADMIN_PASSWORD must emit warning, got: ${warningsProd.join(' | ')}`
+      );
+    } finally {
+      bundleProd.close();
+    }
+  } finally {
+    console.warn = origWarn;
+    if (prevInitPwd === undefined) delete process.env.TELO_INITIAL_ADMIN_PASSWORD;
+    else process.env.TELO_INITIAL_ADMIN_PASSWORD = prevInitPwd;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    for (const d of tempDirs) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true });
+      } catch {
+        // ignore temp cleanup errors
+      }
+    }
   }
 });

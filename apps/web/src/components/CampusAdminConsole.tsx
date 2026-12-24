@@ -80,6 +80,7 @@ function fmtNum(n: number): string {
 export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, skills, onNotify }) => {
   const [subTab, setSubTab] = useState<CampusSubTab>('overview');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [overview, setOverview] = useState<CampusAdminOverviewResponse | null>(null);
   const [departments, setDepartments] = useState<OrgDepartmentDTO[]>([]);
   const [majors, setMajors] = useState<OrgMajorDTO[]>([]);
@@ -116,6 +117,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [ov, dRes, mRes, memRes, qRes, lRes, gRes, tRes] = await Promise.all([
         api.getCampusAdminOverview(),
@@ -135,14 +137,20 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
       setLedger(lRes.ledger);
       setGrants(gRes.grants);
       setTasks(tRes.tasks);
-      if (!majorDeptId && dRes.departments[0]) setMajorDeptId(dRes.departments[0].id);
-      if (!memberUserId && users[0]) setMemberUserId(users[0].id);
+      setMajorDeptId((prev) =>
+        prev && dRes.departments.some((d) => d.id === prev) ? prev : dRes.departments[0]?.id || ''
+      );
+      setMemberUserId((prev) =>
+        prev && users.some((u) => u.id === prev) ? prev : users[0]?.id || ''
+      );
     } catch (err) {
-      onNotify(err instanceof ApiError ? err.message : '加载校级治理数据失败', 'error');
+      const msg = err instanceof ApiError ? err.message : '加载校级治理数据失败';
+      setLoadError(msg);
+      onNotify(msg, 'error');
     } finally {
       setLoading(false);
     }
-  }, [majorDeptId, memberUserId, onNotify, users]);
+  }, [onNotify, users]);
 
   useEffect(() => {
     void loadData();
@@ -155,7 +163,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
 
   const handleAddDept = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!deptCode.trim() || !deptName.trim()) return;
+    if (!deptCode.trim() || !deptName.trim()) {
+      onNotify('请填写院系代码和院系名称', 'error');
+      return;
+    }
     try {
       await api.upsertCampusDepartment({ code: deptCode.trim(), name: deptName.trim() });
       setDeptCode('');
@@ -169,7 +180,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
 
   const handleAddMajor = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!majorDeptId || !majorCode.trim() || !majorName.trim()) return;
+    if (!majorDeptId || !majorCode.trim() || !majorName.trim()) {
+      onNotify('请先选择所属院系并填写专业代码与名称', 'error');
+      return;
+    }
     try {
       await api.upsertCampusMajor({
         deptId: majorDeptId,
@@ -188,7 +202,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
 
   const handleBindMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!memberUserId) return;
+    if (!memberUserId) {
+      onNotify('请先选择要绑定归属的成员账号', 'error');
+      return;
+    }
     try {
       await api.upsertCampusOrgMember({
         userId: memberUserId,
@@ -206,7 +223,10 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
   const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
     const limitNum = Number(qLimit);
-    if (!Number.isFinite(limitNum) || limitNum < 0) return;
+    if (!Number.isFinite(limitNum) || limitNum < 0) {
+      onNotify('Token 上限必须为大于等于 0 的数字', 'error');
+      return;
+    }
     if (qScope !== 'campus' && !qScopeId) {
       onNotify('请先选择额度池归属对象（院系 / 专业 / 教师）', 'error');
       return;
@@ -268,6 +288,18 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
       <div className="empty-panel">
         <Loader2 size={20} className="spin" color="var(--brand)" />
         <p className="empty-panel-desc">正在加载高校治理中心数据...</p>
+      </div>
+    );
+  }
+
+  if (!overview && loadError) {
+    return (
+      <div className="empty-panel">
+        <p className="empty-panel-desc">{loadError}</p>
+        <button type="button" className="btn primary sm" onClick={() => void loadData()}>
+          <RefreshCw size={13} />
+          重新加载
+        </button>
       </div>
     );
   }
@@ -720,9 +752,17 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
             </select>
             {distScope !== 'campus' && (
               <select className="text-input" value={distScopeId} onChange={(e) => setDistScopeId(e.target.value)}>
-                {distScope === 'dept'
-                  ? departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)
-                  : majors.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.code})</option>)}
+                {distScope === 'dept' ? (
+                  departments.length === 0 ? (
+                    <option value="">请先创建院系</option>
+                  ) : (
+                    departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)
+                  )
+                ) : majors.length === 0 ? (
+                  <option value="">请先创建专业</option>
+                ) : (
+                  majors.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.code})</option>)
+                )}
               </select>
             )}
             <button type="submit" className="btn primary sm">
@@ -801,9 +841,24 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
               </select>
               {qScope !== 'campus' && (
                 <select className="text-input" value={qScopeId} onChange={(e) => setQScopeId(e.target.value)}>
-                  {qScope === 'dept' && departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-                  {qScope === 'major' && majors.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                  {qScope === 'user' && users.map((u) => <option key={u.id} value={u.id}>{u.displayName}</option>)}
+                  {qScope === 'dept' &&
+                    (departments.length === 0 ? (
+                      <option value="">请先创建院系</option>
+                    ) : (
+                      departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)
+                    ))}
+                  {qScope === 'major' &&
+                    (majors.length === 0 ? (
+                      <option value="">请先创建专业</option>
+                    ) : (
+                      majors.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)
+                    ))}
+                  {qScope === 'user' &&
+                    (users.length === 0 ? (
+                      <option value="">暂无可选教师</option>
+                    ) : (
+                      users.map((u) => <option key={u.id} value={u.id}>{u.displayName}</option>)
+                    ))}
                 </select>
               )}
               <select className="text-input" value={qPeriod} onChange={(e) => setQPeriod(e.target.value as TokenQuotaPeriod)}>
