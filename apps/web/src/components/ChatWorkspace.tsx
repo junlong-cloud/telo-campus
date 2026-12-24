@@ -1,25 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  BotDTO,
-  ChannelAttachmentDTO,
-  ClarityRequestDTO,
-  ExpertDTO,
-  KnowledgeBaseDTO,
-  MessageDTO,
-  ModelProviderDTO,
-  PermissionPolicy,
-  ProjectFileDTO,
-  ResolveClarityRequest,
-  RunMode,
-  SessionDTO,
-  SkillDTO,
-  ThinkingLevel,
-  ToolApprovalDTO,
-  ToolEventDTO,
-  UserDTO,
-  UserSettingsDTO,
-  WikiNoticeDTO,
-  WikiPageDTO
+import {
+  detectPhasedReview,
+  type BotDTO,
+  type ChannelAttachmentDTO,
+  type ClarityRequestDTO,
+  type DelegateTraceItemDTO,
+  type ExpertDTO,
+  type KnowledgeBaseDTO,
+  type MessageDTO,
+  type ModelProviderDTO,
+  type PermissionPolicy,
+  type PreferenceSuggestionDTO,
+  type ProjectFileDTO,
+  type ResolveClarityRequest,
+  type RunMode,
+  type SessionDTO,
+  type SkillDTO,
+  type ThinkingLevel,
+  type ToolApprovalDTO,
+  type ToolEventDTO,
+  type UserDTO,
+  type UserSettingsDTO,
+  type WikiNoticeDTO,
+  type WikiPageDTO
 } from '@teachcub/shared';
 import {
   AlertCircle,
@@ -41,6 +44,7 @@ import {
   PanelLeftOpen,
   PanelRight,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   ShieldAlert,
@@ -56,8 +60,11 @@ import { TeloLogo } from './BotAvatar';
 import { ClarityCard } from './ClarityCard';
 import { RichMarkdown } from './RichMarkdown';
 import { DeliverableFilesCard } from './DeliverableFilesCard';
+import { PhasedReviewCard } from './PhasedReviewCard';
+import { PreferenceLearningBar } from './PreferenceLearningBar';
 import { KbSourcesBar, type CitationClickTarget } from './KbSourcesBar';
 import {
+  buildCollabProgressSteps,
   copyCleanMessageText,
   getActiveWorkingActionLabel,
   splitVisibleToolEvents,
@@ -82,6 +89,7 @@ export interface StreamingDraft {
   content: string;
   thinking: string;
   toolEvents: ToolEventDTO[];
+  delegateTraces?: DelegateTraceItemDTO[];
   model?: string;
 }
 
@@ -169,6 +177,9 @@ interface ChatWorkspaceProps {
   onClickAttachmentFile?: (att: ChatAttachmentItem) => void;
   onClickAttachmentImage?: (att: ChatAttachmentItem) => void;
   onRegenerateLast?: () => void;
+  onRetryStep?: (stepId: string) => Promise<void> | void;
+  retryingStepIds?: Record<string, boolean>;
+  onPrefillComposer?: (text: string) => void;
   onExportSession?: () => void;
   onOpenProviderSettings: () => void;
 }
@@ -615,6 +626,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onClickAttachmentFile,
   onClickAttachmentImage,
   onRegenerateLast,
+  onRetryStep,
+  retryingStepIds = {},
+  onPrefillComposer,
   onExportSession,
   onOpenProviderSettings
 }) => {
@@ -627,12 +641,92 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [expandedToolMsgIds, setExpandedToolMsgIds] = useState<Record<string, boolean>>({});
   const [streamingToolsExpanded, setStreamingToolsExpanded] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [confirmedReviewMsgIds, setConfirmedReviewMsgIds] = useState<Record<string, boolean>>({});
+  const [prefSuggestion, setPrefSuggestion] = useState<{ msgId: string; suggestion: PreferenceSuggestionDTO } | null>(null);
+  const [dismissedPrefIds, setDismissedPrefIds] = useState<Record<string, boolean>>({});
+  const [savedPrefIds, setSavedPrefIds] = useState<Record<string, boolean>>({});
+  const [savingPrefId, setSavingPrefId] = useState<string | null>(null);
 
   useEffect(() => {
     setRenamingTitle(false);
     setBtwState(null);
     setStreamingToolsExpanded(false);
+    setPrefSuggestion(null);
   }, [activeSession?.id]);
+
+  // Distill at most 1 restrained habit/format preference suggestion on the latest completed assistant delivery
+  const latestAssistantMsg = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'assistant') return messages[i]!;
+    }
+    return null;
+  }, [messages]);
+
+  useEffect(() => {
+    if (isStreaming || !latestAssistantMsg || !settings.memoryEnabled) {
+      return;
+    }
+    const lastIdx = messages.findIndex((m) => m.id === latestAssistantMsg.id);
+    if (lastIdx < 0 || lastIdx < messages.length - 1) return;
+    let prevUserText = '';
+    for (let i = lastIdx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'user') {
+        prevUserText = parseMessageAttachments(messages[i]!.content).text;
+        break;
+      }
+    }
+    const delivs = resolveMessageDeliverables({
+      attachments: latestAssistantMsg.attachments,
+      toolEvents: latestAssistantMsg.toolEvents,
+      fallbackProjectId: activeSession?.projectId,
+      projectFiles
+    });
+    let cancelled = false;
+    void api
+      .suggestMemoryPreference({
+        userText: prevUserText,
+        assistantText: latestAssistantMsg.content,
+        attachmentNames: delivs.map((d) => d.name)
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.suggestion) {
+          setPrefSuggestion({ msgId: latestAssistantMsg.id, suggestion: res.suggestion });
+        } else {
+          setPrefSuggestion((cur) => (cur?.msgId === latestAssistantMsg.id ? null : cur));
+        }
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isStreaming, latestAssistantMsg?.id, settings.memoryEnabled, activeSession?.projectId]);
+
+  const handleRememberPreference = async (suggestion: PreferenceSuggestionDTO) => {
+    if (savingPrefId) return;
+    setSavingPrefId(suggestion.id);
+    try {
+      await api.createMemory(suggestion.content, {
+        sourceSessionId: activeSession?.id ?? null
+      });
+      setSavedPrefIds((prev) => ({ ...prev, [suggestion.id]: true }));
+      onNotify?.('已记住这条偏好，下次协作将自动沿用');
+    } catch (err) {
+      onNotify?.(err instanceof ApiError ? err.message : '保存偏好失败', 'error');
+    } finally {
+      setSavingPrefId(null);
+    }
+  };
+
+  const liveCollabSteps = useMemo(
+    () =>
+      streamingDraft
+        ? buildCollabProgressSteps(streamingDraft.toolEvents, streamingDraft.delegateTraces)
+        : [],
+    [streamingDraft]
+  );
 
   useEffect(() => {
     if (!isStreaming) {
@@ -840,6 +934,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {/* Center Conversation Stream */}
       <div className={`chat-surface ${btwState ? 'has-btw' : ''}`}>
+        {isStreaming && liveCollabSteps.length > 0 && (
+          <WorkingStatusBar
+            active={isStreaming}
+            placement="top"
+            steps={liveCollabSteps}
+          />
+        )}
         {!hasConfiguredProvider && !onboardingDismissed && (
           <div className="telo-onboarding-banner" role="status">
             <div className="telo-onboarding-left">
@@ -992,6 +1093,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       );
                     })()}
 
+                    {msg.delegateTraces && msg.delegateTraces.length > 0 && (
+                      <div className="telo-step-cards-list" aria-label="专家子步骤状态">
+                        {msg.delegateTraces.map((d) => {
+                          const isFailed = d.status === 'error';
+                          const canRetry = isFailed && Boolean(d.stepId) && d.retryable !== false && Boolean(onRetryStep);
+                          const retrying = Boolean(d.stepId && retryingStepIds[d.stepId]);
+                          return (
+                            <div
+                              key={d.stepId || d.runId}
+                              className={`telo-step-card ${isFailed ? 'is-failed' : 'is-done'}`}
+                              data-testid={isFailed ? 'failed-delegate-step-card' : 'delegate-step-card'}
+                            >
+                              <div className="telo-step-card-main">
+                                <span className={`telo-step-card-ico ${isFailed ? 'is-failed' : 'is-done'}`}>
+                                  {isFailed ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+                                </span>
+                                <div className="telo-step-card-body">
+                                  <div className="telo-step-card-head">
+                                    <strong>{d.botName}</strong>
+                                    {d.taskTitle && <span className="telo-step-card-task">· {d.taskTitle}</span>}
+                                    <span className="telo-step-card-time">
+                                      {d.durationMs < 100 ? '<0.1s' : `${(d.durationMs / 1000).toFixed(1)}s`}
+                                    </span>
+                                  </div>
+                                  <p className="telo-step-card-summary">
+                                    {isFailed
+                                      ? d.error || d.summary || '该专家子步骤执行中断'
+                                      : d.compactSummary || d.summary}
+                                  </p>
+                                </div>
+                              </div>
+                              {canRetry && (
+                                <button
+                                  type="button"
+                                  className="btn xs telo-retry-step-btn"
+                                  disabled={retrying || isStreaming}
+                                  onClick={() => void onRetryStep?.(d.stepId!)}
+                                  data-testid="retry-step-btn"
+                                >
+                                  {retrying ? <Loader2 size={12} className="spin" /> : <RotateCcw size={12} />}
+                                  <span>{retrying ? '正在重试…' : '仅重试这一步'}</span>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {msg.content && (
                       <MarkdownContent
                         content={msg.content}
@@ -1017,28 +1167,81 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         fallbackProjectId: activeSession?.projectId,
                         projectFiles
                       });
-                      if (deliverables.length === 0) return null;
+                      const phasedReview = detectPhasedReview({
+                        content: msg.content,
+                        attachments: deliverables
+                      });
+                      const msgIdx = messages.findIndex((m) => m.id === msg.id);
+                      const hasLaterUserReply =
+                        msgIdx >= 0 && messages.slice(msgIdx + 1).some((m) => m.role === 'user');
+                      const isLatestAsst = latestAssistantMsg?.id === msg.id && !isStreaming;
+                      const activePref =
+                        isLatestAsst &&
+                        prefSuggestion &&
+                        prefSuggestion.msgId === msg.id &&
+                        !dismissedPrefIds[prefSuggestion.suggestion.id]
+                          ? prefSuggestion.suggestion
+                          : null;
+
+                      const handlePreview = (att: ChannelAttachmentDTO, pid?: string | null) => {
+                        if (onPreviewDeliverable) {
+                          onPreviewDeliverable(att, pid);
+                        } else if (onClickFileRef) {
+                          onClickFileRef(att.name);
+                        } else {
+                          onOpenRightPanel();
+                        }
+                      };
+
                       return (
-                        <DeliverableFilesCard
-                          attachments={deliverables}
-                          fallbackProjectId={activeSession?.projectId}
-                          onPreview={(att, pid) => {
-                            if (onPreviewDeliverable) {
-                              onPreviewDeliverable(att, pid);
-                            } else if (onClickFileRef) {
-                              onClickFileRef(att.name);
-                            } else {
-                              onOpenRightPanel();
-                            }
-                          }}
-                          onOpenFolder={(att, pid) => {
-                            if (onOpenDeliverableFolder) {
-                              return onOpenDeliverableFolder(att, pid);
-                            }
-                            onOpenRightPanel();
-                          }}
-                          onNotify={onNotify}
-                        />
+                        <>
+                          {deliverables.length > 0 && (
+                            <DeliverableFilesCard
+                              attachments={deliverables}
+                              fallbackProjectId={activeSession?.projectId}
+                              onPreview={handlePreview}
+                              onOpenFolder={(att, pid) => {
+                                if (onOpenDeliverableFolder) {
+                                  return onOpenDeliverableFolder(att, pid);
+                                }
+                                onOpenRightPanel();
+                              }}
+                              onNotify={onNotify}
+                            />
+                          )}
+                          {phasedReview && (
+                            <PhasedReviewCard
+                              review={phasedReview}
+                              fallbackProjectId={activeSession?.projectId}
+                              alreadyConfirmed={hasLaterUserReply || Boolean(confirmedReviewMsgIds[msg.id])}
+                              busy={isStreaming}
+                              onPreviewFile={handlePreview}
+                              onConfirmNext={(prompt) => {
+                                setConfirmedReviewMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+                                stickBottomRef.current = true;
+                                onSendMessage(prompt);
+                              }}
+                              onReviseCurrent={(prefill) => {
+                                if (onPrefillComposer) {
+                                  onPrefillComposer(prefill);
+                                } else {
+                                  onComposerTextChange(prefill);
+                                }
+                              }}
+                            />
+                          )}
+                          {activePref && (
+                            <PreferenceLearningBar
+                              suggestion={activePref}
+                              saving={savingPrefId === activePref.id}
+                              saved={Boolean(savedPrefIds[activePref.id])}
+                              onRemember={handleRememberPreference}
+                              onDismiss={(id) =>
+                                setDismissedPrefIds((prev) => ({ ...prev, [id]: true }))
+                              }
+                            />
+                          )}
+                        </>
                       );
                     })()}
 
@@ -1211,7 +1414,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         active={isStreaming}
                         paused={hasPendingApproval || hasPendingClarity}
                         pausedReason={hasPendingApproval ? 'approval' : hasPendingClarity ? 'clarity' : null}
-                        activeActionLabel={getActiveWorkingActionLabel(streamingDraft.toolEvents)}
+                        activeActionLabel={getActiveWorkingActionLabel(
+                          streamingDraft.toolEvents,
+                          streamingDraft.delegateTraces
+                        )}
+                        steps={liveCollabSteps}
                       />
                     );
                   })()}

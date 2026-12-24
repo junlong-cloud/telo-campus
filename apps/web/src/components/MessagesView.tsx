@@ -1,24 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  ActiveRunSummaryDTO,
-  BotAvatarStyle,
-  BotDTO,
-  BrowserStateDTO,
-  ChannelAttachmentDTO,
-  ChannelMessageDTO,
-  ChatChannelDTO,
-  ClarityRequestDTO,
-  DelegateTraceItemDTO,
-  KnowledgeBaseDTO,
-  ProjectDTO,
-  ResolveClarityRequest,
-  SkillDTO,
-  ToolApprovalDTO,
-  ToolEventDTO,
-  UserDTO,
-  WikiNoticeDTO,
-  WikiPageDTO,
-  WorkspaceUpdateScope
+import {
+  detectPhasedReview,
+  type ActiveRunSummaryDTO,
+  type BotAvatarStyle,
+  type BotDTO,
+  type BrowserStateDTO,
+  type ChannelAttachmentDTO,
+  type ChannelMessageDTO,
+  type ChatChannelDTO,
+  type ClarityRequestDTO,
+  type DelegateTraceItemDTO,
+  type KnowledgeBaseDTO,
+  type PreferenceSuggestionDTO,
+  type ProjectDTO,
+  type ResolveClarityRequest,
+  type SkillDTO,
+  type ToolApprovalDTO,
+  type ToolEventDTO,
+  type UserDTO,
+  type WikiNoticeDTO,
+  type WikiPageDTO,
+  type WorkspaceUpdateScope
 } from '@teachcub/shared';
 import {
   AlertCircle,
@@ -46,6 +48,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   Sparkles,
@@ -65,8 +68,11 @@ import { ClarityCard } from './ClarityCard';
 import { FileTypeIcon, getNormalizedExt, isImageExt } from './FileTypeIcon';
 import { RichMarkdown } from './RichMarkdown';
 import { DeliverableFilesCard } from './DeliverableFilesCard';
+import { PhasedReviewCard } from './PhasedReviewCard';
+import { PreferenceLearningBar } from './PreferenceLearningBar';
 import { KbSourcesBar, type CitationClickTarget } from './KbSourcesBar';
 import {
+  buildCollabProgressSteps,
   copyCleanMessageText,
   getActiveWorkingActionLabel,
   splitVisibleToolEvents,
@@ -107,6 +113,7 @@ interface MessagesViewProps {
   knowledgeBases: KnowledgeBaseDTO[];
   wikiPages?: WikiPageDTO[];
   hasConfiguredProvider?: boolean;
+  memoryEnabled?: boolean;
   onOpenProviderSettings?: () => void;
   predictNextInput?: boolean;
   draftPrompt?: string;
@@ -206,6 +213,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   knowledgeBases,
   wikiPages = [],
   hasConfiguredProvider = true,
+  memoryEnabled = true,
   onOpenProviderSettings,
   predictNextInput = false,
   draftPrompt,
@@ -258,6 +266,12 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const [expandedHistoryStepsIds, setExpandedHistoryStepsIds] = useState<Record<string, boolean>>({});
   const [streamingStepsExpanded, setStreamingStepsExpanded] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [retryingStepIds, setRetryingStepIds] = useState<Record<string, boolean>>({});
+  const [confirmedReviewMsgIds, setConfirmedReviewMsgIds] = useState<Record<string, boolean>>({});
+  const [prefSuggestion, setPrefSuggestion] = useState<{ msgId: string; suggestion: PreferenceSuggestionDTO } | null>(null);
+  const [dismissedPrefIds, setDismissedPrefIds] = useState<Record<string, boolean>>({});
+  const [savedPrefIds, setSavedPrefIds] = useState<Record<string, boolean>>({});
+  const [savingPrefId, setSavingPrefId] = useState<string | null>(null);
 
   // @ mention & / slash command popup
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -557,10 +571,13 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         );
       },
       onDelegateStart: (d: {
+        stepId?: string;
         botId: string;
+        targetBot?: string;
         botName: string;
         avatarStyle: string;
         task: string;
+        taskTitle?: string;
         channelId?: string;
         channelName?: string;
       }) => {
@@ -568,11 +585,14 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         setStreamingDelegates((prev) => [
           ...prev,
           {
-            runId: `tmp_${Date.now()}_${prev.length}`,
+            runId: d.stepId || `tmp_${Date.now()}_${prev.length}`,
+            stepId: d.stepId,
             botId: d.botId,
+            targetBot: d.targetBot,
             botName: d.botName,
             avatarStyle: (d.avatarStyle as BotAvatarStyle) || 'bot-blue',
             task: d.task,
+            taskTitle: d.taskTitle,
             status: 'running',
             durationMs: 0,
             summary: '正在执行中…',
@@ -595,7 +615,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
       onDelegateEnd: (trace: DelegateTraceItemDTO) => {
         if (!isViewingTarget()) return;
         setStreamingDelegates((prev) => {
-          const idx = prev.findIndex((x) => x.botId === trace.botId && x.status === 'running');
+          const idx = prev.findIndex(
+            (x) => (trace.stepId && x.stepId === trace.stepId) || (x.botId === trace.botId && x.status === 'running')
+          );
           if (idx >= 0) {
             const copy = [...prev];
             copy[idx] = trace;
@@ -756,6 +778,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     setReplyToMsg(null);
     setBtwState(null);
     setGroupInfoOpen(false);
+    setPrefSuggestion(null);
     setLoadingMsgs(true);
     void Promise.all([
       api.listChannelMessages(targetCid),
@@ -1360,6 +1383,150 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     void sendChannelPrompt(activeChannel, lastUser.content, [], null, false, true);
   };
 
+  const liveCollabSteps = useMemo(
+    () => buildCollabProgressSteps(streamingTools, streamingDelegates),
+    [streamingTools, streamingDelegates]
+  );
+
+  const latestBotMsg = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.senderType === 'bot') return messages[i]!;
+    }
+    return null;
+  }, [messages]);
+
+  useEffect(() => {
+    if (isStreaming || !latestBotMsg || !activeChannel || !memoryEnabled) {
+      return;
+    }
+    const lastIdx = messages.findIndex((m) => m.id === latestBotMsg.id);
+    if (lastIdx < 0 || lastIdx < messages.length - 1) return;
+    let prevUserText = '';
+    for (let i = lastIdx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.senderType === 'user') {
+        prevUserText = parseMessageAttachments(messages[i]!.content).text;
+        break;
+      }
+    }
+    if (!prevUserText) return;
+    const delivs = resolveMessageDeliverables({
+      attachments: latestBotMsg.attachments,
+      toolEvents: latestBotMsg.toolEvents,
+      fallbackProjectId: activeChannel.projectId
+    });
+    let cancelled = false;
+    void api
+      .suggestMemoryPreference({
+        userText: prevUserText,
+        assistantText: latestBotMsg.content,
+        attachmentNames: delivs.map((d) => d.name),
+        botId: latestBotMsg.senderBotId,
+        botName: latestBotMsg.senderName
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.suggestion) {
+          setPrefSuggestion({ msgId: latestBotMsg.id, suggestion: res.suggestion });
+        } else {
+          setPrefSuggestion((cur) => (cur?.msgId === latestBotMsg.id ? null : cur));
+        }
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isStreaming, latestBotMsg?.id, activeChannel?.id, memoryEnabled]);
+
+  const handleRememberPreference = async (suggestion: PreferenceSuggestionDTO) => {
+    if (savingPrefId) return;
+    setSavingPrefId(suggestion.id);
+    try {
+      await api.createMemory(suggestion.content, {
+        botId: suggestion.targetBotId ?? null,
+        sourceSessionId: activeChannel?.id ?? null
+      });
+      setSavedPrefIds((prev) => ({ ...prev, [suggestion.id]: true }));
+      onNotify('已记住这条偏好，下次协作将自动沿用');
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '保存偏好失败', 'error');
+    } finally {
+      setSavingPrefId(null);
+    }
+  };
+
+  const handleRetryChannelStep = async (stepId: string) => {
+    if (!activeChannel || retryingStepIds[stepId]) return;
+    setRetryingStepIds((prev) => ({ ...prev, [stepId]: true }));
+    try {
+      const res = await api.retryChannelStep(activeChannel.id, stepId);
+      if (res.ok) {
+        setMessages((prev) => {
+          const patched = prev.map((m) =>
+            m.delegateTraces?.some((t) => t.stepId === stepId)
+              ? {
+                  ...m,
+                  delegateTraces: m.delegateTraces.map((t) =>
+                    t.stepId === stepId
+                      ? {
+                          ...t,
+                          status: 'done' as const,
+                          durationMs: res.step.durationMs,
+                          summary: res.step.compactSummary || '单步重试已完成',
+                          compactSummary: res.step.compactSummary,
+                          error: undefined,
+                          retryable: false,
+                          retryCount: res.step.retryCount
+                        }
+                      : t
+                  )
+                }
+              : m
+          );
+          const newMsg = res.message as ChannelMessageDTO | undefined;
+          if (newMsg && !patched.some((m) => m.id === newMsg.id)) {
+            return [...patched, newMsg];
+          }
+          return patched;
+        });
+        if (activeChannel.projectId) {
+          onProjectFilesChanged(activeChannel.projectId);
+        }
+        void onChannelsChanged();
+        onNotify(`已完成「${res.step.targetBotName}」单步重试`);
+      } else {
+        onNotify(res.error || '单步重试未成功', 'error');
+      }
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '单步重试失败', 'error');
+    } finally {
+      setRetryingStepIds((prev) => {
+        const next = { ...prev };
+        delete next[stepId];
+        return next;
+      });
+    }
+  };
+
+  const handleConfirmPhasedReview = (msgId: string, confirmPrompt: string) => {
+    if (!activeChannel || isStreaming) return;
+    setConfirmedReviewMsgIds((prev) => ({ ...prev, [msgId]: true }));
+    void sendChannelPrompt(activeChannel, confirmPrompt, [], null, false);
+  };
+
+  const handleRevisePhasedReview = (revisePrefill: string) => {
+    setInputText(revisePrefill);
+    setPredictedNext('');
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(revisePrefill.length, revisePrefill.length);
+      }
+    });
+  };
+
   const handleWithdrawQueuedChannelPrompt = (item: QueuedPromptItem) => {
     if (!activeChannel) return;
     updateChannelQueue(activeChannel.id, (prev) => prev.filter((x) => x.id !== item.id));
@@ -1850,6 +2017,13 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
             <div className="telo-msg-body-split">
               <div className="telo-msg-column">
+                {isStreaming && liveCollabSteps.length > 0 && (
+                  <WorkingStatusBar
+                    active={isStreaming}
+                    placement="top"
+                    steps={liveCollabSteps}
+                  />
+                )}
                 {!hasConfiguredProvider && !onboardingDismissed && (
                   <div className="telo-onboarding-banner" role="status">
                     <div className="telo-onboarding-left">
@@ -1947,8 +2121,12 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
                                   {traceOpen && (
                                     <div className="telo-trace-details">
-                                      {m.delegateTraces?.map((d) => (
-                                        <div key={d.runId} className="telo-trace-item">
+                                      {m.delegateTraces?.map((d) => {
+                                        const isFailed = d.status === 'error';
+                                        const canRetry = isFailed && Boolean(d.stepId) && d.retryable !== false;
+                                        const retrying = Boolean(d.stepId && retryingStepIds[d.stepId]);
+                                        return (
+                                        <div key={d.stepId || d.runId} className={`telo-trace-item ${isFailed ? 'is-failed' : ''}`}>
                                           <BotAvatar
                                             styleKey={d.avatarStyle}
                                             avatarConfig={botAvatarByKey.get(d.botId) || botAvatarByKey.get(d.botName)}
@@ -1959,25 +2137,39 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                             <div className="telo-trace-item-head">
                                               <strong>
                                                 {d.botName}（{d.durationMs < 100 ? '<0.1s' : `${(d.durationMs / 1000).toFixed(1)}s`}）
+                                                {isFailed && <span className="telo-trace-err-tag">异常</span>}
                                               </strong>
-                                              {d.channelId && d.channelId !== activeChannel.id && (
-                                                <button
-                                                  type="button"
-                                                  className="telo-trace-jump-btn"
-                                                  onClick={() => {
-                                                    void onChannelsChanged().finally(() => onSelectChannel(d.channelId!));
-                                                  }}
-                                                >
-                                                  {d.channelName && d.channelName !== d.botName
-                                                    ? `进入「${d.channelName}」`
-                                                    : '查看执行记录'}
-                                                </button>
-                                              )}
+                                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                                {canRetry && (
+                                                  <button
+                                                    type="button"
+                                                    className="telo-trace-jump-btn is-retry"
+                                                    disabled={retrying || isStreaming}
+                                                    onClick={() => void handleRetryChannelStep(d.stepId!)}
+                                                  >
+                                                    {retrying ? '重试中…' : '仅重试这一步'}
+                                                  </button>
+                                                )}
+                                                {d.channelId && d.channelId !== activeChannel.id && (
+                                                  <button
+                                                    type="button"
+                                                    className="telo-trace-jump-btn"
+                                                    onClick={() => {
+                                                      void onChannelsChanged().finally(() => onSelectChannel(d.channelId!));
+                                                    }}
+                                                  >
+                                                    {d.channelName && d.channelName !== d.botName
+                                                      ? `进入「${d.channelName}」`
+                                                      : '查看执行记录'}
+                                                  </button>
+                                                )}
+                                              </div>
                                             </div>
-                                            <small>{d.summary.replace(/\*\*(.+?)\*\*/g, '$1')}</small>
+                                            <small>{(isFailed ? d.error || d.summary : d.compactSummary || d.summary).replace(/\*\*(.+?)\*\*/g, '$1')}</small>
                                           </div>
                                         </div>
-                                      ))}
+                                        );
+                                      })}
                                       {(() => {
                                         const stepsOpen = Boolean(expandedHistoryStepsIds[m.id]);
                                         const { visibleEvents, totalRegular, hiddenCount, hiddenErrorCount } =
@@ -2008,6 +2200,52 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                       })()}
                                     </div>
                                   )}
+                                </div>
+                              )}
+
+                              {!isUser && m.delegateTraces && m.delegateTraces.some((d) => d.status === 'error') && (
+                                <div className="telo-step-cards-list" aria-label="失败子步骤可单步重试">
+                                  {m.delegateTraces
+                                    .filter((d) => d.status === 'error')
+                                    .map((d) => {
+                                      const canRetry = Boolean(d.stepId) && d.retryable !== false;
+                                      const retrying = Boolean(d.stepId && retryingStepIds[d.stepId]);
+                                      return (
+                                        <div
+                                          key={d.stepId || d.runId}
+                                          className="telo-step-card is-failed"
+                                          data-testid="failed-delegate-step-card"
+                                        >
+                                          <div className="telo-step-card-main">
+                                            <span className="telo-step-card-ico is-failed">
+                                              <AlertTriangle size={14} />
+                                            </span>
+                                            <div className="telo-step-card-body">
+                                              <div className="telo-step-card-head">
+                                                <strong>{d.botName}</strong>
+                                                {d.taskTitle && <span className="telo-step-card-task">· {d.taskTitle}</span>}
+                                                <span className="telo-step-card-status">执行中断</span>
+                                              </div>
+                                              <p className="telo-step-card-summary">
+                                                {d.error || d.summary || '该专家子任务执行失败，可直接单独重跑这一步'}
+                                              </p>
+                                            </div>
+                                          </div>
+                                          {canRetry && (
+                                            <button
+                                              type="button"
+                                              className="btn xs telo-retry-step-btn"
+                                              disabled={retrying || isStreaming}
+                                              onClick={() => void handleRetryChannelStep(d.stepId!)}
+                                              data-testid="retry-step-btn"
+                                            >
+                                              {retrying ? <Loader2 size={12} className="spin" /> : <RotateCcw size={12} />}
+                                              <span>{retrying ? '正在重试…' : '仅重试这一步'}</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
                                 </div>
                               )}
 
@@ -2083,27 +2321,70 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                   toolEvents: m.toolEvents,
                                   fallbackProjectId: activeChannel.projectId
                                 });
-                                if (deliverables.length === 0) return null;
+                                const phasedReview = detectPhasedReview({
+                                  content: m.content,
+                                  attachments: deliverables
+                                });
+                                const msgIdx = messages.findIndex((x) => x.id === m.id);
+                                const hasLaterUserReply =
+                                  msgIdx >= 0 && messages.slice(msgIdx + 1).some((x) => x.senderType === 'user');
+                                const isLatestBot = latestBotMsg?.id === m.id && !isStreaming;
+                                const activePref =
+                                  isLatestBot &&
+                                  prefSuggestion &&
+                                  prefSuggestion.msgId === m.id &&
+                                  !dismissedPrefIds[prefSuggestion.suggestion.id]
+                                    ? prefSuggestion.suggestion
+                                    : null;
+
+                                const handlePreview = (att: ChannelAttachmentDTO, pid?: string | null) => {
+                                  if (onPreviewDeliverable) {
+                                    onPreviewDeliverable(att, pid);
+                                  } else if (att.projectId || pid) {
+                                    onOpenProjectPanel((att.projectId || pid)!, att.name, att.fileId);
+                                  }
+                                };
+
                                 return (
-                                  <DeliverableFilesCard
-                                    attachments={deliverables}
-                                    fallbackProjectId={activeChannel.projectId}
-                                    onPreview={(att, pid) => {
-                                      if (onPreviewDeliverable) {
-                                        onPreviewDeliverable(att, pid);
-                                      } else if (att.projectId || pid) {
-                                        onOpenProjectPanel((att.projectId || pid)!, att.name, att.fileId);
-                                      }
-                                    }}
-                                    onOpenFolder={(att, pid) => {
-                                      if (onOpenDeliverableFolder) {
-                                        return onOpenDeliverableFolder(att, pid);
-                                      }
-                                      const targetPid = att.projectId || pid;
-                                      if (targetPid) onOpenProjectPanel(targetPid);
-                                    }}
-                                    onNotify={onNotify}
-                                  />
+                                  <>
+                                    {deliverables.length > 0 && (
+                                      <DeliverableFilesCard
+                                        attachments={deliverables}
+                                        fallbackProjectId={activeChannel.projectId}
+                                        onPreview={handlePreview}
+                                        onOpenFolder={(att, pid) => {
+                                          if (onOpenDeliverableFolder) {
+                                            return onOpenDeliverableFolder(att, pid);
+                                          }
+                                          const targetPid = att.projectId || pid;
+                                          if (targetPid) onOpenProjectPanel(targetPid);
+                                        }}
+                                        onNotify={onNotify}
+                                      />
+                                    )}
+                                    {phasedReview && (
+                                      <PhasedReviewCard
+                                        review={phasedReview}
+                                        fallbackProjectId={activeChannel.projectId}
+                                        alreadyConfirmed={hasLaterUserReply || Boolean(confirmedReviewMsgIds[m.id])}
+                                        busy={isStreaming}
+                                        onPreviewFile={handlePreview}
+                                        onConfirmNext={(prompt) => handleConfirmPhasedReview(m.id, prompt)}
+                                        onReviseCurrent={handleRevisePhasedReview}
+                                      />
+                                    )}
+                                    {activePref && (
+                                      <PreferenceLearningBar
+                                        suggestion={activePref}
+                                        saving={savingPrefId === activePref.id}
+                                        saved={Boolean(savedPrefIds[activePref.id])}
+                                        onRemember={handleRememberPreference}
+                                        onDismiss={(id) =>
+                                          setDismissedPrefIds((prev) => ({ ...prev, [id]: true }))
+                                        }
+                                      />
+                                    )}
+                                  </>
                                 );
                               })()}
 
@@ -2382,6 +2663,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                 paused={hasPendingApproval || hasPendingClarity}
                                 pausedReason={hasPendingApproval ? 'approval' : hasPendingClarity ? 'clarity' : null}
                                 activeActionLabel={getActiveWorkingActionLabel(streamingTools, streamingDelegates)}
+                                steps={liveCollabSteps}
                               />
                             );
                           })()}

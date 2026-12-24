@@ -1100,6 +1100,43 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ai_audit_tenant_time ON ai_audit_logs(tenant_id, created_at DESC);
+
+    -- v0.19 Bot Collaboration UX: Structured delegation step checkpoint & single-step retry ledger
+    CREATE TABLE IF NOT EXISTS delegation_steps (
+      step_id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      scope_type TEXT NOT NULL DEFAULT 'channel',
+      scope_id TEXT NOT NULL,
+      parent_run_id TEXT NOT NULL DEFAULT '',
+      message_id TEXT,
+      target_bot TEXT NOT NULL,
+      target_bot_id TEXT NOT NULL DEFAULT '',
+      target_bot_name TEXT NOT NULL DEFAULT '',
+      avatar_style TEXT NOT NULL DEFAULT 'bot-blue',
+      task_title TEXT NOT NULL DEFAULT '',
+      task_prompt TEXT NOT NULL DEFAULT '',
+      done_means TEXT NOT NULL DEFAULT '',
+      project_id TEXT,
+      target_channel_id TEXT,
+      target_channel_name TEXT,
+      model_tier TEXT NOT NULL DEFAULT 'default',
+      compact_return INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'running',
+      error TEXT NOT NULL DEFAULT '',
+      compact_summary TEXT NOT NULL DEFAULT '',
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      retryable INTEGER NOT NULL DEFAULT 0,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_delegation_steps_scope
+      ON delegation_steps (tenant_id, user_id, scope_type, scope_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_delegation_steps_parent_run
+      ON delegation_steps (parent_run_id);
   `);
 
   // Safe additive column migrations for existing v0.1/v0.2 databases
@@ -1143,6 +1180,7 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
   addColumnSafe("ALTER TABLE channel_messages ADD COLUMN wiki_notices_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe("ALTER TABLE chat_messages ADD COLUMN wiki_notices_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe("ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
+  addColumnSafe("ALTER TABLE chat_messages ADD COLUMN delegate_traces_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe("ALTER TABLE bots ADD COLUMN avatar_config_json TEXT NOT NULL DEFAULT ''");
   const addedChannelPinned = addColumnSafe('ALTER TABLE chat_channels ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
   addColumnSafe('ALTER TABLE chat_channels ADD COLUMN pinned_at TEXT');

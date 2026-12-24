@@ -17,12 +17,14 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Download,
   ExternalLink,
   Eye,
   File as FileIcon,
+  FileCheck2,
   FileCode,
   FileImage,
   FilePlus,
@@ -50,7 +52,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { isDesktopApp, openNativePath, showNativeItemInFolder } from '../utils/desktop';
-import { findMatchingProjectFile } from '../utils/deliverables';
+import { findMatchingProjectFile, partitionDeliverableFiles } from '../utils/deliverables';
 import { formatBytes, formatRelativeTime, isImageFile, isMarkdownFile } from '../utils/format';
 import { renderMarkdown } from '../utils/markdown';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -197,7 +199,14 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
 
   // Multi-tab state: 'files' | 'browser' | 'review' | 'handoff' | <fileId>
   const [activeTab, setActiveTab] = useState<string>('files');
+  const [showDraftFiles, setShowDraftFiles] = useState(false);
   const [browserMounted, setBrowserMounted] = useState(false);
+
+  useEffect(() => {
+    setShowDraftFiles(false);
+  }, [project?.id]);
+
+  const partitionedFiles = useMemo(() => partitionDeliverableFiles(files), [files]);
   const [attPreviewData, setAttPreviewData] = useState<ChatAttachmentPreviewResponse | null>(null);
   const [loadingAttPreview, setLoadingAttPreview] = useState(false);
   const [attPreviewError, setAttPreviewError] = useState<string | null>(null);
@@ -2028,104 +2037,165 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               </div>
             ) : (
               <div className="fm-file-list">
-                {files.map((file) => {
-                  const rowMenuId = `row-${file.id}`;
-                  const openCount = annotations.filter(
-                    (a) => a.fileId === file.id && a.status === 'open'
-                  ).length;
-                  return (
-                    <div
-                      key={file.id}
-                      className={`fm-file-item ${openFileIds.includes(file.id) ? 'selected' : ''}`}
-                      onClick={() => handleOpenFile(file)}
-                    >
-                      <span className="fm-file-ico">{getFileIcon(file)}</span>
-                      <div className="fm-file-meta">
-                        <span className="fm-file-name" title={file.name}>
-                          {file.name}
-                          {openCount > 0 && (
-                            <span className="work-tab-dot" style={{ marginLeft: 6 }}>
-                              {openCount}
-                            </span>
-                          )}
-                        </span>
-                        <span className="fm-file-sub">
-                          {file.ext} · {formatBytes(file.sizeBytes)} · {formatRelativeTime(file.updatedAt)}
-                        </span>
-                      </div>
+                {(() => {
+                  const renderFileRow = (file: ProjectFileDTO, isDraftRow = false) => {
+                    const rowMenuId = `row-${file.id}`;
+                    const openCount = annotations.filter(
+                      (a) => a.fileId === file.id && a.status === 'open'
+                    ).length;
+                    return (
                       <div
-                        className="fm-file-actions"
-                        onClick={(e) => e.stopPropagation()}
+                        key={file.id}
+                        className={`fm-file-item ${openFileIds.includes(file.id) ? 'selected' : ''} ${isDraftRow ? 'is-draft' : ''}`}
+                        onClick={() => handleOpenFile(file)}
                       >
-                        {isHtmlProjectFile(file) && (
-                          <button
-                            type="button"
+                        <span className="fm-file-ico">{getFileIcon(file)}</span>
+                        <div className="fm-file-meta">
+                          <span className="fm-file-name" title={file.name}>
+                            {file.name}
+                            {openCount > 0 && (
+                              <span className="work-tab-dot" style={{ marginLeft: 6 }}>
+                                {openCount}
+                              </span>
+                            )}
+                          </span>
+                          <span className="fm-file-sub">
+                            {file.ext} · {formatBytes(file.sizeBytes)} · {formatRelativeTime(file.updatedAt)}
+                          </span>
+                        </div>
+                        <div
+                          className="fm-file-actions"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {isHtmlProjectFile(file) && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 24, height: 24 }}
+                              title="查看 HTML 源码"
+                              onClick={() => handleOpenFileSource(file)}
+                            >
+                              <Code2 size={12} />
+                            </button>
+                          )}
+                          <div className="fm-deposit-anchor">
+                            <button
+                              type="button"
+                              className={`icon-btn ${depositMenuKey === rowMenuId ? 'active' : ''}`}
+                              style={{ width: 24, height: 24 }}
+                              title="存入知识库"
+                              onClick={() =>
+                                setDepositMenuKey((cur) => (cur === rowMenuId ? null : rowMenuId))
+                              }
+                            >
+                              <BookOpen size={12} />
+                            </button>
+                            {renderDepositDropdown(file, rowMenuId)}
+                          </div>
+                          {desktopMode && (
+                            <>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ width: 24, height: 24 }}
+                                title="使用本机应用打开（WPS / Office）"
+                                onClick={() => void handleOpenFileNatively(file, false)}
+                              >
+                                <ExternalLink size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ width: 24, height: 24 }}
+                                title="在资源管理器中显示"
+                                onClick={() => void handleOpenFileNatively(file, true)}
+                              >
+                                <FolderOpen size={12} />
+                              </button>
+                            </>
+                          )}
+                          <a
+                            href={api.getProjectFileDownloadUrl(project.id, file.id)}
+                            download={file.name}
                             className="icon-btn"
                             style={{ width: 24, height: 24 }}
-                            title="查看 HTML 源码"
-                            onClick={() => handleOpenFileSource(file)}
+                            title="下载文件"
                           >
-                            <Code2 size={12} />
-                          </button>
-                        )}
-                        <div className="fm-deposit-anchor">
+                            <Download size={12} />
+                          </a>
                           <button
                             type="button"
-                            className={`icon-btn ${depositMenuKey === rowMenuId ? 'active' : ''}`}
+                            className="icon-btn danger"
                             style={{ width: 24, height: 24 }}
-                            title="存入知识库"
-                            onClick={() =>
-                              setDepositMenuKey((cur) => (cur === rowMenuId ? null : rowMenuId))
-                            }
+                            onClick={() => onDeleteFile(file)}
+                            title="删除文件"
                           >
-                            <BookOpen size={12} />
+                            <Trash2 size={12} />
                           </button>
-                          {renderDepositDropdown(file, rowMenuId)}
                         </div>
-                        {desktopMode && (
-                          <>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              title="使用本机应用打开（WPS / Office）"
-                              onClick={() => void handleOpenFileNatively(file, false)}
-                            >
-                              <ExternalLink size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              title="在资源管理器中显示"
-                              onClick={() => void handleOpenFileNatively(file, true)}
-                            >
-                              <FolderOpen size={12} />
-                            </button>
-                          </>
-                        )}
-                        <a
-                          href={api.getProjectFileDownloadUrl(project.id, file.id)}
-                          download={file.name}
-                          className="icon-btn"
-                          style={{ width: 24, height: 24 }}
-                          title="下载文件"
-                        >
-                          <Download size={12} />
-                        </a>
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          style={{ width: 24, height: 24 }}
-                          onClick={() => onDeleteFile(file)}
-                          title="删除文件"
-                        >
-                          <Trash2 size={12} />
-                        </button>
                       </div>
-                    </div>
+                    );
+                  };
+
+                  const { deliverables, drafts } = partitionedFiles;
+                  const onlyDrafts = deliverables.length === 0;
+
+                  return (
+                    <>
+                      {deliverables.length > 0 && (
+                        <div className="fm-tier-group" data-testid="fm-deliverables-group">
+                          <div className="fm-tier-header">
+                            <span className="fm-tier-title">
+                              <FileCheck2 size={12.5} className="fm-tier-ico" />
+                              <span>最终交付成品</span>
+                            </span>
+                            <span className="fm-tier-count">{deliverables.length}</span>
+                          </div>
+                          {deliverables.map((file) => renderFileRow(file, false))}
+                        </div>
+                      )}
+
+                      {drafts.length > 0 && (
+                        <div className="fm-tier-group is-drafts" data-testid="fm-drafts-group">
+                          {onlyDrafts ? (
+                            <>
+                              <div className="fm-tier-header">
+                                <span className="fm-tier-title">
+                                  <FileCode size={12.5} className="fm-tier-ico muted" />
+                                  <span>过程草稿与脚本</span>
+                                </span>
+                                <span className="fm-tier-count">{drafts.length}</span>
+                              </div>
+                              {drafts.map((file) => renderFileRow(file, true))}
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="fm-tier-toggle"
+                                aria-expanded={showDraftFiles}
+                                onClick={() => setShowDraftFiles((v) => !v)}
+                                data-testid="fm-drafts-toggle"
+                              >
+                                <span className="fm-tier-title">
+                                  {showDraftFiles ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                  <FileCode size={12.5} className="fm-tier-ico muted" />
+                                  <span>过程草稿与脚本</span>
+                                </span>
+                                <span className="fm-tier-count">{drafts.length}</span>
+                              </button>
+                              {showDraftFiles && (
+                                <div className="fm-tier-draft-list">
+                                  {drafts.map((file) => renderFileRow(file, true))}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </>
                   );
-                })}
+                })()}
               </div>
             )}
           </div>

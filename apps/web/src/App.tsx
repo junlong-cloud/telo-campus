@@ -317,6 +317,7 @@ export const App: React.FC = () => {
   const [approvals, setApprovals] = useState<ToolApprovalDTO[]>([]);
   const [resolvingApprovalIds, setResolvingApprovalIds] = useState<Record<string, boolean>>({});
   const [streamingDraft, setStreamingDraft] = useState<StreamingDraft | null>(null);
+  const [retryingSessionStepIds, setRetryingSessionStepIds] = useState<Record<string, boolean>>({});
   const [streamingSessionIds, setStreamingSessionIds] = useState<string[]>([]);
   const [streamError, setStreamError] = useState<string | null>(null);
   const isStreaming = Boolean(activeSessionId && streamingSessionIds.includes(activeSessionId));
@@ -1045,6 +1046,62 @@ export const App: React.FC = () => {
                         { toolCallId, toolName, summary: toolName, status, resultPreview, ...(citations ? { citations } : {}) }
                       ];
                   return { ...base, toolEvents: nextEvents };
+                });
+              },
+              onDelegateStart: (d) => {
+                if (activeSessionIdRef.current !== targetSid) return;
+                setStreamingDraft((cur) => {
+                  const base = cur ?? { content: '', thinking: '', toolEvents: [], delegateTraces: [] };
+                  const prevList = base.delegateTraces || [];
+                  return {
+                    ...base,
+                    delegateTraces: [
+                      ...prevList,
+                      {
+                        runId: d.stepId || `tmp_${Date.now()}_${prevList.length}`,
+                        stepId: d.stepId,
+                        botId: d.botId,
+                        targetBot: d.targetBot,
+                        botName: d.botName,
+                        avatarStyle: (d.avatarStyle as BotDTO['avatarStyle']) || 'bot-blue',
+                        task: d.task,
+                        taskTitle: d.taskTitle,
+                        status: 'running',
+                        durationMs: 0,
+                        summary: '正在执行中…',
+                        channelId: d.channelId,
+                        channelName: d.channelName,
+                        currentStep: '正在接手并分析任务…'
+                      }
+                    ]
+                  };
+                });
+              },
+              onDelegateProgress: (ev) => {
+                if (activeSessionIdRef.current !== targetSid) return;
+                setStreamingDraft((cur) => {
+                  if (!cur?.delegateTraces?.length) return cur;
+                  const idx = cur.delegateTraces.findIndex((x) => x.botId === ev.botId && x.status === 'running');
+                  if (idx < 0) return cur;
+                  const copy = [...cur.delegateTraces];
+                  copy[idx] = { ...copy[idx]!, currentStep: ev.step };
+                  return { ...cur, delegateTraces: copy };
+                });
+              },
+              onDelegateEnd: (trace) => {
+                if (activeSessionIdRef.current !== targetSid) return;
+                setStreamingDraft((cur) => {
+                  const base = cur ?? { content: '', thinking: '', toolEvents: [], delegateTraces: [] };
+                  const prevList = base.delegateTraces || [];
+                  const idx = prevList.findIndex(
+                    (x) => (trace.stepId && x.stepId === trace.stepId) || (x.botId === trace.botId && x.status === 'running')
+                  );
+                  if (idx >= 0) {
+                    const copy = [...prevList];
+                    copy[idx] = trace;
+                    return { ...base, delegateTraces: copy };
+                  }
+                  return { ...base, delegateTraces: [...prevList, trace] };
                 });
               },
               onApprovalRequired: (approval) => {
@@ -2129,6 +2186,62 @@ export const App: React.FC = () => {
               return { ...base, toolEvents: nextEvents };
             });
           },
+          onDelegateStart: (d) => {
+            if (activeSessionIdRef.current !== targetSessionId) return;
+            setStreamingDraft((cur) => {
+              const base = cur ?? { content: '', thinking: '', toolEvents: [], delegateTraces: [] };
+              const prevList = base.delegateTraces || [];
+              return {
+                ...base,
+                delegateTraces: [
+                  ...prevList,
+                  {
+                    runId: d.stepId || `tmp_${Date.now()}_${prevList.length}`,
+                    stepId: d.stepId,
+                    botId: d.botId,
+                    targetBot: d.targetBot,
+                    botName: d.botName,
+                    avatarStyle: (d.avatarStyle as BotDTO['avatarStyle']) || 'bot-blue',
+                    task: d.task,
+                    taskTitle: d.taskTitle,
+                    status: 'running',
+                    durationMs: 0,
+                    summary: '正在执行中…',
+                    channelId: d.channelId,
+                    channelName: d.channelName,
+                    currentStep: '正在接手并分析任务…'
+                  }
+                ]
+              };
+            });
+          },
+          onDelegateProgress: (ev) => {
+            if (activeSessionIdRef.current !== targetSessionId) return;
+            setStreamingDraft((cur) => {
+              if (!cur?.delegateTraces?.length) return cur;
+              const idx = cur.delegateTraces.findIndex((x) => x.botId === ev.botId && x.status === 'running');
+              if (idx < 0) return cur;
+              const copy = [...cur.delegateTraces];
+              copy[idx] = { ...copy[idx]!, currentStep: ev.step };
+              return { ...cur, delegateTraces: copy };
+            });
+          },
+          onDelegateEnd: (trace) => {
+            if (activeSessionIdRef.current !== targetSessionId) return;
+            setStreamingDraft((cur) => {
+              const base = cur ?? { content: '', thinking: '', toolEvents: [], delegateTraces: [] };
+              const prevList = base.delegateTraces || [];
+              const idx = prevList.findIndex(
+                (x) => (trace.stepId && x.stepId === trace.stepId) || (x.botId === trace.botId && x.status === 'running')
+              );
+              if (idx >= 0) {
+                const copy = [...prevList];
+                copy[idx] = trace;
+                return { ...base, delegateTraces: copy };
+              }
+              return { ...base, delegateTraces: [...prevList, trace] };
+            });
+          },
           onProjectFilesChanged: ({ projectId }) => {
             void refreshProjects();
             if (activeProjectIdRef.current === projectId) {
@@ -2786,6 +2899,7 @@ export const App: React.FC = () => {
             knowledgeBases={knowledgeBases}
             wikiPages={wikiPages}
             hasConfiguredProvider={hasConfiguredProvider}
+            memoryEnabled={Boolean(settings.memoryEnabled)}
             onOpenProviderSettings={() => {
               setSettingsTab('providers');
               setSettingsOpen(true);
@@ -2999,6 +3113,62 @@ export const App: React.FC = () => {
           onClickAttachmentFile={handleOpenAttachmentFileInPanel}
           onClickAttachmentImage={handlePreviewAttachmentImage}
           onRegenerateLast={handleRegenerateLast}
+          onRetryStep={async (stepId) => {
+            if (!activeSession) return;
+            setRetryingSessionStepIds((prev) => ({ ...prev, [stepId]: true }));
+            try {
+              const res = await api.retrySessionStep(activeSession.id, stepId);
+              if (res.ok) {
+                setMessages((prev) => {
+                  const patched = prev.map((m) =>
+                    m.delegateTraces?.some((t) => t.stepId === stepId)
+                      ? {
+                          ...m,
+                          delegateTraces: m.delegateTraces.map((t) =>
+                            t.stepId === stepId
+                              ? {
+                                  ...t,
+                                  status: 'done' as const,
+                                  durationMs: res.step.durationMs,
+                                  summary: res.step.compactSummary || '单步重试已完成',
+                                  compactSummary: res.step.compactSummary,
+                                  error: undefined,
+                                  retryable: false,
+                                  retryCount: res.step.retryCount
+                                }
+                              : t
+                          )
+                        }
+                      : m
+                  );
+                  const newMsg = res.message as MessageDTO | undefined;
+                  if (newMsg && !patched.some((m) => m.id === newMsg.id)) {
+                    return [...patched, newMsg];
+                  }
+                  return patched;
+                });
+                if (activeSession.projectId) {
+                  void loadProjectFiles(activeSession.projectId, true);
+                }
+                notify(`已完成「${res.step.targetBotName}」单步重试`);
+              } else {
+                notify(res.error || '单步重试未成功', 'error');
+              }
+            } catch (err) {
+              handleApiFailure(err, '单步重试失败');
+            } finally {
+              setRetryingSessionStepIds((prev) => {
+                const next = { ...prev };
+                delete next[stepId];
+                return next;
+              });
+            }
+          }}
+          retryingStepIds={retryingSessionStepIds}
+          onPrefillComposer={(text) => {
+            setComposerText(text);
+            setComposerFocusTick((t) => t + 1);
+          }}
           onExportSession={handleExportSession}
           onOpenProviderSettings={() => {
             setSettingsTab('providers');
