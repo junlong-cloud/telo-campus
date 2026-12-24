@@ -35,7 +35,7 @@ cp .env.example .env
 
 npm run db:init-mysql -- --verify-idempotent   # 自动建库并做两轮幂等校验（38 张表，0 告警）
 npm run build
-npm run start                                  # 启动时自动轻量加载仓库根目录 .env（命令行/Docker 显式环境变量优先）
+npm run start                                  # apps/server/src/index.ts 启动即自动加载仓库根目录 .env（无需手动 export；命令行/Docker 显式环境变量优先）
 ```
 启动后检查健康状态与管理员数据库对账接口：
 ```bash
@@ -53,7 +53,7 @@ cp .env.example .env    # 务必完成下方「上线前 5 步安全检查」并
 docker compose up -d --build
 docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-campus 健康检查已校验 MySQL 就绪）
 ```
-- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 默认将内置 MySQL 端口仅绑定在 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306`（可通过 `MYSQL_BIND_HOST` 显式调整）防止公网暴露，并自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
+- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 默认将内置 MySQL 端口仅绑定在 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306`（防止 Linux Docker iptables 绕过 `ufw` 暴露 `0.0.0.0:3306`；确需跨机直连可通过 `MYSQL_BIND_HOST` 显式改为指定内网 IP），并已透传 `TELO_COOKIE_SAMESITE`、`TELO_ALLOWED_CALLBACK_HOSTS`、`TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER` 与 `TELO_WEKNORA_CIRCUIT_BREAKER_MS`，同时自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
 - **多实例/隔离联调**：未硬编码 `container_name`，可直接用 `PORT=3199 MYSQL_HOST_PORT=33099 TELO_HOST_DATA_DIR=/tmp/telo-staging docker compose -p telo-staging up -d --build` 在同机起独立验证栈，测完用 `docker compose -p telo-staging down -v --rmi local` 一键回收。
 - **宿主机 WeKnora 连通**：`.env.example` 默认注释 `WEKNORA_BASE_URL`，在 Docker Compose 内自动回退到 `http://host.docker.internal:8080`（已配置 `extra_hosts: host.docker.internal:host-gateway`）；未填 `WEKNORA_API_KEY` 或端口离线时自动安全降级至内建检索。
 
@@ -65,7 +65,7 @@ docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-
 1. **高熵随机密钥**：生产 `.env` 必须配置 32+ 位随机 `TELO_CAMPUS_SERVICE_KEY`、`TELO_CAMPUS_SSO_SECRET` 与 64 位十六进制 `TELO_MASTER_KEY`；`replace_with_*` / `change_me*` / `< 16` 位占位串会被 `isStrongConfiguredSecret` 自动拒绝。
 2. **初始强口令与首次改密**：首次初始化空库前务必配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（MySQL 或 `NODE_ENV=production` 未配置弱口令或配置过短口令时，启动会打印明确安全告警），首次登录后在管理后台复核或改密。
 3. **CORS、iframe 白名单与跨站 Cookie**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`，`TELO_FRAME_ANCESTORS` 支持 `https://*.campus.edu.cn` 通配子域；两者均会自动剔除尾斜杠并在格式非法时打印告警日志），开启 HTTPS 反代并透传 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）；若若依与 Telo-Campus 跨站通过 HTTPS `<iframe>` 嵌入，**务必配置 `TELO_COOKIE_SAMESITE=none`**（服务端自动强制 `SameSite=None; Secure`）。
-4. **私网回调白名单与服务头提权收口**：保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`（默认禁止 `X-Campus-Role: admin` 服务头提权）；若依需要内网 Webhook 回调时设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1` 并建议配置 `TELO_ALLOWED_CALLBACK_HOSTS` 精确收窄允许回调的主机/域名白名单（如 `ruoyi.campus.edu.cn,10.0.0.12`；云元数据 `169.254.169.254`/`100.100.100.200` 与本机回环永远硬拦截，且禁用重定向）。
+4. **私网回调白名单、并发限流与服务头提权收口**：保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`（默认禁止 `X-Campus-Role: admin` 服务头提权）；若依需要内网 Webhook 回调时设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1` 并**强烈建议配置 `TELO_ALLOWED_CALLBACK_HOSTS`** 精确收窄允许回调的主机/域名白名单（如 `ruoyi.campus.edu.cn,10.0.0.12`，阻断校内盲 SSRF 端口探测；云元数据 `169.254.169.254`/`100.100.100.200` 与本机回环永远硬拦截，且禁用重定向）；按校级容量配置 `TELO_MAX_CONCURRENT_CAMPUS_TASKS`（全局默认 50，范围 1–500）与 `TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`（单用户默认 5，范围 1–20）。
 5. **外部 WeKnora 历史库隔离**：将所有不希望被 Telo-Campus 展示或删改的外部 WeKnora 知识库 UUID 配入 `TELO_PROTECTED_EXTERNAL_KB_IDS`（逗号分隔，大小写不敏感）。
 
 ---
@@ -146,7 +146,7 @@ public final class TeloCampusSsoSigner {
 https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 ```
 > 安全机制说明：
-> 1. `exp` 为**强制有限正数时间戳**，缺少或过期均会被拒绝；`/api/auth/campus-sso/exchange` 为**单次消费防重放**，同一令牌二次使用返回 `401`，每次打开 iframe 请实时签发新令牌。
+> 1. `exp` 为**强制有限正数时间戳**，缺少或过期均会被拒绝；`/api/auth/campus-sso/exchange` 为**单次消费防重放**，同一令牌二次使用返回 `401`，且**已消费的 `campusToken` 同步禁止作为 `Authorization: Bearer` 复用访问业务 API**（后端服务间直调统一走 `X-Campus-Service-Key` + 教师头），每次打开 iframe 请实时签发新令牌。
 > 2. 前端在发起换票网络请求**之前**就会同步执行 `history.replaceState` 从地址栏剥离 `campusToken`，并强制 `Referrer-Policy: no-referrer`，同时隐藏左侧导航栏进入无边框治理视图；换票失败会明确报错而绝不静默回落旧会话。
 > 3. 已禁用通过业务 API URL 携带 `?campusToken=` 直连，请统一使用 `/exchange` Cookie 或服务端受信任 Header。
 > 4. **跨站 HTTPS iframe 必配 `TELO_COOKIE_SAMESITE=none`**：若依与 Telo-Campus 跨站部署时必须在 `.env` 配置 `TELO_COOKIE_SAMESITE=none`（自动强制 `SameSite=None; Secure`），并在若依父页面监听 `telo:auth-expired` 事件自动重新签发一次性 `campusToken`：
@@ -172,7 +172,7 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 
 ---
 
-## 五、常见排障清单（Top 15）
+## 五、常见排障清单（Top 18）
 
 | 现象 | 常见原因 | 排查与解决办法 |
 |---|---|---|
@@ -184,7 +184,9 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 | 若依 iframe 被浏览器拦截、停在登录页或出现 401 死循环 | ① 未配置 `TELO_FRAME_ANCESTORS` 被 CSP `frame-ancestors 'self'` 拦住；② 跨站 HTTPS iframe 未设 `TELO_COOKIE_SAMESITE=none`，导致默认 `SameSite=Lax` Cookie 被浏览器拦截 | 在 `.env` 配置 `TELO_FRAME_ANCESTORS`、`TELO_ALLOWED_ORIGINS` 与 `TELO_COOKIE_SAMESITE=none`（跨站 HTTPS 必配），确保经 HTTPS 反代访问并在父页面监听 `telo:auth-expired` 自动重新换票 |
 | 提交 `/api/v1/tasks` 或对话返回 `429 Too Many Requests` | 命中全校 / 院系 / 专业 / 个人 Token 额度池上限（含并发在途预占 `token_quota_reservations`） | 到「高校治理中心 → 额度池与消费账本」查看当前周期用量、消费明细并调整策略上限 |
 | 教师看不到某项技能（如 `campus-bk-research`） | 管理员在「资产统一分发」将该技能限定给了其他院系或专业 | 核对教师所属院系/专业归属与「资产统一分发」授权范围 |
-| 回调若依内网 `callbackUrl` 返回 `400` 被拒 | 未开启 `TELO_ALLOW_PRIVATE_CALLBACKS=1`，或回调地址指向被永久硬拦截的本机回环（`127.0.0.1`）/云元数据（`169.254.169.254`） | 校内 RFC1918 私网回调（`10.x`/`172.16.x`/`192.168.x`）请设 `TELO_ALLOW_PRIVATE_CALLBACKS=1`；禁止回调回环与云元数据且禁用 302 跳转 |
+| 回调若依内网 `callbackUrl` 返回 `400` 被拒 | ① 未开启 `TELO_ALLOW_PRIVATE_CALLBACKS=1`；② 目标主机不在已配置的 `TELO_ALLOWED_CALLBACK_HOSTS` 白名单内；③ 指向被永久硬拦截的本机回环（`127.0.0.1`）/云元数据（`169.254.169.254`） | 校内 RFC1918 私网回调（`10.x`/`172.16.x`/`192.168.x`）请设 `TELO_ALLOW_PRIVATE_CALLBACKS=1`；如配置了 `TELO_ALLOWED_CALLBACK_HOSTS`，核对目标主机/端口或 `.domain` / `*.domain` 通配规则已加入白名单并重启；禁止回调回环与云元数据且禁用 302 跳转 |
+| 删除院系或专业返回 `409 Conflict` | 删前关联保护生效：院系下仍存在关联专业或成员归属，或专业下仍存在成员归属 | 先在「高校治理中心 → 院系与专业组织」成员归属表点击「移除归属」或调用 `DELETE /api/admin/campus/org/members/:id` 解除成员归属（删院系前需同时清空其下专业），再重试删除 |
+| 人培校验脚本（`check_plan.py` / `check_provincial_7tables.py`）返回退出码 `2` | 输入文件路径不存在、`.xlsx` 工作表名不匹配、文件损坏或缺少必需表头列（区别于退出码 `1` 规则不通过、`0` 通过/仅预警） | 检查传入文件名、工作表名 `--sheet` 及首 10 行必需列（`课程名称/课程类别/课程性质/学分/总学时/理论学时/实践学时/开课学期`）；职业本科课程表请以 `课程数据模板-职业本科.csv` 为底板并补齐 `课程编码`、`选修课类型`、`是否计入统计` |
 | 若依未收到任务回调，或治理台任务详情出现 `callback_failed` | ① 若依回调接口返回 5xx（已自动短退避重试 1 次后仍失败）或 4xx；② 回调网关返回了 `302` 重定向（被 SSRF 防护拦截）；③ 内网防火墙不通或超时 | 在治理台「开放任务监控」点击该任务展开详情抽屉，查看 `callback_failed` 日志与「数据总览与审计」中的 `task_callback_failed` 记录，定位具体目标路径、HTTP 状态码或重定向原因 |
 | 若依验签 `X-Telo-Signature` 失败 | ① 先把请求体反序列化再重新 `JSON.toJSONString` 导致字节变化；② 两端 `TELO_CAMPUS_SERVICE_KEY` 不一致或使用了 `<16` 位弱密钥（未发签名头）；③ 服务器时钟偏差超过防重放窗 | 使用 Spring `@RequestBody byte[] rawBody` 原样传入 `TeloWebhookVerifier.verify(...)`；核对两端密钥一致且同步 NTP 时钟 |
 | 调用 `GET /api/v1/tasks?scope=dept` 返回 `403` | 当前用户是普通教师（未绑定 `dept_admin` 组织角色），或指定的 `deptId` 不在其 `adminDeptIds` 所辖院系内 | 在「高校治理中心 → 院系与专业组织」将目标教师绑定为对应院系的 `dept_admin`，并仅查询其所辖院系 |

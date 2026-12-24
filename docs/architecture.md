@@ -1,175 +1,114 @@
-# Telo（原 TeachCub-Web）`v0.5.0` 工程接口契约与架构说明
+# Telo-Campus `v0.19.0` 工程架构与接口契约
 
-> 本文档与 `packages/shared/src/index.ts` 共同构成前后端并行开发的唯一接口契约。
+> 本文档与 `packages/shared/src/index.ts` 共同构成 **Telo-Campus（高校垂域智能体服务端平台 · Web 校级专版）** 的工程架构说明与前后端/第三方对接契约。
+> **仓库边界**：本仓库仅维护 `packages/shared`、`apps/server`、`apps/web` 与 `assets/`，不包含桌面端外壳；对双端均有益的 Pi 运行时、Harness、技能与校验机制保持模块化演进。
 
-## 1. 服务端口与代理
+---
 
-- 后端服务 (`apps/server`)：监听 `http://127.0.0.1:3100`
-- 前端开发服务 (`apps/web`)：Vite 监听 `http://127.0.0.1:5173`，将 `/api/*` 代理至 `http://127.0.0.1:3100`
-- 生产构建后：后端亦可直接托管 `apps/web/dist` 静态产物
+## 1. 服务运行形态、启动加载与健康契约
 
-## 2. 认证与多租户隔离约定
+- **后端服务（`apps/server`）**：Node.js 22+ / Express + Pi Agent Core（`@earendil-works/pi-agent-core@1.8.0`），默认监听 `http://127.0.0.1:3100`（生产/Docker 设 `HOST=0.0.0.0`）。
+  - **自动加载 `.env`**：`apps/server/src/index.ts` 启动首行引入 `load-env.ts`，自动轻量加载仓库根目录 `.env` 中未定义的键（命令行与 Docker 显式传入的环境变量始终优先，无需手动 `export`）。
+- **前端开发与托管（`apps/web`）**：开发期 Vite 监听 `http://127.0.0.1:5173` 并将 `/api/*` 代理至 `3100`；生产构建后由 `apps/server` 直接托管 `apps/web/dist` 静态产物，并附带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 `Content-Security-Policy: frame-ancestors 'self' <TELO_FRAME_ANCESTORS>`。
+- **健康探活契约（`GET /api/health`）**：返回 `{ ok: true, brand: "Telo", edition: "campus", dbDriver: "mysql" | "sqlite", mysqlReady: boolean, version: "0.19.0", piEngine, runtimeTarget: "web", capabilities, timestamp }`，供 Docker Healthcheck 与校园网关判定 MySQL 与服务双就绪。
 
-- 所有业务表均包含 `tenant_id` 与 `user_id` 字段；首版默认租户为 `tenant-default`（默认独立空间），后续对接高校统一身份认证时按学校分配独立 `tenant_id`。
-- 认证支持 HTTP-only Cookie (`teachcub_session`) 与 `Authorization: Bearer <token>` 两种方式；前端同源/代理请求使用 Cookie (`credentials: 'include'`) 即可自动携带登录态。
-- 首次启动若无用户，后端自动初始化默认管理员账号 `admin` / `admin123`（密码使用 Node `crypto.scryptSync` 加盐哈希存储）。
+---
 
-## 3. 核心接口清单（`v0.1.0`）
+## 2. 双引擎数据库架构：MySQL 8.0 / 达梦 38 表与 18 表写穿对账
 
-### 认证（`/api/auth`）
-- `GET /api/health` -> `HealthResponse`
-- `GET /api/auth/me` -> `{ user: UserDTO | null; authModes: { local: true; campusSsoEnabled: boolean } }`
-- `POST /api/auth/register` (`RegisterRequest`) -> `{ user: UserDTO }`
-- `POST /api/auth/login` (`LoginRequest`) -> `{ user: UserDTO }`
-- `POST /api/auth/logout` -> `{ ok: true }`
+- **生产库 38 张表（0 告警幂等）**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **38 张** InnoDB + `utf8mb4_unicode_ci` 生产表（含 `tenants`、`users`、`auth_sessions`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`token_quota_reservations`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`delegation_steps`、`projects`、`project_files`、`project_handoffs`、`chat_sessions`、`chat_messages`、`bots`、`chat_channels`、`channel_messages`、`knowledge_bases`、`kb_files`、`kb_chunks`、`mcp_connectors`、`user_memories`、`bot_notes` 等），已消除 `TINYINT(1)` 弃用告警，支持 `npm run db:init-mysql -- --verify-idempotent` 两轮幂等验证。
+- **全异步仓储层（`CampusMysqlRepository`）**：`apps/server/src/db/campus-mysql-repo.ts` 实现组织架构、配额策略与账本、资源分发、审计日志、开放任务与连续序号 `seq` 日志、核心项目/交接/会话/消息异步 CRUD，并通过 `token_quota_reservations` + `SELECT ... FOR UPDATE` 悲观行锁杜绝高并发配额超发，以确定性主键 `led_<reservationId>` 保证结算幂等。
+- **单实例运行态与 18 表写穿镜像**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署以本地 SQLite 承载低延迟同步读（含 `BEGIN IMMEDIATE` 原子配额预占），同时经 `apps/server/src/db/mysql-adapter.ts` 有界重试队列向 MySQL 执行全参数化 `ON DUPLICATE KEY UPDATE col = ?`（零 Warning 1287）写穿镜像及删除同步（含 `TABLE_PK_MAP` 主键映射与 `project_handoffs`/`org_group_members` 级联同步），并后台周期探活自愈。
+- **双库对账与自动修复**：管理员调用 `GET /api/admin/campus/db-health?reconcile=1`（支持追加 `&repair=1`）前自动刷盘镜像队列，对 **18 张全校核心表**（`DEFAULT_RECONCILE_TABLES`：`tenants`、`users`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`projects`、`project_handoffs`、`chat_sessions`、`knowledge_bases`、`kb_files`、`mcp_connectors`、`bots`）执行逐表条数、缺失 ID 与账本校验并支持自动补齐。
 
-### 设置与模型服务商（`/api/settings` & `/api/providers`）
-- `GET /api/settings` -> `{ settings: UserSettingsDTO }`
-- `PATCH /api/settings` (`Partial<UserSettingsDTO>`) -> `{ settings: UserSettingsDTO }`
-- `GET /api/providers` -> `{ providers: ModelProviderDTO[] }`
-- `POST /api/providers` (`CreateProviderRequest`) -> `{ provider: ModelProviderDTO }`
-- `PATCH /api/providers/:id` (`UpdateProviderRequest`) -> `{ provider: ModelProviderDTO }`
-- `DELETE /api/providers/:id` -> `{ ok: true }`
-- `POST /api/providers/:id/test` -> `{ ok: boolean; latencyMs: number; message: string }`
+---
 
-### 项目分组与文件管理器（`/api/projects`）
-- `GET /api/projects` -> `{ groups: ProjectGroupDTO[]; projects: ProjectDTO[] }`
-- `POST /api/project-groups` (`{ name: string }`) -> `{ group: ProjectGroupDTO }`
-- `PATCH /api/project-groups/:id` (`{ name?: string; collapsed?: boolean }`) -> `{ group: ProjectGroupDTO }`
-- `DELETE /api/project-groups/:id` -> `{ ok: true }`
-- `POST /api/projects` (`{ name: string; groupId?: string | null; description?: string }`) -> `{ project: ProjectDTO }`
-- `DELETE /api/projects/:id` -> `{ ok: true }`
-- `GET /api/projects/:projectId/files` -> `{ files: ProjectFileDTO[] }`
-- `POST /api/projects/:projectId/files`：支持 `application/json` (`{ name: string; content: string }`) 或 `multipart/form-data` (`file` 字段) -> `{ file: ProjectFileDTO }`
-- `GET /api/projects/:projectId/files/:fileId/content` -> `{ file: ProjectFileDTO; content: string; isText: boolean }`
-- `GET /api/projects/:projectId/files/:fileId/download` -> 原文件下载流
-- `DELETE /api/projects/:projectId/files/:fileId` -> `{ ok: true }`
+## 3. 认证、若依一次性 SSO 与红队安全防线
 
-### 会话、Pi 流式对话、增强提示词与权限确认（`/api/sessions`）
-- `GET /api/sessions` -> `{ sessions: SessionDTO[] }`
-- `POST /api/sessions` (`CreateSessionRequest`) -> `{ session: SessionDTO }`
-- `GET /api/sessions/:id` -> `{ session: SessionDTO; messages: MessageDTO[]; pendingApprovals: ToolApprovalDTO[] }`
-- `PATCH /api/sessions/:id` (`UpdateSessionRequest`) -> `{ session: SessionDTO }`
-- `DELETE /api/sessions/:id` -> `{ ok: true }`
-- `POST /api/sessions/:id/messages` (`{ content: string }`) -> **SSE 流** (`text/event-stream`)：
-  - `event: user_message` -> `MessageDTO`
-  - `event: delta` -> `{ text: string }`
-  - `event: thinking_delta` -> `{ text: string }`
-  - `event: tool_start` -> `{ toolCallId: string; toolName: string; summary: string }`
-  - `event: approval_required` -> `ToolApprovalDTO`
-  - `event: approval_resolved` -> `{ approvalId: string; decision: 'approved' | 'rejected' }`
-  - `event: tool_end` -> `{ toolCallId: string; toolName: string; status: 'done' | 'rejected' | 'error'; resultPreview: string }`
-  - `event: project_files_changed` -> `{ projectId: string }`
-  - `event: done` -> `{ message: MessageDTO; session: SessionDTO }`
-  - `event: error` -> `{ message: string }`
-- `POST /api/sessions/:id/abort` -> `{ ok: true }`
-- `POST /api/approvals/:approvalId/resolve` (`{ decision: 'approved' | 'rejected' }`) -> `{ approval: ToolApprovalDTO }`
-- `POST /api/prompt/enhance` (`{ text: string; selectedKbNames?: string[] }`) -> `{ enhanced: string; usedModel: string }`
+1. **多租户与个人记忆硬红线**：
+   - 全部业务表携带 `tenant_id` 与 `user_id`；`user_memories` 与 `bot_notes` 严格按 `tenant_id + user_id` 物理隔离，**永远禁止**进入院系/专业/全校共享查询。
+   - 首次空库初始化支持读取 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（未配置时维持 `admin123` 兼容本地测试，但在生产或 MySQL 模式下会打印明确安全告警）。
+2. **若依一次性 SSO 与跨站 HTTPS iframe 闭环（`apps/server/src/campus-sso.ts` / `auth.ts`）**：
+   - `TELO_CAMPUS_SERVICE_KEY` 与 `TELO_CAMPUS_SSO_SECRET` 均经 `isStrongConfiguredSecret` 校验（拒绝 `<16` 位与 `replace_with_*`/`change_me*` 占位串）；默认 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0` 禁止经 `X-Campus-Role: admin` / `X-Campus-Org-Role: campus_admin` 服务头提权；按 `external_user_id` 匹配阻断撞名接管本地管理员。
+   - 一次性 `campusToken`（`campus.<base64url(json)>.<sig>`）强制有限正数 `exp`、`nbf` 与 `HS256` 校验；`POST /api/auth/campus-sso/exchange` 单次消费防重放（二次返回 `401`），且**已消费令牌同步禁止作为 `Authorization: Bearer` 复用访问业务 API**；前端在换票请求前同步 `history.replaceState` 剥离地址栏令牌。
+   - 会话 Cookie 通过 `TELO_COOKIE_SAMESITE` 控制（默认 `lax`，跨站 HTTPS iframe 嵌入若依必配 `none` 并由服务端强制附加 `Secure`，登录/SSO 换票/登出属性严格一致）；嵌入态（`?embed=campus-admin`）换票失败或会话 401 时，前端向父窗口发送脱敏 `postMessage({ type: 'telo:auth-expired', source: 'telo-campus', reason })` 触发若依自动刷新票据。
+3. **CORS、CSP、SSRF、沙箱与 XSS 红队防线**：
+   - `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS`（支持 `https://*.campus.edu.cn` 子域通配）自动剔除尾斜杠并在格式非法时打印启动告警；生产禁用通配反射。
+   - 统一 `apps/server/src/ssrf.ts` 永久拦截云元数据（`169.254.169.254`/`100.100.100.200` 等）与本机回环（`127.0.0.1`/`::1`）；`TELO_ALLOW_PRIVATE_CALLBACKS=1` 仅放行 RFC1918 私网段，可叠加 `TELO_ALLOWED_CALLBACK_HOSTS` 精确收窄回调主机白名单；Webhook 强制 `maxRedirects: 0` 禁用重定向。
+   - 项目脚本执行启用 Node 22 `--permission` 沙箱（Web 服务端默认禁用 Python 沙箱）；`.html` 项目文件预览强制 `sandbox="allow-scripts"` + `connect-src 'none'`；Markdown 渲染采用白名单清洗阻断 `<script>` / `<img onerror>` / `javascript:`；所有模型 Key、IM/连接器/SSO 凭据使用 AES-256-GCM 静态加密落盘。
 
-### 高校专家·助手与技能·插件（`v0.2.0`）
-- `GET /api/experts` -> `{ experts: ExpertDTO[] }`（真实加载 `assets/roles/` 12 个高校角色包）
-- `GET /api/experts/:id` -> `ExpertDetailResponse`（含真实 `SKILL.md` 全文与参考资料文件名列表）
-- `GET /api/skills` -> `{ skills: SkillDTO[] }`（真实加载 `assets/skills/` 21 项通用技能 + 内置插件/MCP 条目，附用户级启用状态）
-- `GET /api/skills/:id` -> `SkillDetailResponse`
-- `PATCH /api/skills/:id` (`{ enabled: boolean }`) -> `{ skill: SkillDTO }`
+---
 
-### 知识库与本机文档检索治理层（`v0.2.0`）
-- **硬隔离红线**：仅列举与操作 TeachCub 自身 `knowledge_bases` 映射表新建的知识库，严禁暴露、修改或删除宿主原有 4 个私人库；前端所有文案严禁出现第三方引擎产品名，统一称「知识库」或「文档解析检索服务」。
-- `GET /api/knowledge-bases` -> `{ knowledgeBases: KnowledgeBaseDTO[]; engine: KbEngineStatusDTO }`
-- `POST /api/knowledge-bases` (`CreateKbRequest`) -> `{ knowledgeBase: KnowledgeBaseDTO }`
-- `PATCH /api/knowledge-bases/:id` (`UpdateKbRequest`) -> `{ knowledgeBase: KnowledgeBaseDTO }`
-- `DELETE /api/knowledge-bases/:id` -> `{ ok: true }`
-- `GET /api/knowledge-bases/:id/files` -> `{ knowledgeBase: KnowledgeBaseDTO; files: KbFileDTO[] }`
-- `POST /api/knowledge-bases/:id/files`：支持 `multipart/form-data` (`file` 字段) 或 `application/json` (`{ name: string; content: string }`) -> `{ file: KbFileDTO }`
-- `POST /api/knowledge-bases/:id/deposit-project-file` (`{ projectId: string; fileId: string }`) -> `{ file: KbFileDTO }`
-- `DELETE /api/knowledge-bases/:id/files/:fileId` -> `{ ok: true }`
-- `POST /api/knowledge-bases/search` (`{ kbIds: string[]; query: string; topK?: number }`) -> `{ hits: KbSearchHitDTO[] }`
-- `GET /api/knowledge-bases/engine` -> `{ engine: KbEngineStatusDTO }`
-- `PATCH /api/knowledge-bases/engine` (`UpdateKbEngineRequest`) -> `{ engine: KbEngineStatusDTO }`
-- `POST /api/knowledge-bases/engine/test` -> `{ ok: boolean; latencyMs: number; message: string; engine: KbEngineStatusDTO }`
+## 4. 开放任务引擎、高校治理后台与资产分发
 
-### 全局指令与个人记忆（`v0.2.0`）
-- `POST /api/settings/reset-instructions` -> `{ settings: UserSettingsDTO }`（恢复预置 `assets/presets/AGENT.md`）
-- `GET /api/memories` -> `MemoriesResponse`（`enabled`、`explicitMemories`、`implicitCount`）
-- `POST /api/memories` (`{ content: string }`) -> `{ memory: MemoryItemDTO }`
-- `DELETE /api/memories/:id` -> `{ ok: true }`
+### 4.1 任务级开放接口（`/api/v1/tasks/*`，`apps/server/src/campus-tasks.ts`）
+- `POST /api/v1/tasks`：异步提交任务（`202 Accepted`），实施全局并发（`TELO_MAX_CONCURRENT_CAMPUS_TASKS`，默认 50，范围 1–500）与单用户并发（`TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`，默认 5，范围 1–20）双上限校验、原子配额预占（超限 `429`）、技能/Bot/模型授权校验以及 `selectedKbIds` 权限过滤与持久化。
+- `GET /api/v1/tasks` & `GET /api/v1/tasks/:taskId`：支持默认个人视图、`scope=dept`（`dept_admin` 限定 `adminDeptIds` 所辖院系，普通教师 `403`）与 `scope=campus`（仅 `admin`）；非管理员读取 `callback_failed` 日志自动脱敏内网地址与底层异常。
+- `GET /api/v1/tasks/:taskId/stream`：标准 SSE，支持 `afterSeq` / `Last-Event-ID` 断线重放、30s 心跳与连接上限（单任务 10 / 全局 200）。
+- `POST /api/v1/tasks/:taskId/confirm` / `cancel` / `retry`：支持工具审批、澄清确认与分阶段审定续跑（自动重置阶段步数与时钟并保留原任务已鉴权 `selectedKbIds`）；已取消/已失败/已超时/运行中任务拒绝续跑（`409`），续跑同步复检并发上限、Bot/Skill 授权与额度预占。
+- **全终态与暂停态 HMAC Webhook**：`completed`（`campus.task.finished`）、`failed`、`timed_out`、`cancelled`、`waiting_clarification`、`waiting_approval` 均推送 `X-Telo-Event`、`X-Telo-Delivery-Id`（5xx 退避重试 1 次保持幂等）、`X-Telo-Timestamp` 与 `X-Telo-Signature`（`sha256=HMAC_SHA256(serviceKey, timestamp + "." + rawBody)`），失败写入任务日志 `callback_failed` 与 `ai_audit_logs`。
 
-### 新增 SSE 事件与受控工具（`v0.2.0`）
-- 新增受控工具：`search_knowledge_base`（`检索知识库`，仅检索当前会话勾选且有权限的知识库）、`run_role_validator`（`运行高校校验脚本`，白名单执行 `check_plan.py` / `deck_check.py` / `lesson_check.py` / `review_check.py`）
-- 记忆写入通知（可选）：`event: memory_saved` -> `{ memory: MemoryItemDTO }`
+### 4.2 高校治理后台（`/api/admin/campus/*`，均强制 `requireAdmin`）
+- `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型统计与近期审计。
+- `GET /api/admin/campus/db-health`：MySQL 连接池、镜像队列与 18 表对账/修复快照（普通教师 `403`）。
+- `GET/POST/DELETE /api/admin/campus/org/departments`、`/org/majors`、`/org/members` 及 **`DELETE /api/admin/campus/org/members/:id`**：全量写穿镜像 MySQL 与审计留痕；院系/专业删前若仍关联专业或成员归属返回 `409 Conflict` 精确中文提示。
+- `GET/PUT/DELETE /api/admin/campus/quotas` & `GET /api/admin/campus/ledger`：支持 `campus / dept / major / user` × `daily / weekly / monthly` 四级额度池与全入口消费账本（覆盖对话、任务、`/prompt/enhance`、`/prompt/predict-next`、`/btw`、IM、定时任务与微信）。
+- `GET/POST/DELETE /api/admin/campus/resources/distribute`：统一分发 `model`、`skill`、`bot`、`connector`、`kb` 五类资产，**五类资产全部在运行时真生效**；共享知识库撤销授权后受 `visibility / dept_id / major_id` 硬兜底保护，**绝不 Fail-Open**（退回 `personal` 自动清理旧授权）。
+- `GET /api/admin/campus/audit` & `GET /api/admin/campus/tasks`：全校 AI 审计日志与开放任务排障监控。
 
-### 右侧多模态预览、批注评论与快照审阅回退（`v0.3.0`）
-- `GET /api/projects/:projectId/files/:fileId/preview` -> `ProjectFilePreviewResponse`（按扩展名返回 `markdown` / `text` / `docx` / `table`（CSV/XLSX 行列）/ `image` / `pdf` / `binary`，并附当前文件全部批注与快照计数）
-- `GET /api/projects/:projectId/files/:fileId/raw` -> 原文件内联流（支持图片、PDF 内嵌预览）
-- `GET /api/projects/:projectId/annotations` -> `{ annotations: FileAnnotationDTO[] }`（支持可选 `?fileId=` 过滤）
-- `POST /api/projects/:projectId/files/:fileId/annotations` (`CreateFileAnnotationRequest`) -> `{ annotation: FileAnnotationDTO }`（支持文本划词 `text`、表格单元格 `table`、图片框选/画笔 `image_box` / `image_brush`）
-- `PATCH /api/projects/:projectId/annotations/:annotationId` (`UpdateFileAnnotationRequest`) -> `{ annotation: FileAnnotationDTO }`
-- `DELETE /api/projects/:projectId/annotations/:annotationId` -> `{ ok: true }`
-- `GET /api/projects/:projectId/snapshots` -> `{ snapshots: FileSnapshotDTO[] }`（每次覆盖或 AI 改稿前自动落盘旧版快照，便于红绿 Diff 与一键回退）
-- `POST /api/projects/:projectId/snapshots/:snapshotId/rollback` -> `{ file: ProjectFileDTO; snapshot: FileSnapshotDTO }`
+---
 
-### 独立管理后台与租户治理（`v0.3.0`，仅 `role === 'admin'` 可访问，非管理员返回 `403`）
-- `GET /api/admin/overview` -> `AdminOverviewResponse`（用户列表、租户治理策略、共享知识库授权表、全量专家/技能目录与运行统计）
-- `POST /api/admin/users` (`AdminCreateUserRequest`) -> `{ user: AdminUserDTO }`
-- `PATCH /api/admin/users/:id` (`AdminUpdateUserRequest`) -> `{ user: AdminUserDTO }`（角色切换、停用并吊销登录态、按人限制可用专家目录）
-- `PATCH /api/admin/governance` (`UpdateTenantGovernanceRequest`) -> `{ governance: TenantGovernanceDTO }`（全局上下架专家/技能、默认每日消息配额、高校统一身份认证配置）
-- `PUT /api/admin/shared-kbs/:kbId/access` (`UpdateSharedKbAccessRequest`) -> `{ sharedKb: AdminSharedKbDTO }`
+## 5. 多 Bot 协作、后台流式续传、内置资产与校验器
 
-### 定时任务与后台周期调度（`v0.3.0`）
-- `GET /api/scheduled-tasks` -> `{ tasks: ScheduledTaskDTO[] }`
-- `POST /api/scheduled-tasks` (`CreateScheduledTaskRequest`) -> `{ task: ScheduledTaskDTO }`
-- `PATCH /api/scheduled-tasks/:id` (`UpdateScheduledTaskRequest`) -> `{ task: ScheduledTaskDTO }`
-- `DELETE /api/scheduled-tasks/:id` -> `{ ok: true }`
-- `POST /api/scheduled-tasks/:id/run` -> `{ task: ScheduledTaskDTO; run: ScheduledTaskRunDTO }`（手动试跑一次并自动写入关联会话与运行记录）
-- `GET /api/scheduled-tasks/:id/runs` -> `{ runs: ScheduledTaskRunDTO[] }`
+- **多 Bot 与专家团体系**：内置总协调者 `Telo Bot`、可复用专职助手与专业协作团（首推 `renpei-research-team` 职业本科专业调研与人培编审团），支持 `POST /api/bots`、`PATCH /api/bots/:id`、`DELETE /api/bots/:id`、`POST /api/bots/quick-create`、`POST /api/bots/teams/:slug/install` 及 `GET /api/bots/runs`；非管理员禁止改写内置或全局助手，新建助手默认归属创建者。
+- **`BackgroundRunManager` 后台流式续传**：会话与频道执行由 `apps/server/src/run-manager.ts` 托管在服务端后台运行，支持浏览器刷新/断线后通过活动任务列表重新挂载 SSE 流继续接收输出，支持 `POST /api/channels/:id/steer` / `/sessions/:id/steer` 流中插话与 `/abort` 中止。
+- **生产级 Pi Harness 护栏（`apps/server/src/harness.ts` + `pi-runtime.ts`）**：
+  - `HarnessGuard` 支持最大 48 步及人工确认节点自动重置阶段步数与时钟（`resetPhaseBudget`）、超时熔断、Token 预算守卫、同工具连续报错防循环熔断与上下文摘要压缩；
+  - `delegate_to_bot` 支持并行扇出、`compactReturn` 关键事实保真瘦身（保留文号/编码/量化红线/缺口）、`modelTier`（`fast / default / strong`）分级选模、`delegation_steps` 落库与失败单步原地重试；
+  - 工作台前端配套分阶段审定卡片（`PhasedReviewCard`）、协作进度状态栏（`WorkingStatusBar`）、交付成品与草稿分层（`DeliverableFilesCard`）与个人偏好学习闭环（`PreferenceLearningBar`）。
+- **内置资产规模与确定性校验器**：
+  - **12 个内置高校角色包**（`assets/roles/`）与 **63 项内置技能**（`assets/skills/`，含 `campus-bk-research` 职业本科三批分步调研与附件生成），全部通过 `read_skill_reference` 按需加载；
+  - `run_role_validator` 异步执行白名单校验脚本（`apps/server/src/catalog.ts`，经 `detectPythonRuntime()` 自动适配 Linux `python3` / Windows `python`/`py -3`，严格收窄子进程环境变量白名单），覆盖全部 5 个校验器：
+    - `check_plan.py`：高职专科默认模式 + `--profile vocational-bachelor` 职业本科五大硬红线（实践 `>60%`、选修 `>10%`、公基 `>25%`、专业拓展双性质、三维守恒 + `BK` 12/14 位编码 + 有效统计集合 `S_eff`）；
+    - **`check_provincial_7tables.py`**：省厅 7 张职业本科导入表（`TPL-01 ~ TPL-07`）零依赖校验（内置 `--stdlib-xlsx` 纯 `zipfile + xml` 解析器，无 `openpyxl` 容器直接可用）；
+    - `deck_check.py`、`lesson_check.py`、`review_check.py`；
+    - 统一退出码：`0` = 通过（或仅预警），`1` = 规则不通过（硬阻断），`2` = 输入文件/工作表/表头错误。
 
-### 存储、电源与 AI 服务目录扩展（`v0.4.0`）
-- `GET /api/storage/info` -> `{ dataDir: string; customDataDir: string | null; cacheBytes: number; cacheFiles: number; requiresRestart: boolean }`
-- `PATCH /api/storage/path` (`{ dataDir: string }`) -> 更新本地数据保存路径配置（下次重启生效）
-- `POST /api/storage/clear-cache` -> 清理临时与导出缓存目录并返回释放统计
-- `/api/providers` 扩展支持 `authType`（`'api_key' | 'subscription' | 'classifier'`）、`protocol`（`'openai' | 'anthropic'`，直连 `@earendil-works/pi-ai/api/anthropic-messages` 原生协议）与 `subscriptionAccount`；分类器（如 `Jev`）自动与主对话模型菜单隔离。
+---
 
-### 知识库智能检索与物理隔离租户（`v0.4.0`）
-- **默认未选库模式**：发消息前对当前用户有权限的 TeachCub 空间知识库执行 `<5ms` 本地高置信度预检，命中时附带出处自动注入并同时向 Agent 开放 `search_knowledge_base` 按需查库能力。
-- **手动勾选模式**：严格锁定仅查所选知识库，优先调用本机隔离租户的 `hybrid-search` 混合检索并以本地切块检索兜底，全程与宿主原有 4 个私人库物理隔离。
+## 6. 知识库检索、WeKnora 并发熔断与 Office 双层视觉质检
 
-### 多平台 IM 一键接入与回调网关（`v0.4.0`）
-- `GET /api/im/bots` -> `{ bots: ImBotDTO[]; platforms: ImPlatformMeta[] }`（支持微信、钉钉、飞书、企业微信、QQ 5 大渠道）
-- `POST /api/im/bots` / `PATCH /api/im/bots/:id` / `DELETE /api/im/bots/:id`
-- `POST /api/im/bots/:id/qr-start` / `POST /api/im/bots/:id/qr-confirm`（微信/QQ 扫码绑定流程）
-- `POST /api/im/bots/:id/test`（触发真实 Webhook/HMAC-SHA256 签名测试推送或自检回环）
-- `GET /api/im/bots/:id/logs`（查询收发与推送日志）
-- `POST /api/im/webhook/:botId/:token`（公开令牌校验入站网关：支持飞书 `url_verification` 握手、允许发送者白名单校验、直连真实 `Pi` 对话生成回复并写日志；定时任务开启「推送至 IM」后自动同步产出摘要）。
+- **知识库权限与外部隔离（`apps/server/src/kb.ts`）**：
+  - 仅操作 Telo 自身映射的合法知识库，外部 WeKnora 建库统一使用 `[Telo]` 前缀；所有需要屏蔽的外部历史知识库通过 **`TELO_PROTECTED_EXTERNAL_KB_IDS`**（逗号分隔 UUID，大小写不敏感）在服务端强制过滤，禁止展示、检索或删改；
+  - 共享知识库仅允许管理员或 `dept_admin` 创建/维护，访问同时校验 `visibility / dept_id / major_id` 与 `campus_resource_grants`（`kb_official_*` 保持零配置全校可用）；
+  - **受控并发 + 30s 短路熔断**：外部 WeKnora 多库检索默认并发度 4，全部 `fetch` 定时器在 `finally` 清理；发生断网/超时/5xx 时按 `TELO_WEKNORA_CIRCUIT_BREAKER_MS`（默认 `30000`ms）短路熔断并 `<100ms` 降级内建本地检索（HTTP 400/401/403/404 不误触熔断，管理端修改引擎配置或测试连通自动重置熔断）。
+- **产教本体与共享连接器（`apps/server/src/connectors.ts`）**：
+  - 支持标准 Streamable HTTP MCP 端点（含 `campus-ontology-graph` 预设）与博查/Tavily 共享搜索连接器，支持四档高校可见性（`private` / `major_shared` / `dept_shared` / `campus_shared`），并与 `campus_resource_grants` 联动生效。
+- **Office 双层视觉/结构质检（`apps/server/src/deliverable-visual-qa.ts`）**：
+  - **Layer A（零依赖 OOXML 质检与自修）**：自动集成至 `export_office_document`、`create_pptx_deck`、`edit_pptx_deck`、`patch_docx_section`，移除空白尾页、压缩超宽表格、回拉越界形状（含 `30000 EMU` 全幅背景容差）、补齐中文字体 `eastAsia`/`<a:ea>`、清洗残留 Markdown 符号并巡检断链/占位符；
+  - **Layer B（可选栅格查白页）**：自动探测本机 LibreOffice 或读取 `TELO_OFFICE_RENDERER_BIN`，无渲染器时优雅降级不阻断交付；另提供独立工具 `inspect_office_deliverable` 供按需复检修复。
 
-### Pi 网页端插件市场与动态受控工具（`v0.4.0`）
-- `GET /api/plugins` -> `{ plugins: WebPluginDTO[] }`（内置 6 款网页端适配插件 + 1 款自定义 HTTP MCP 连接器）
-- `POST /api/plugins/:id/install` / `PATCH /api/plugins/:id` / `DELETE /api/plugins/:id` / `POST /api/plugins/:id/test`
-- 所有已安装并启用的插件动态挂载至 `PiRuntime` 受控工具集（如 `project_grep`、`fetch_web_page`、`format_academic_citation`、`export_course_schedule_ics`、`generate_quiz_paper`、`convert_table_format`、`call_custom_http_mcp`），其中写文件类插件工具自动纳入 `beforeToolCall` 权限审批链路，网页抓取内置私有网段防护。
+---
 
-### 对话上下文压缩与 Markdown 导出（`v0.4.0`）
-- `POST /api/sessions/:id/compact` -> `{ summary: string; compactedCount: number; message: MessageDTO }`（将长对话前序轮次压缩为结构化摘要以节省上下文窗口）
-- `GET /api/sessions/:id/export` -> 返回含元信息与完整对话内容的 `.md` 下载流
+## 7. 优雅异步停机顺序（防丢数与防库锁）
 
-### Telo 多 Bot 成员、专家团与运行账本（`v0.5.0`）
-- 数据库新增 `bots`、`chat_channels`、`channel_messages`、`agent_runs` 4 张多租户隔离表；默认自动初始化总协调者 **`Telo Bot`** + **13 位短名可复用专职助手**（默认启用 5 位：`Telo Bot` / `人培专员` / `教案专员` / `审核员` / `数据分析`）及 **4 个专家团**（固定链路：`教研建设团`、`科研攻坚团`；部门岗位：`院办教务部`、`学工成长部`），跨团复用同一助手不重复搭建。
-- `GET /api/bots` -> `{ bots: BotDTO[]; teams: BotTeamDTO[] }`
-- `POST /api/bots` / `PATCH /api/bots/:id` / `DELETE /api/bots/:id`（支持配置岗位职责、背景笔记、执行流程、独立模型、推理强度、额度来源、可见范围、默认工作区、自动质检脚本与步数上限、可委派助手名单、挂载技能、工具精准勾选与绑定知识库）
-- `POST /api/bots/quick-create` (`{ prompt: string }`) -> `{ bot: BotDTO }`（一句话自动生成助手配置并加入空间）
-- `POST /api/bots/teams/:slug/install` -> `{ team: BotTeamDTO; installedNow: BotDTO[]; reused: BotDTO[] }`（一键安装专家团，自动复用空间已有助手）
-- `GET /api/bots/runs` -> `{ runs: AgentRunDTO[] }`（供「成员 → 现在」展示实时与近期任务耗时、步数、Token 及自动质检/Harness 事件）
-- `GET /api/bots/tools-catalog` -> `{ tools: ToolCatalogItemDTO[] }`（返回 19 项分组受控工具目录）
-- `GET /api/bots/space-members` -> `{ members: SpaceMemberDTO[] }`
+`apps/server/src/index.ts` 与 `apps/server/src/app.ts`（`closeAsync`）在收到 `SIGINT` / `SIGTERM` 后严格按以下顺序优雅退出（外层 8000ms `.unref()` 硬超时兜底）：
+1. **先排空在途 HTTP 请求**：调用 `server.close()` 与 `server.closeIdleConnections()` 停止接收新连接，等待在途请求完成（最多 3000ms），此时 SQLite 与 MySQL 连接池保持开放，避免在途写请求报库已关闭错误；
+2. **停止后台组件与超时回收浏览器**：停止定时调度器、微信/IM 接入、开放任务控制器、扩展桥与后台运行器，并以 `timeoutMs` 为界并发回收浏览器引擎；
+3. **刷盘 MySQL 镜像队列并关库**：等待 `mysqlPool.close()` 完成有界写穿队列刷盘并执行 `pool.end()`，最后安全关闭本地 SQLite。
 
-### 消息私信、多 Bot 工作群、话题追问与流中插话（`v0.5.0`）
-- `GET /api/channels` -> `{ channels: ChatChannelDTO[] }`（自动置顶初始化 `Telo Bot` 私信）
-- `POST /api/channels/dm/:botId` -> `{ channel: ChatChannelDTO }`（快速打开/复用任意单个 Bot 私信）
-- `POST /api/channels` / `PATCH /api/channels/:id` / `DELETE /api/channels/:id`（新建与管理多 Bot 工作群，支持绑定项目工作区与知识库）
-- `GET /api/channels/:id/messages`（支持 `?parentMessageId=` 拉取话题追问子流）
-- `POST /api/channels/:id/messages` -> **SSE 流**：支持 `@助手名` 精准路由（仅被 `@` 助手回复；未 `@` 时由 `Telo Bot` 或群协调者统筹并按需调用 `delegate_to_bot` 委派专职助手）、话题续接（`parentMessageId`）及每轮后自动更新 `groupSummary` 群共享工作摘要；新增 `bot_start`、`delegate_start`、`delegate_end`、`bot_done` 事件。
-- `POST /api/channels/:id/steer` / `POST /api/sessions/:id/steer`（流式执行中实时插话并入当前轮次，基于 `Pi` 原生 `agent.steer()`）
-- `POST /api/channels/:id/abort` -> `{ ok: true }`
+---
 
-### 生产级 Agent Harness、Pi 原生 6 文件沙箱工具与一源双端（`v0.5.0`）
-- **生产级 Harness**（`apps/server/src/harness.ts` + `pi-runtime.ts`）：内置 `HarnessGuard`（单次最大步数上限、超时熔断、Token 预算守卫、同工具连续报错 3 次自动防循环熔断、超大输出截断）、`applyHarnessContextTransform`（通过 `Pi` 原生 `transformContext` 在超长对话时自动保留 system 指令并压缩早期轮次）、`afterToolCall` 自动质检闭环（写入项目文件后自动按 Bot 配置运行高校 Python 校验脚本）及 `npm run eval`（6 项核心 Harness 自动化回归评测）。
-- **Pi 原生 6 文件安全沙箱工具 + 高校安全交付工具**：完整开放并去重挂载 `list_project_files`（`ls`）、`find_project_files`（`find`）、`read_project_file`（分页行号读取 `read`）、`search_project_files`（`grep`）、`write_project_file`（`write`）、`edit_project_file`（精准局部改稿 `edit`）、`rename_project_file`（`rename`）、`export_office_document`（纯 Node 无外部依赖生成标准 `.docx` / `.xlsx` 成品）、`manage_task_checklist`、`load_skill_guide` 及 `delegate_to_bot`（最大嵌套深度 1，防止无限套娃）。
-- **一源双端同步架构**：新增 `apps/desktop` 极薄 Electron 桌面壳（设置 `TELO_RUNTIME_TARGET=desktop`，与网页端共用 95%+ 的 `packages/shared` + `apps/server` + `apps/web` 代码）；`GET /api/health` 返回 `brand: "Telo"`、`version: "0.5.0"` 与 `capabilities` 能力协商清单，实现网页端与桌面端同版本同步发版。
+## 8. 核心 REST API 路由总览
+
+| 模块 | 路径前缀 | 关键能力 |
+| :--- | :--- | :--- |
+| 健康与认证 | `/api/health`、`/api/auth/*` | 健康探活、本地登录/注册/登出、若依一次性 `POST /api/auth/campus-sso/exchange`、`GET /api/auth/me`（含 `orgRoles`） |
+| 设置与模型 | `/api/settings`、`/api/providers` | 全局指令重置（`assets/presets/AGENT.md`）、OpenAI/Anthropic 服务商管理、模型在线扫描、运行时模型分发过滤 |
+| 项目与预览 | `/api/projects/*`、`/api/project-groups/*` | 四档高校可见性、项目文件上传/下载、多模态预览（含 `.html` 沙箱）、划词/单元格/图片批注、快照 Diff 与一键回退 |
+| 对话与多 Bot 频道 | `/api/sessions/*`、`/api/channels/*`、`/api/bots/*` | SSE 流式对话、后台续传、流中插话 `/steer`、`@助手` 路由、委派重试、`/compact`、`/export`、`/btw`、`/prompt/enhance`、`/prompt/predict-next` |
+| 角色、技能与插件 | `/api/experts/*`、`/api/skills/*`、`/api/plugins/*`、`/api/connectors/*` | 12 角色 + 63 技能目录、运行时分发过滤、HTTP MCP 连接器与共享搜索连接器 |
+| 知识库与记忆 | `/api/knowledge-bases/*`、`/api/memories/*` | 知识库 CRUD、项目文件一键沉淀、WeKnora 并发熔断检索、严格私有个人记忆 |
+| 定时任务与 IM | `/api/scheduled-tasks/*`、`/api/im/*` | 周期调度试跑与日志、微信/钉钉/飞书/企微/QQ 回调网关（均接入配额结算） |
+| 开放任务 API | `/api/v1/tasks/*` | 异步任务提交、个人/院系/全校范围查询、SSE 续传、`/confirm` 守卫、`/cancel`、`/retry`、HMAC Webhook |
+| 系统与高校治理台 | `/api/admin/*`、`/api/admin/campus/*` | 用户/SSO 治理、全校概览、`db-health` 18 表对账、院系/专业/成员（含解除归属）、四级额度池与账本、五类资产分发、审计与任务监控 |

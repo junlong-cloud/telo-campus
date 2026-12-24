@@ -1,6 +1,6 @@
 # Telo-Campus 项目交接文档（handoff.md）
 
-> 最后更新：2026-12-25 | 当前版本：v0.19.0（高校垂域 Web 专版 · A+B+C1+C2+T6b/c/d+T10+T11+T12 全合体交付基线）
+> 最后更新：2026-12-25 | 当前版本：v0.19.0（高校垂域 Web 专版 · A+B+C1+C2+T6b/c/d+T10+T11+T12+T15+T15b 全合体交付基线，含 T15c-DocsSkills 教研口径与文档终版同步）
 
 ## 一、已落地核心能力（全部经编译、单测、评测、真实浏览器 E2E 与 Linux Docker 核验）
 
@@ -46,6 +46,15 @@
    - **共享知识库权限与 `campus_resource_grants` 真接通**：`admin.ts` `canUserAccessSharedKb()` 叠加 `isCampusResourceAuthorizedForUser(..., 'kb', kbId)` 实现按院系/专业精准隔离（`kb_official_*` 保持零配置全校可用）；`kb.ts` 禁止普通教师/学生创建或升级 `scope: 'shared'`（返回 403），`dept_admin` 创建/更新共享库自动写入本院系 `campus_resource_grants` 与审计日志，补齐 `users` 查询 `tenant_id` 隔离及全部 WeKnora `fetch` `finally { clearTimeout(timer) }` 降级保护；`/api/auth/me` 透出 `orgRoles` 对齐前端 `CreateKbDialog` 与 `LibraryPage` 权限展示；
    - **共享搜索连接器生效与 Bot 范围校验**：`connectors.ts` `resolveConfiguredSearchConnector()` 放通并按 `canUserAccessScopedResource` 严格隔离 `campus_shared` / `dept_shared` / `major_shared` 博查/Tavily 搜索连接器（优先个人已连通、其次已授权共享已连通）；`bots.ts` `POST /bots` 与 `PATCH /bots/:id` 接通 `resolveAuthorizedResourceScope` 校验并落库 `dept_id`/`major_id`；
    - **18 张核心表零漂移对账**：补齐 `knowledge_bases`、`kb_files`、`mcp_connectors`（仅写加密密文 `secret_enc`/`custom_headers_enc`）与 `bots` 全链路 MySQL 写穿镜像与删除同步，将四表纳入 `DEFAULT_RECONCILE_TABLES`（14 → 18 张表），配套 `apps/server/src/campus-kb-search-shutdown.test.ts` 全项验证。
+11. **跨站 iframe Cookie `SameSite`、WeKnora 并发熔断与全入口配额闭环（T15，合入提交 `09eaf5f`）**：
+   - **跨站 HTTPS iframe Cookie 闭环**：`apps/server/src/auth.ts` 与 `campus-sso.ts` 新增 `TELO_COOKIE_SAMESITE`（默认 `lax`，跨站 iframe 设 `none` 自动强制 `Secure`，登录/SSO 换票/登出清除 Cookie 属性严格一致）；嵌入态前端在换票失败或 401 时向若依父页发送脱敏 `postMessage({ type: 'telo:auth-expired', source: 'telo-campus', reason })` 并提供重登引导卡；
+   - **WeKnora 受控并发 + 30s 短路熔断 + 品牌清理**：`apps/server/src/kb.ts` 外部多库检索改为受控并发（并发度 4）与 `TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000` 短路熔断（断网/超时/5xx 触发后 `<100ms` 降级内建检索，404/401 不误触发，管理端改配置/测试自动重置）；外部 WeKnora 建库名称前缀已从旧品牌前缀统一规范为 `[Telo]`；
+   - **全入口 Token 额度预占与结算**：`/prompt/enhance`、`/prompt/predict-next`、`/btw` 以及 IM Webhook/测试推送、定时任务、微信 iLink 全面接入原子配额预占、幂等结算（`led_<reservationId>`）与 429 拦截，配套 `apps/server/src/campus-iframe-weknora-quota.test.ts`。
+12. **R2 安全复审 3 P0 + 7 P1 + P2-1/P2-4 清零（T15b，合入提交 `24fa2b5`）与 R3 口径/文档终版升级（T15c-DocsSkills）**：
+   - **3 项 P0 彻底清零**：① `manage_bot` 权限收紧（非管理员禁止改写内置/全局助手、新建助手默认归属创建者、停用助手不可被绕过复活）；② 已消费一次性 `campusToken` 同步禁止作为 `Authorization: Bearer` 复用；③ 共享知识库撤销 `campus_resource_grants` 后由 `visibility / dept_id / major_id` 硬兜底绝不 Fail-Open，退回 `personal` 自动清理旧授权；
+   - **7 项 P1 与 P2-1/P2-4 收口**：① `runRoleValidatorScript` 改异步执行并收窄子进程环境变量白名单，`check_plan.py`/`check_provincial_7tables.py` 强化裸容器纯标准库解析（支持中文标点 `--sheet`、合并单元格、`注` 开头课程、`Decimal` 精度与输入错误统一退出码 `2`）；② 修复优雅停机顺序（`index.ts` 先排空 HTTP 再关库，`app.closeAsync` 为浏览器回收加超时边界）；③ 补齐 18 表写穿漏项（`deleteById` 主键表映射、`project_handoffs`/`org_group_members` 级联同步、新增 `DELETE /api/admin/campus/org/members/:id` 解除归属、会话标题长度上限）；④ 开放任务新增 `TELO_ALLOWED_CALLBACK_HOSTS` 回调白名单、`TELO_MAX_CONCURRENT_CAMPUS_TASKS` / `TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER` 并发控制、`confirmTask` 取消/终态/并发与授权守卫及非管理员 `callback_failed` 脱敏；⑤ 资产分发 `connector` 与 `model` 在运行时真生效；⑥ `load-env.ts` 启动轻量加载根目录 `.env`（命令行/Docker 显式优先）、`TELO_FRAME_ANCESTORS`/`TELO_ALLOWED_ORIGINS` 去尾斜杠/通配子域与非法项告警、`docker-compose.yml` MySQL 默认绑定 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306` 并补齐透传变量；
+   - **T15b 基线实测门禁**：`npm test` **108 tests（106 pass / 0 fail / 2 skipped）**、`npm run eval` **17/17**、`npm run eval:survey-bot` **16/16**、`npm run test:e2e:campus` **19/19**，配套 `apps/server/src/campus-r2-security-hardening.test.ts`；
+   - **T15c-DocsSkills（分支 `feat/r3-skills-and-docs-v19`）**：完成全部 12 角色 + 63 技能 + `AGENT.md` 口径清洗（高职/职本双轨骨架与 `课程数据模板-职业本科.csv` 实测 `check_plan.py --profile vocational-bachelor` 退出码 `0`、Web 端去 Python 办公库依赖、桌面工具 Web 标注、`Telo 管家` 品牌统一），并将 `docs/` 4 篇核心研发文档与 `handoff.md` 全面升级对齐 `v0.19.0`（并行代码线 `T15c-Code` 同期收口 R3 审计代码项，合入 `main` 后由调度官统一复跑全量门禁）。
 
 ## 二、数据库运行架构与运维边界（团队对齐真相）
 
@@ -55,11 +64,11 @@
 ## 三、团队开箱联调与进校部署指引
 
 1. **安兆亮（后端 / MySQL / 进校运维）**：
-   - 复制 `.env.example` 为 `.env`，逐项完成**上线 5 步检查**：① 替换 32+ 位 `TELO_CAMPUS_SERVICE_KEY` / `TELO_CAMPUS_SSO_SECRET` 与 64 位 hex `TELO_MASTER_KEY`（占位串 `replace_with_*` 会被服务端拒绝）；② 配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（首登后再改密）；③ 配置 `TELO_ALLOWED_ORIGINS` / `TELO_FRAME_ANCESTORS` 与 HTTPS（或 `TELO_COOKIE_SECURE=1`）；④ 评估 `TELO_ALLOW_PRIVATE_CALLBACKS`（仅开放 RFC1918）与保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`；⑤ 配置 `TELO_PROTECTED_EXTERNAL_KB_IDS` 保护外部历史库。
+   - 复制 `.env.example` 为 `.env`（直跑 `npm run start` 会自动加载根目录 `.env`，命令行/Docker 显式环境变量优先），逐项完成**上线 5 步检查**：① 替换 32+ 位 `TELO_CAMPUS_SERVICE_KEY` / `TELO_CAMPUS_SSO_SECRET` 与 64 位 hex `TELO_MASTER_KEY`（占位串 `replace_with_*` 会被服务端拒绝）；② 配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（首登后再改密）；③ 配置 `TELO_ALLOWED_ORIGINS` / `TELO_FRAME_ANCESTORS`（支持 `https://*.campus.edu.cn`）与 HTTPS（或 `TELO_COOKIE_SECURE=1`），**跨站 HTTPS iframe 嵌入若依务必设置 `TELO_COOKIE_SAMESITE=none`**；④ 评估 `TELO_ALLOW_PRIVATE_CALLBACKS`（仅开放 RFC1918）并配置 `TELO_ALLOWED_CALLBACK_HOSTS` 回调白名单，按容量配置 `TELO_MAX_CONCURRENT_CAMPUS_TASKS`（默认 50）/ `TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`（默认 5）并保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`；⑤ 配置 `TELO_PROTECTED_EXTERNAL_KB_IDS` 保护外部历史库与 `TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000`；核对 `docker-compose.yml` MySQL 默认仅绑定 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306` 且已透传全部上述变量。
    - 执行 `npm run db:init-mysql -- --verify-idempotent` 验通 38 张表 0 告警，或直接 `docker compose up -d --build` 拉起 MySQL 8.0 + Telo-Campus 双容器栈，再跑 `npm run smoke:campus` 3 分钟验通若依全链路 + `db-health?reconcile=1`（`inSync: true`）+ SSO 防重放。
 2. **王洋洋（若依系统集成 / 前端嵌入）**：
-   - 可直接复用 `docs/ruoyi-integration-examples/` 下零依赖 JDK 11+ 参考类（`TeloCampusSsoSigner.java` / `TeloCampusTaskClient.java` / `TeloWebhookVerifier.java`），对照 `docs/campus-integration-api.md` 与 `docs/campus-dev-quickstart-and-troubleshooting.md` 签发带 `exp` + `jti` 的一次性 `campusToken`，在若依「系统管理」挂接 `?embed=campus-admin&campusToken=...`（令牌单次消费不可复用，页面加载后会立即从地址栏剥离）；
-   - 业务模块调用 `/api/v1/tasks` 时中文 Header 必须 UTF-8 URL 编码；Webhook 回调请使用 `TeloWebhookVerifier` 校验 `X-Telo-Signature` 与 `X-Telo-Timestamp` 并按 `X-Telo-Delivery-Id` 做幂等去重；默认禁止通过 `X-Campus-Role: admin` 提权，请使用管理员 SSO 令牌或后台分配角色。
+   - 可直接复用 `docs/ruoyi-integration-examples/` 下零依赖 JDK 11+ 参考类（`TeloCampusSsoSigner.java` / `TeloCampusTaskClient.java` / `TeloWebhookVerifier.java`），对照 `docs/campus-integration-api.md` 与 `docs/campus-dev-quickstart-and-troubleshooting.md` 签发带 `exp` + `jti` 的一次性 `campusToken`，在若依「系统管理」挂接 `?embed=campus-admin&campusToken=...`（令牌单次消费不可复用且**同步禁止作为 `Authorization: Bearer` 复用**，页面加载后会立即从地址栏剥离；若依父页请监听 `telo:auth-expired` 自动重新签发一次性票据）；
+   - 业务模块调用 `/api/v1/tasks` 时中文 Header 必须 UTF-8 URL 编码；Webhook 回调请使用 `TeloWebhookVerifier` 校验 `X-Telo-Signature` 与 `X-Telo-Timestamp` 并按 `X-Telo-Delivery-Id` 做幂等去重；删除院系/专业前如遇 `409` 先在治理台点击「移除归属」或调 `DELETE /api/admin/campus/org/members/:id`；默认禁止通过 `X-Campus-Role: admin` 提权，请使用管理员 SSO 令牌或后台分配角色。
 3. **祥波（产教本体 / WeKnora 三路召回）**：
    - 将本体检索服务封装为标准 Streamable HTTP MCP 端点（`initialize` / `tools/list` / `tools/call`），由校级管理员在「连接器中心」选 `campus-ontology-graph` 预设并发布为 `campus_shared` 全校共享连接器。
 
@@ -67,7 +76,7 @@
 
 - `npm run build`
 - `npm run typecheck`
-- `npm test`
+- `npm test`（`24fa2b5` 基线：108 tests / 106 pass / 0 fail / 2 skipped）
 - `npm run eval`（17/17 Harness）
 - `npm run eval:survey-bot`（16/16 职业本科调研 Bot 双路径跨专业与 Word 排版）
 - `npm run test:e2e:campus`（19/19 真实浏览器深度 E2E，零前端报错）
