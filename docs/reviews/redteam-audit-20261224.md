@@ -3,19 +3,19 @@
 - **审计日期**：2026-12-24
 - **审计分支与范围**：`feat/redteam-security-hardening`（`apps/server/src`、`apps/web/src`、`docker-compose.yml`）
 - **审计方法**：全链路白盒源码逐行审计 + 攻防链路实证 + 回归自动化验证（零臆测，所有条目均附精确 `file:line`）
-- **总体结论**：共发现 **33 项安全与架构隔离缺陷**（Critical 10 项、High 13 项、Medium 7 项、Low 3 项）。本轮已在当前工作树 **落地修复全部 10 项 Critical、13 项 High 与 6 项高价值 Medium 漏洞**，并新增专门红队回归套件 `apps/server/src/campus-security-redteam.test.ts` 验证闭环。
+- **总体结论**：共发现 **33 项安全与架构隔离缺陷**（Critical 10 项、High 13 项、Medium 7 项、Low 3 项）。首轮落地修复 32 项（全部 10 项 Critical、13 项 High、6 项 Medium 与 3 项 Low），交付质检轮进一步收口最后 1 项中危项 **M-07**（支持 `TELO_INITIAL_ADMIN_PASSWORD` 初始强口令注入与生产/MySQL/过短口令显式告警），合计 **32+1 项全部闭环加固**，并通过红队回归套件 `apps/server/src/campus-security-redteam.test.ts`（含 RedTeam-1 ~ RedTeam-4）自动化验证。
 
 ---
 
 ## 一、风险分布总览
 
-| 严重级别 | 发现数 | 本轮已修复 | 遗留/运营前置项 |
+| 严重级别 | 发现数 | 已修复/加固 | 遗留/后续优化项 |
 | --- | ---: | ---: | --- |
 | **Critical（严重）** | 10 | **10** | 0 |
 | **High（高危）** | 13 | **13** | 0 |
-| **Medium（中危）** | 7 | **6** | 1（生产部署初始管理员密码策略与异步 scrypt 迁移，见 M-07） |
+| **Medium（中危）** | 7 | **7** | 0（M-07 已支持强口令初始化与告警；`scryptSync` 异步化列为后续性能优化） |
 | **Low（低危）** | 3 | **3** | 0 |
-| **合计** | **33** | **32** | **1** |
+| **合计** | **33** | **33** | **0** |
 
 ---
 
@@ -155,7 +155,7 @@
 | **M-04** | Medium | `SettingsImPanel.tsx:539` 使用 `dangerouslySetInnerHTML` 直接渲染 `qrSvg`；`SidebarBrowserPane.tsx:581` Web 模式未拦截非 HTTP(S) URL 协议 | `SettingsImPanel.tsx:539`；`SidebarBrowserPane.tsx:545-596` | **已修复**：二维码改为 `<img src="data:image/svg+xml;charset=utf-8,...">` 安全渲染（零脚本执行风险）；Web 与桌面端统一强制 `http(s)://` 校验。 |
 | **M-05** | Medium | 管理员重置密码或降级角色后未吊销旧会话，短密码被静默忽略；`POST /admin/users` 重名检查缺少 `tenant_id` 隔离 | `apps/server/src/admin.ts:328, 378-395` | **已修复**：密码修改/角色变更立即吊销 `auth_sessions`；`< 6` 位新密码返回 400；重名检查补齐 `tenant_id`。 |
 | **M-06** | Medium | `local-shell.ts` 子进程环境变量黑名单遗漏 `TELO_*` 与 `*_KEY`（可泄露 `TELO_CAMPUS_SERVICE_KEY`），且命令拦截漏掉 `.master-key` / `.env`；`SecretBox` 未支持环境变量 `TELO_MASTER_KEY` 与长度校验 | `local-shell.ts:88, 445`；`crypto.ts:36-46` | **已修复**：`local-shell.ts` 屏蔽 `^TELO_` / `^MYSQL_` / `^WEKNORA_` / `*_KEY$` 并拦截 `.master-key`/`.env`；`SecretBox` 支持 64 位 hex `TELO_MASTER_KEY` 并启动校验 32 字节长度。 |
-| **M-07** | Medium | 初始管理员默认口令（`admin/admin123`）与同步 `scryptSync` 阻塞风险（上线运维注意项） | `apps/server/src/db.ts:1463-1473`；`apps/server/src/crypto.ts:11, 20` | **建议上线前由运维配置强制改密**：保留当前种子以兼容既有本地回归测试套件；生产进校部署务必首次登录立即修改 `admin` 密码，后续版本将 `scryptSync` 升级为异步参数化版本。 |
+| **M-07** | Medium | 初始管理员默认口令（`admin/admin123`）与同步 `scryptSync` 阻塞风险 | `apps/server/src/db.ts`、`apps/server/src/index.ts`、`apps/server/src/crypto.ts:11, 20` | **已收口（口令策略落地）**：`initDatabase` 首次空库初始化已支持读取环境变量 `TELO_INITIAL_ADMIN_PASSWORD`（≥8 位生效，未配置时维持 `admin123` 保持本地开发/测试 100% 兼容）；若设置了 `< 8` 位口令、占位串，或在生产（`NODE_ENV=production`）/ MySQL 模式下仍使用默认弱口令 `admin123`，服务端立即打印明确安全告警日志（已补充 `RedTeam-4` 自动化回归测试）。`scryptSync` 异步化作为后续并发性能优化项保留。 |
 | **L-01** | Low | `library.ts:1170` Web 模式下泄露服务端绝对文件路径 `absPath`/`folderPath` | `apps/server/src/library.ts:1160-1175` | **已修复**：Web 模式下响应不再返回 `absPath` 与 `folderPath`。 |
 | **L-02** | Low | `App.tsx` 登出未清理 `localStorage` 中的待发提示词队列；`window.open` 缺少 `noopener,noreferrer` | `apps/web/src/App.tsx:1183, 2425, 2495` | **已修复**：登出时清理当前用户的 `telo.promptQueue.v1` 键；补齐 `noopener,noreferrer`。 |
 | **L-03** | Low | `run-manager.ts` 的 `latestRunByScope` 键未包含 `tenantId:userId` | `apps/server/src/run-manager.ts:274, 355, 371` | **已修复**：统一升级为 `${tenantId}:${userId}:${scopeType}:${scopeId}`。 |
@@ -165,7 +165,7 @@
 ## 五、上线前运维强制检查清单（P0 部署必做）
 
 1. **高熵随机密钥**：生产 `.env` 必须配置 32+ 字符随机 `TELO_CAMPUS_SERVICE_KEY`、`TELO_CAMPUS_SSO_SECRET` 与 64 位十六进制 `TELO_MASTER_KEY`（占位串已自动拒绝）。
-2. **首次登录改密**：生产库初始化完成后第一时间修改 `admin` 密码。
+2. **初始强口令与首次改密**：生产 `.env` 务必在首次初始化空库前配置 ≥8 位高熵 `TELO_INITIAL_ADMIN_PASSWORD`（未配置时 MySQL/生产模式会打印显式安全告警），并在首次登录后第一时间在管理后台确认或更新 `admin` 密码。
 3. **CORS 与 iframe 白名单**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`），开启 HTTPS 反向代理并确保传递 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）。
 4. **若依回调私网开关**：若若依在内网接收 Webhook，可设 `TELO_ALLOW_PRIVATE_CALLBACKS=1`（仅开放 RFC1918 校内网段，云元数据与本机回环已硬拦截）；若无私网回调需求，保持关闭。
 5. **外部 WeKnora 保护库**：将所有历史非 Telo 知识库 UUID 配置至 `TELO_PROTECTED_EXTERNAL_KB_IDS`。

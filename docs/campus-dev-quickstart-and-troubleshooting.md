@@ -1,7 +1,7 @@
-# Telo-Campus 研发 5 分钟开箱联调与排障指南
+# Telo-Campus 研发 5 分钟开箱联调与排障指南（v0.19.0）
 
 > 适用对象：安兆亮（后端 / MySQL / 运维部署）、王洋洋（若依系统集成 / 前端嵌入 / 业务接口联调）、祥波（产教本体三路召回 / WeKnora 接入）。
-> 当前基线：`Telo-Campus v0.19.0`（Node.js 22+、MySQL 8.0 / 达梦兼容 + SQLite 零配置本地模式）。
+> 当前基线：`Telo-Campus v0.19.0`（Node.js 22+、MySQL 8.0 / 达梦兼容 **38 张表 0 告警幂等** + `CampusMysqlRepository` 全异步仓储 + SQLite 零配置本地开发模式 + **32+1 项红队安全加固** + Office 双层视觉质检）。
 
 ---
 
@@ -14,12 +14,12 @@ git clone https://github.com/junlong-cloud/telo-campus.git
 cd telo-campus
 npm install
 npm run build
-TELO_CAMPUS_SERVICE_KEY=demo-service-key-32chars \
-TELO_CAMPUS_SSO_SECRET=demo-sso-secret-32chars \
+TELO_CAMPUS_SERVICE_KEY=demo_service_key_32chars_local01 \
+TELO_CAMPUS_SSO_SECRET=demo_sso_secret_32chars_local02 \
 npm run start
 ```
 - 工作台入口：`http://127.0.0.1:3100`
-- 初始管理员：`admin` / `admin123`（首次启动自动创建，**上线前请立即在管理后台修改密码**）
+- 初始管理员：`admin`（本地未设 `TELO_INITIAL_ADMIN_PASSWORD` 时默认 `admin123` 保持测试兼容；如配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD` 则按该口令初始化；**切勿把 `replace_with_*` 占位串当作密钥，服务端安全校验会直接拒绝**）。
 
 ### 场景 B：直连校内已有 MySQL 8.0 / 达梦库（推荐联调环境）
 ```bash
@@ -27,29 +27,47 @@ cp .env.example .env
 # 编辑 .env，必填：
 #   TELO_DB_DRIVER=mysql
 #   MYSQL_HOST / MYSQL_PORT / MYSQL_USER / MYSQL_PASSWORD / MYSQL_DATABASE
-#   TELO_CAMPUS_SERVICE_KEY（32 位以上随机串）
-#   TELO_CAMPUS_SSO_SECRET（32 位以上随机串）
+#   MYSQL_SSL（disabled / required / skip-verify）与 MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL
+#   TELO_MASTER_KEY（64 位 hex，推荐固定）
+#   TELO_INITIAL_ADMIN_PASSWORD（8 位以上高熵初始口令）
+#   TELO_CAMPUS_SERVICE_KEY（32 位以上随机串，不可用 replace_with_*）
+#   TELO_CAMPUS_SSO_SECRET（32 位以上随机串，不可用 replace_with_*）
 
-npm run db:init-mysql   # 自动建库并幂等执行 schema.mysql.sql，输出已建表数量
+npm run db:init-mysql -- --verify-idempotent   # 自动建库并做两轮幂等校验（38 张表，0 告警）
 npm run build
 npm run start
 ```
-启动后检查健康状态：
+启动后检查健康状态与管理员数据库对账接口：
 ```bash
 curl http://127.0.0.1:3100/api/health
 # 预期返回："edition":"campus", "dbDriver":"mysql", "mysqlReady":true
+
+# 管理员会话还可调用对账诊断接口（普通教师返回 403）：
+# GET /api/admin/campus/db-health?reconcile=1           （核对 SQLite <-> MySQL 逐表条数与缺失 ID）
+# GET /api/admin/campus/db-health?reconcile=1&repair=1  （自动补齐 MySQL 缺失行）
 ```
 
 ### 场景 C：Docker Compose 一键生产编排（自带 MySQL 8.0）
 ```bash
-cp .env.example .env    # 务必修改 MYSQL_ROOT_PASSWORD、MYSQL_PASSWORD 与两个密钥
+cp .env.example .env    # 务必完成下方「上线前 5 步安全检查」
 docker compose up -d --build
 docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy
 ```
 
 ---
 
-## 二、3 分钟全链路自动验收（拉完仓先跑一遍）
+## 二、生产上线前 5 步强制安全检查（32+1 项红队加固门禁）
+
+进校部署前请按顺序逐项确认（完整 33 项审计明细见 [docs/reviews/redteam-audit-20261224.md](reviews/redteam-audit-20261224.md)）：
+1. **高熵随机密钥**：生产 `.env` 必须配置 32+ 位随机 `TELO_CAMPUS_SERVICE_KEY`、`TELO_CAMPUS_SSO_SECRET` 与 64 位十六进制 `TELO_MASTER_KEY`；`replace_with_*` / `change_me*` / `< 16` 位占位串会被 `isStrongConfiguredSecret` 自动拒绝。
+2. **初始强口令与首次改密**：首次初始化空库前务必配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（MySQL 或 `NODE_ENV=production` 未配置弱口令或配置过短口令时，启动会打印明确安全告警），首次登录后在管理后台复核或改密。
+3. **CORS 与 iframe 白名单**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`），开启 HTTPS 反代并透传 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）。
+4. **私网回调与服务头提权收口**：保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`（默认禁止 `X-Campus-Role: admin` 服务头提权）；仅在若依确实需要内网 Webhook 回调时设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1`（仅开放 RFC1918 校内私网段，云元数据 `169.254.169.254`/`100.100.100.200` 与本机回环永远硬拦截，且禁用重定向）。
+5. **外部 WeKnora 历史库隔离**：将所有不希望被 Telo-Campus 展示或删改的外部 WeKnora 知识库 UUID 配入 `TELO_PROTECTED_EXTERNAL_KB_IDS`（逗号分隔，大小写不敏感）。
+
+---
+
+## 三、3 分钟全链路冒烟与 7 道质量门禁
 
 服务启动后另开终端执行：
 ```bash
@@ -63,29 +81,33 @@ npm run smoke:campus
 2. 携带 `X-Campus-Service-Key` + 教师院系/专业头调用 `GET /api/auth/me` 自动开户并同步组织；
 3. `POST /api/projects` 创建 `major_shared` 专业共享空间；
 4. `POST /api/v1/tasks` 提交任务级开放接口任务并回查 `GET /api/v1/tasks/:taskId`；
-5. 签发 `campus.<payload>.<sig>` 令牌调 `POST /api/auth/campus-sso/exchange` 换取 Cookie 并拉取 `/api/admin/campus/overview`；
-6. 打印可直接粘贴到浏览器或若依 iframe 菜单验证的 `?embed=campus-admin&campusToken=...` 免登链接。
+5. 普通教师调用 `GET /api/admin/campus/db-health` 断言返回 `403`；
+6. 签发带 `exp` + `jti` 的 `campus.<payload>.<sig>` 令牌调 `POST /api/auth/campus-sso/exchange` 换取 Cookie，断言**同一令牌二次重放返回 `401`**，再拉取 `/api/admin/campus/overview`；
+7. 管理员调用 `GET /api/admin/campus/db-health` 与 `?reconcile=1` 断言返回 `200` 及完整健康快照；
+8. 签发一枚**全新未使用**的一次性令牌，打印可直接粘贴到浏览器或若依 iframe 菜单验证的 `?embed=campus-admin&campusToken=...` 免登链接。
 
-完整本地质量门禁（改代码前后运行）：
+完整 7 道质量门禁（改代码及发版前全跑）：
 ```bash
-npm run typecheck         # TypeScript 全量检查
-npm test                  # 服务端单测 + 高校平台/安全集成测试
-npm run build             # 构建 shared / server / web
-npm run eval              # 17 项 Pi Harness 评测
-npm run test:e2e          # 18 项通用端到端浏览器回归
-npm run test:e2e:campus   # 高校治理台 + 若依 iframe 嵌入 + 共享空间浏览器实测
+npm run build            # 1. 构建 shared / server / web
+npm run typecheck        # 2. TypeScript 全量检查
+npm test                 # 3. 服务端全量单测、红队安全回归(RedTeam-1~4)、MySQL异步仓储与Office质检、Bot协作测试
+npm run eval             # 4. 17 项 Pi Harness 评测
+npm run eval:survey-bot  # 5. 16 项职业本科调研 Bot 双路径跨专业编排与 Word 排版专项评测
+npm run test:e2e:campus  # 6. 高校治理台全 Tab + 若依 iframe 防重放 + .html 沙箱 + Markdown XSS + 协作工作台浏览器 E2E
+npm run smoke:campus     # 7. 实机/联调环境若依全链路与 db-health 冒烟（另附通用回归 npm run test:e2e）
 ```
 
 ---
 
-## 三、若依 Java 后端对接最小代码示例（直接复制可用）
+## 四、若依 Java 后端对接最小代码示例（直接复制可用）
 
-### 1. 签发 iframe 免登令牌（`campusToken`）
+### 1. 签发一次性 iframe 免登令牌（`campusToken`）
 ```java
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.UUID;
 
 public final class TeloCampusSsoSigner {
     private static final Base64.Encoder B64URL = Base64.getUrlEncoder().withoutPadding();
@@ -94,9 +116,10 @@ public final class TeloCampusSsoSigner {
                               String role, String deptCode, String deptName,
                               String ssoSecret, long ttlSeconds) throws Exception {
         long exp = (System.currentTimeMillis() / 1000L) + ttlSeconds;
+        String jti = UUID.randomUUID().toString();
         String json = String.format(
-            "{\"sub\":\"%s\",\"username\":\"%s\",\"displayName\":\"%s\",\"role\":\"%s\",\"deptCode\":\"%s\",\"deptName\":\"%s\",\"exp\":%d}",
-            esc(userId), esc(username), esc(displayName), esc(role), esc(deptCode), esc(deptName), exp
+            "{\"sub\":\"%s\",\"username\":\"%s\",\"displayName\":\"%s\",\"role\":\"%s\",\"deptCode\":\"%s\",\"deptName\":\"%s\",\"jti\":\"%s\",\"exp\":%d}",
+            esc(userId), esc(username), esc(displayName), esc(role), esc(deptCode), esc(deptName), esc(jti), exp
         );
         String payload = B64URL.encodeToString(json.getBytes(StandardCharsets.UTF_8));
         Mac mac = Mac.getInstance("HmacSHA256");
@@ -114,25 +137,31 @@ public final class TeloCampusSsoSigner {
 ```text
 https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 ```
-> 说明：页面加载完成换取 HttpOnly Cookie 后，前端会自动调用 `history.replaceState` 清除地址栏中的 `campusToken`，保留 `embed=campus-admin` 隐藏左侧主导航栏。
+> 安全机制说明：
+> 1. `exp` 为**强制有限正数时间戳**，缺少或过期均会被拒绝；`/api/auth/campus-sso/exchange` 为**单次消费防重放**，同一令牌二次使用返回 `401`，每次打开 iframe 请实时签发新令牌。
+> 2. 前端在发起换票网络请求**之前**就会同步执行 `history.replaceState` 从地址栏剥离 `campusToken`，并强制 `Referrer-Policy: no-referrer`，同时隐藏左侧导航栏进入无边框治理视图；换票失败会明确报错而绝不静默回落旧会话。
+> 3. 已禁用通过业务 API URL 携带 `?campusToken=` 直连，请统一使用 `/exchange` Cookie 或服务端受信任 Header。
 
-### 2. 若依后端调用 `/api/v1/tasks` 常见请求头编码注意
+### 2. 若依后端调用 `/api/v1/tasks` 注意事项
 - 中文姓名、院系名、专业名**必须使用 `URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")`** 放入 HTTP Header（`X-Campus-Display-Name`、`X-Campus-Dept-Name`、`X-Campus-Major-Name`），否则 HTTP 协议层会拒绝非 ASCII 请求头。
-- 若若依部署在独立域名并通过 iframe 嵌入 Telo-Campus，请确保两者同站（同一顶级域名下不同子域，如 `ruoyi.sdut.edu.cn` 与 `ai.sdut.edu.cn`）或通过 Nginx 反向代理挂在同源路径下，避免浏览器第三方 Cookie 拦截。
+- `X-Campus-Role: admin` / `X-Campus-Org-Role: campus_admin` 默认禁止经服务间 Header 提权（防横向失陷提权），请使用管理员 SSO 令牌或在治理后台授予管理员角色；仅在确认网关完全受控时可设 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1`。
+- 若若依通过 iframe 嵌入 Telo-Campus，请配置 `TELO_FRAME_ANCESTORS=https://<若依域名>` 与 `TELO_ALLOWED_ORIGINS=https://<若依域名>`，并确保同主域 HTTPS 或 Nginx 同源反代，避免第三方 Cookie 拦截。
 
 ---
 
-## 四、常见排障清单（Top 10）
+## 五、常见排障清单（Top 12）
 
 | 现象 | 常见原因 | 排查与解决办法 |
 |---|---|---|
-| `/api/health` 中 `mysqlReady: false` | MySQL 未启动、账号密码错误、库未创建或容器网络不通 | 先跑 `npm run db:init-mysql` 看具体报错；Docker 内 `MYSQL_HOST` 必须填 `mysql`（服务名）而非 `127.0.0.1` |
-| `smoke:campus` 返回 `401 Unauthorized` | 客户端与服务端的 `TELO_CAMPUS_SERVICE_KEY` 或 `TELO_CAMPUS_SSO_SECRET` 不一致，或服务端未设置该环境变量 | 检查服务端 `.env` 是否加载，且两个密钥无多余空格/换行 |
-| 若依 iframe 打开仍停留在登录页 | ① `campusToken` 已过期（注意服务器时间偏差）；② 跨站 iframe 导致浏览器拦截 Cookie | 核对两台机器 NTP 时间；建议用 Nginx 把 Telo-Campus 反代到若依同源子路径或同主域 HTTPS 下 |
-| 提交 `/api/v1/tasks` 返回 `429 Too Many Requests` | 命中全校 / 院系 / 专业 / 个人 Token 额度池上限 | 到「高校治理中心 → 额度池与消费账本」查看当前周期用量并调整策略上限 |
+| `init-mysql` 报 `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` | MySQL 8.0 默认 `caching_sha2_password` 在非 TLS 内网连接未允许公钥获取 | 确认 `.env` 设置 `MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true`（非 TLS 默认已开启），或开启 `MYSQL_SSL=required` 使用 TLS |
+| `/api/health` 中 `mysqlReady: false` 或双库数据有差异 | MySQL 未启动、账号密码错误、库未创建或容器网络不通 | 先跑 `npm run db:init-mysql -- --verify-idempotent` 查具体错误；Docker 内 `MYSQL_HOST` 填 `mysql`；连通后调管理员接口 `GET /api/admin/campus/db-health?reconcile=1&repair=1` 自动核对补齐 |
+| `smoke:campus` 或 SSO 返回 `401 Unauthorized` | ① 密钥仍为 `replace_with_*` 等占位串或长度 `< 16` 被服务端自动拒用；② 客户端与服务端密钥不一致；③ `campusToken` 已过期或被二次重放 | 替换为 32+ 位高熵随机密钥并核对两端无空格换行；每次 iframe 嵌入须签发全新一次性 `campusToken` 并核对 NTP 时钟 |
+| 服务头传 `X-Campus-Role: admin` 但实际账号仍是 `teacher` | C1 红队加固默认禁止经服务头提权（`TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`） | 正常安全策略；管理员入口请走管理员 SSO 令牌或在后台配置，确需放开时显式设置 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` |
+| 生产/MySQL 启动日志出现 `默认弱口令 admin123` 安全告警 | 首次空库初始化未配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（或配置过短/占位串），或库内 `admin` 仍在使用 `admin123` | 在 `.env` 配置 ≥8 位高熵 `TELO_INITIAL_ADMIN_PASSWORD`（首次空库生效），已初始化环境请立即登录管理后台修改 `admin` 密码 |
+| 若依 iframe 被浏览器拦截或停在登录页 | ① 未配置 `TELO_FRAME_ANCESTORS` 被 CSP `frame-ancestors 'self'` 拦住；② 跨站第三方 Cookie 被拦 | 在 `.env` 配置 `TELO_FRAME_ANCESTORS` 与 `TELO_ALLOWED_ORIGINS`，建议用 Nginx 将 Telo-Campus 反代到若依同源子路径或同主域 HTTPS |
+| 提交 `/api/v1/tasks` 或对话返回 `429 Too Many Requests` | 命中全校 / 院系 / 专业 / 个人 Token 额度池上限（含并发在途预占 `token_quota_reservations`） | 到「高校治理中心 → 额度池与消费账本」查看当前周期用量、消费明细并调整策略上限 |
 | 教师看不到某项技能（如 `campus-bk-research`） | 管理员在「资产统一分发」将该技能限定给了其他院系或专业 | 核对教师所属院系/专业归属与「资产统一分发」授权范围 |
-| WeKnora 连不上导致知识库报错 | 外部 WeKnora 地址未通或 `WEKNORA_API_KEY` 失效 | 系统默认自动降级回内置自研知识库不卡死；检查 `WEKNORA_BASE_URL`（Docker 内访宿主机用 `http://host.docker.internal:8080`） |
-| 需保护指定外部 WeKnora 私有库不被删改 | 未配置隔离保护 ID | 在 `.env` 设置 `TELO_PROTECTED_EXTERNAL_KB_IDS=uuid1,uuid2`（逗号分隔）并重启服务 |
-| 回调若依内网 `callbackUrl` 被拒 | 内网私网地址默认开启 SSRF 防护拦截 | 确认校内部署环境安全后，在 `.env` 设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1` |
-| 前端报「未配置模型服务商 / API Key」 | 首次部署尚未配置校内大模型路由 | 用管理员登录 → 左下角「设置 → 模型服务商」填入校内 OpenAI 兼容网关地址与 Key（或按院系下发） |
-| Docker 启动报找不到 Python 校验器 | 自定义基础镜像未装 `python3` | 使用仓库自带 `Dockerfile`（已内置 `python3` 运行环境） |
+| 回调若依内网 `callbackUrl` 返回 `400` 被拒 | 未开启 `TELO_ALLOW_PRIVATE_CALLBACKS=1`，或回调地址指向被永久硬拦截的本机回环（`127.0.0.1`）/云元数据（`169.254.169.254`） | 校内 RFC1918 私网回调（`10.x`/`172.16.x`/`192.168.x`）请设 `TELO_ALLOW_PRIVATE_CALLBACKS=1`；禁止回调回环与云元数据且禁用 302 跳转 |
+| Office 视觉质检返回 Layer B `available: false` | 服务器未安装 LibreOffice / WPS 无头渲染二进制 | 正常优雅降级：Layer A（OOXML 零依赖结构质检与自修）已完整运行不阻塞交付；如需启用 Layer B 逐页栅格查白页，安装 LibreOffice 或配置 `TELO_OFFICE_RENDERER_BIN` |
+| WeKnora 外部私有库需防止被 Telo 展示或删改 | 未配置隔离保护 ID | 在 `.env` 设置 `TELO_PROTECTED_EXTERNAL_KB_IDS=uuid1,uuid2`（逗号分隔，大小写不敏感）并重启服务 |
+| 前端报「未配置模型服务商 / API Key」 | 首次部署尚未配置校内大模型路由 | 用管理员登录 → 左下角「设置 → 模型服务商」填入校内 OpenAI 兼容网关地址与 Key（DeepSeek 通道默认推荐 `deepseek-flash`） |

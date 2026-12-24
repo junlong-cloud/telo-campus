@@ -19,7 +19,11 @@ if (!serviceKey) {
 
 function signCampusToken(payload, secret) {
   const encoded = Buffer.from(
-    JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 3600 }),
+    JSON.stringify({
+      ...payload,
+      jti: payload.jti || crypto.randomUUID(),
+      exp: Math.floor(Date.now() / 1000) + 3600
+    }),
     'utf8'
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
@@ -128,7 +132,11 @@ async function main() {
     currentPhase: taskDetail.task.currentPhase
   });
 
-  // 5. 验证若依「系统管理」iframe 免登令牌换取会话 Cookie 并拉取校级治理总览
+  // 5. 验证普通教师无权访问 /api/admin/campus/db-health（必须返回 403）
+  await fetchJson(`${baseUrl}/api/admin/campus/db-health`, { headers: teacherHeaders }, 403);
+  console.log('5) 权限隔离自检 => 普通教师访问 /api/admin/campus/db-health 已按预期拦截 (403)');
+
+  // 6. 验证若依「系统管理」iframe 免登令牌单次换票、二次重放拦截与校级治理总览
   const adminToken = signCampusToken(
     { sub: 'admin', username: 'admin', displayName: '教务处管理员', role: 'admin' },
     ssoSecret
@@ -146,20 +154,66 @@ async function main() {
   const setCookie = exchangeRes.headers.get('set-cookie') || '';
   const cookiePair = setCookie.split(';')[0] || '';
   assert.ok(cookiePair.includes('='), 'SSO 换票应下发 HttpOnly 会话 Cookie');
+
+  // 单次消费防重放校验：同一 campusToken 二次换票必须返回 401
+  await fetchJson(
+    `${baseUrl}/api/auth/campus-sso/exchange`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: adminToken })
+    },
+    401
+  );
+
   const { data: overview } = await fetchJson(
     `${baseUrl}/api/admin/campus/overview`,
     { headers: { Cookie: cookiePair } },
     200
   );
   assert.ok(overview.kpis.totalDepartments >= 1, '校级总览应反映已同步的院系');
-  console.log('5) 若依 SSO 换票与校级治理总览 =>', {
+  console.log('6) 若依 SSO 单次换票、防重放与校级治理总览 =>', {
     adminUser: exchangeData.user.username,
+    replayBlocked: true,
     totalDepartments: overview.kpis.totalDepartments,
     totalMajors: overview.kpis.totalMajors,
     totalTasks: overview.kpis.totalTasks
   });
-  console.log('6) 若依系统管理免登嵌入链接 =>');
-  console.log(`   ${baseUrl}/?embed=campus-admin&campusToken=${adminToken}`);
+
+  // 7. 验证管理员调用 GET /api/admin/campus/db-health（含 ?reconcile=1）返回完整快照
+  const { data: dbHealth } = await fetchJson(
+    `${baseUrl}/api/admin/campus/db-health`,
+    { headers: { Cookie: cookiePair } },
+    200
+  );
+  assert.equal(dbHealth.dbDriver, health.dbDriver, 'db-health 返回的 dbDriver 应与 /api/health 一致');
+  assert.ok('mysql' in dbHealth && 'reconciliation' in dbHealth, 'db-health 必须返回 mysql 与 reconciliation 字段');
+  if (dbHealth.dbDriver === 'mysql') {
+    assert.ok(dbHealth.mysql && typeof dbHealth.mysql.ready === 'boolean', 'MySQL 模式应返回连接池健康快照');
+  }
+  const { data: dbHealthReconcile } = await fetchJson(
+    `${baseUrl}/api/admin/campus/db-health?reconcile=1`,
+    { headers: { Cookie: cookiePair } },
+    200
+  );
+  assert.equal(dbHealthReconcile.dbDriver, health.dbDriver);
+  assert.ok('mysql' in dbHealthReconcile && 'reconciliation' in dbHealthReconcile);
+  if (dbHealthReconcile.dbDriver === 'mysql' && dbHealthReconcile.mysql?.ready) {
+    assert.ok(dbHealthReconcile.reconciliation && typeof dbHealthReconcile.reconciliation.ok === 'boolean');
+  }
+  console.log('7) 管理员 /api/admin/campus/db-health(?reconcile=1) 健康快照 =>', {
+    dbDriver: dbHealthReconcile.dbDriver,
+    mysqlReady: dbHealthReconcile.mysql ? dbHealthReconcile.mysql.ready : null,
+    reconciliationChecked: Boolean(dbHealthReconcile.reconciliation)
+  });
+
+  // 8. 签发一枚全新的未使用一次性令牌供人工粘贴到浏览器或若依 iframe 菜单验证
+  const freshEmbedToken = signCampusToken(
+    { sub: 'admin', username: 'admin', displayName: '教务处管理员', role: 'admin' },
+    ssoSecret
+  );
+  console.log('8) 若依系统管理免登嵌入链接（全新一次性令牌，换票后自动失效并从地址栏剥离）=>');
+  console.log(`   ${baseUrl}/?embed=campus-admin&campusToken=${freshEmbedToken}`);
   console.log('\n[SMOKE PASS] Telo-Campus 若依全链路冒烟校验全部通过。');
 }
 

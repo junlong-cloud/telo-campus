@@ -1,16 +1,18 @@
-# Telo-Campus 高校业务系统对接规范（若依 / MySQL / 产教本体）
+# Telo-Campus 高校业务系统对接规范（v0.19.0 · 若依 / MySQL / 产教本体）
 
-本文档面向后端与平台联调团队（安兆亮、王洋洋、祥波、志涛），说明如何将 Telo-Campus 作为校级垂域智能体服务端接入若依（RuoYi）与校内数据底座。
+本文档面向后端与平台联调团队（安兆亮、王洋洋、祥波、志涛），说明如何将 **Telo-Campus v0.19.0** 作为校级垂域智能体服务端接入若依（RuoYi）、校内 MySQL 8.0 / 达梦数据库与产教本体底座。
 
 ---
 
-## 一、环境变量与 MySQL 配置
+## 一、环境变量与 MySQL 38 表生产配置
 
-在服务器 `.env` 或容器环境中配置以下变量：
+完整带注释模板见仓库根目录 [`.env.example`](../.env.example)。核心生产变量如下：
 
 ```bash
 # 运行模式（高校 Web 服务端）
+NODE_ENV=production
 TELO_RUNTIME_TARGET=web
+HOST=0.0.0.0
 PORT=3100
 
 # 数据库模式：mysql（生产）或 sqlite（本地零配置开发）
@@ -18,58 +20,90 @@ TELO_DB_DRIVER=mysql
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
 MYSQL_USER=telo_campus
-MYSQL_PASSWORD=请替换为生产强密码
+MYSQL_PASSWORD=<生产强密码>
 MYSQL_DATABASE=telo_campus
 MYSQL_CHARSET=utf8mb4
+MYSQL_SSL=disabled                    # disabled | required | skip-verify
+MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true # MySQL 8.0 caching_sha2_password 非 TLS 内网连接建议 true
+MYSQL_POOL_LIMIT=16
+MYSQL_QUEUE_LIMIT=200
+MYSQL_IDLE_TIMEOUT_MS=60000
+MYSQL_HEALTH_INTERVAL_MS=30000
 
-# 若依后端服务间调用密钥 & 单点登录签名密钥（务必设为 32+ 位随机高熵串）
-TELO_CAMPUS_SERVICE_KEY=请替换为32位以上随机密钥
-TELO_CAMPUS_SSO_SECRET=请替换为32位以上随机密钥
+# 加密主密钥与初始管理员强口令（上线必配）
+TELO_MASTER_KEY=<64位十六进制32字节密钥>
+TELO_INITIAL_ADMIN_PASSWORD=<8位以上高熵初始口令>
 
-# 若回调地址在校内私网（如 10.x / 192.168.x），可显式开启
-TELO_ALLOW_PRIVATE_CALLBACKS=1
+# 若依后端服务间调用密钥 & 单点登录签名密钥（必须 16+ 位推荐 32+ 位高熵随机串；replace_with_* 会被服务端安全校验自动拒绝）
+TELO_CAMPUS_SERVICE_KEY=<32位以上高熵随机密钥>
+TELO_CAMPUS_SSO_SECRET=<32位以上高熵随机密钥>
+TELO_CAMPUS_ALLOW_HEADER_ADMIN=0      # 默认禁止 X-Campus-Role: admin 服务头提权
+
+# CORS、iframe 嵌入白名单与 Cookie 安全属性
+TELO_ALLOWED_ORIGINS=https://ruoyi.campus.edu.cn
+TELO_FRAME_ANCESTORS=https://ruoyi.campus.edu.cn
+TELO_COOKIE_SECURE=1
+
+# 开放任务回调与并发预占配置
+TELO_ALLOW_PRIVATE_CALLBACKS=1        # 仅放行 RFC1918 校内网段；云元数据与本机回环永久硬拦截，Webhook 禁重定向
+TELO_QUOTA_RESERVE_TOKENS=2000        # SQLite 默认 2000 / CampusMysqlRepository 默认 256，结算多退少补
+
+# 可选：Office 双层视觉质检 Layer B 渲染器与 WeKnora 外部保护库
+TELO_OFFICE_RENDERER_BIN=             # 留空自动探测 LibreOffice，无渲染器时 Layer A 零依赖质检正常运行
+TELO_PROTECTED_EXTERNAL_KB_IDS=       # 逗号分隔，大小写不敏感
 ```
 
-生产建表脚本位于：`apps/server/src/db/schema.mysql.sql`（InnoDB + `utf8mb4_unicode_ci`，兼容 MySQL 8.0 及达梦 MySQL 兼容模式）。服务启动时若配置了 MySQL 会自动执行幂等建表（`CREATE TABLE IF NOT EXISTS`），也可由 DBA 提前导入执行。
+### MySQL 8.0 / 达梦兼容架构与全异步仓储
+1. **38 张表 0 告警幂等建表**：建表脚本位于 `apps/server/src/db/schema.mysql.sql`（InnoDB + `utf8mb4_unicode_ci`，完整覆盖 `tenants`、`token_quota_reservations`、`delegation_steps` 等全部 **38 张表**，全量消除 `TINYINT(1)` 弃用语法）。可通过 `npm run db:init-mysql -- --verify-idempotent` 做两轮幂等建表与 0 告警验收。
+2. **全异步仓储层（`CampusMysqlRepository`）与并发防超发事务**：
+   - `apps/server/src/db/campus-mysql-repo.ts` 已完整实现 `CampusMysqlRepository`，覆盖组织架构、配额策略与账本、资源分发、审计日志、开放任务与连续序号 `seq` 日志、核心项目/交接/会话/消息异步 CRUD；
+   - `checkAndReserveTokenQuota()` 按 `id ASC` 对匹配策略行加 `SELECT ... FOR UPDATE` 悲观锁并写入 `token_quota_reservations`，彻底杜绝高并发突发超发；`settleTokenQuotaReservation()` 以确定性主键 `led_<reservationId>` 实现幂等结算不重复扣账；
+   - `apps/server/src/db/mysql-adapter.ts` 使用全参数化 `ON DUPLICATE KEY UPDATE col = ?`（零 MySQL 8.0 Warning 1287），配套有界镜像重试队列（含删除同步与停机优雅刷盘）与后台探活自动重连。
+3. **双库一致性自动对账与补齐**：管理员可随时调用 `GET /api/admin/campus/db-health?reconcile=1` 核对 SQLite ↔ MySQL 逐表条数、缺失 ID 与账本 Token 差额；追加 `&repair=1` 自动补齐 MySQL 缺失记录。
 
 ---
 
-## 二、若依 / 高校身份认证桥接（两种接入方式）
+## 二、若依 / 高校身份认证桥接（两种接入方式与安全约束）
 
 ### 方式 1：后端服务间直调（推荐用于若依 Java 后台调用任务 API）
 
-在请求头携带 `X-Campus-Service-Key` 及当前操作教师信息，Telo-Campus 会自动开通或同步该教师账号及院系/专业归属：
+在请求头携带 `X-Campus-Service-Key` 及当前操作教师信息，Telo-Campus 自动开通或同步账号及院系/专业归属：
 
-| Header | 必填 | 说明 |
+| Header | 必填 | 说明与安全约束 |
 | :--- | :--- | :--- |
-| `X-Campus-Service-Key` | 是 | 与服务端 `TELO_CAMPUS_SERVICE_KEY` 一致 |
-| `X-Campus-User-Id` | 是 | 若依侧用户唯一 ID（如工号） |
-| `X-Campus-Username` | 否 | 登录名（默认同 User-Id） |
-| `X-Campus-Display-Name` | 否 | 姓名（中文请 URL 编码，如 `encodeURIComponent('翟老师')`） |
-| `X-Campus-Role` | 否 | `admin` / `teacher`（默认） / `student` |
-| `X-Campus-Dept-Code` / `X-Campus-Dept-Name` | 否 | 院系编码与名称（自动建院系并绑定成员） |
-| `X-Campus-Major-Code` / `X-Campus-Major-Name` | 否 | 专业代码与名称（如 `280402` / `服装工程技术`） |
+| `X-Campus-Service-Key` | 是 | 与服务端 `TELO_CAMPUS_SERVICE_KEY` 一致（须 ≥16 位非占位高熵密钥，恒定时间比对） |
+| `X-Campus-User-Id` | 是 | 若依侧用户唯一 ID（优先按 `external_user_id` 匹配，阻断撞名接管本地 `admin`） |
+| `X-Campus-Username` | 否 | 登录名（默认同 User-Id；仅当目标账号 `auth_source='sso'` 时允许按用户名匹配） |
+| `X-Campus-Display-Name` | 否 | 姓名（中文必须 UTF-8 URL 编码，如 `encodeURIComponent('翟老师')`） |
+| `X-Campus-Role` | 否 | `teacher`（默认） / `student`；**`admin` 与 `X-Campus-Org-Role: campus_admin` 默认禁止经服务头提权**（需显式 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` 方可放开） |
+| `X-Campus-Dept-Code` / `X-Campus-Dept-Name` | 否 | 院系编码与名称（自动建院系并绑定成员；中文须 URL 编码） |
+| `X-Campus-Major-Code` / `X-Campus-Major-Name` | 否 | 专业代码与名称（如 `280402` / `服装工程技术`；中文须 URL 编码） |
+
+> 停用账号约束：已在后台停用（`disabled = 1`）的账号即使携带合法 Header 或 SSO 令牌也会被立即拒绝。
 
 ### 方式 2：若依前端 iframe 免登嵌入治理台
 
-若依后端按以下算法用 `TELO_CAMPUS_SSO_SECRET` 签发短期令牌：
+若依后端使用 `TELO_CAMPUS_SSO_SECRET` 签发短期**一次性**令牌（必须包含有限正数 `exp`，强烈建议附带随机 `jti`）：
 
-1. 构造 JSON：`{"sub":"1001","username":"admin_campus","displayName":"教务处管理员","role":"admin","deptCode":"D00","deptName":"教务处","exp":1799999999}`
-2. `payload = base64url(json)`
+1. 构造 JSON：`{"sub":"1001","username":"admin_campus","displayName":"教务处管理员","role":"admin","deptCode":"D00","deptName":"教务处","jti":"<UUID>","exp":1799999999}`
+2. `payload = base64url(json)`（禁止设置非 `HS256` 的 `alg` 字段）
 3. `sig = base64url(HMAC_SHA256(secret, payload))`
 4. `campusToken = "campus." + payload + "." + sig`
 
 若依「系统管理」菜单直接嵌入：
 ```text
-https://<telo-campus-host>/?embed=campus-admin&campusToken=<campusToken>
+https://<telo-campus-host>/?embed=campus-admin&campusToken=<一次性campusToken>
 ```
-页面加载后会自动调用 `POST /api/auth/campus-sso/exchange` 换取 HttpOnly 会话 Cookie，并自动隐藏左侧导航栏进入纯净治理后台视图。
+安全行为规范：
+- 前端在发起换票前**同步**通过 `history.replaceState` 剥离 URL 中的 `campusToken`，避免泄露至 Referer 或浏览器历史；
+- 服务端 `POST /api/auth/campus-sso/exchange` 校验 `exp`/`nbf`/`HS256` 签名后，**单次消费该令牌**（同一令牌或相同 `jti` 二次重放立即返回 `401`），签发 `HttpOnly`（HTTPS 下自动带 `Secure`）会话 Cookie；
+- 业务接口已禁用 URL 查询参数 `?campusToken=` 直连鉴权；嵌入页需在 `.env` 配置 `TELO_FRAME_ANCESTORS` 放行若依父域名。
 
 ---
 
 ## 三、任务级开放 API（`/api/v1/tasks`）
 
-若依业务系统不再直接启动或解析 Pi CLI，统一走以下 REST + SSE 接口：
+若依业务系统无需再手搓或解析 Pi CLI，统一走以下 REST + SSE 接口：
 
 ### 1. 提交智能体任务：`POST /api/v1/tasks`
 
@@ -98,28 +132,29 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
   }'
 ```
 
-- 成功返回 `202 Accepted` 及初始 `task` 对象（含 `taskId`）。
-- 若所属学校/院系/专业/个人 Token 额度池超限，立即返回 `429 Too Many Requests` 并写入 `ai_audit_logs`。
+- 成功返回 `202 Accepted` 及初始 `task` 对象（含 `taskId`）；单用户并发上限 5，全局默认上限 50（`TELO_MAX_CONCURRENT_CAMPUS_TASKS`）。
+- 并发配额拦截：提交时立即执行原子在途预占（`token_quota_reservations`），超限直接返回 `429 Too Many Requests` 并写入 `ai_audit_logs`；非校级管理员禁止伪造他人院系/专业 `deptId`/`majorId`，且强制校验技能与 Bot 授权范围。
+- 回调 SSRF 防护：提交时即校验 `callbackUrl`（非法返回 `400`）；`TELO_ALLOW_PRIVATE_CALLBACKS=1` 仅放行 RFC1918 校内网段，云元数据与本机回环永远硬拦截，推送严格禁用重定向（`maxRedirects: 0`）。
 
 ### 2. 查询任务状态与交付物：`GET /api/v1/tasks/:taskId`
 
-返回结构化状态字段：
+返回结构化状态字段（仅任务所属人、对应院系管理员或校级管理员可读，越权返回 `404`）：
 - `status`: `queued | thinking | tool_running | waiting_clarification | waiting_approval | completed | failed | timed_out | cancelled`
 - `currentPhase`: 当前阶段中文说明
 - `stepCount` / `elapsedMs` / `tokenStats`
 - `artifacts[]`: 本次新落盘的文件列表（含 `name`, `ext`, `sizeBytes`, `downloadUrl`）
-- `pendingClarification` / `pendingApproval`: 若进入人工确认卡，直接展示给前端表单
-- `logs[]`: 按序号递增的完整过程事件日志
+- `pendingClarification` / `pendingApproval`: 人工确认卡结构化载荷
+- `logs[]`: 按连续序号递增的完整过程事件日志（MySQL 模式由 `UNIQUE KEY (task_id, seq)` 保障并发连续）
 
 ### 3. 实时进度流：`GET /api/v1/tasks/:taskId/stream`
 
-标准 SSE（`text/event-stream`），支持 `afterSeq` / `Last-Event-ID` 断线重放。
+标准 SSE（`text/event-stream`），支持 `afterSeq` / `Last-Event-ID` 断线重放、30 秒心跳及连接数防泄漏上限（单任务 10 / 全局 200）。
 
 ### 4. 人工确认 / 审定下一批：`POST /api/v1/tasks/:taskId/confirm`
 
 - 澄清问题提交：`{ "action": "resolve_clarity", "clarityId": "...", "answers": { "q1": ["选项A"] } }`
 - 工具权限审批：`{ "action": "approve", "approvalId": "..." }`
-- 分批调研人工审定后继续下一批：`{ "action": "continue", "message": "第1批A1-A3已核定无误，请继续生成第2批产业与岗位附件。" }`
+- 分批调研人工审定后继续下一批：`{ "action": "continue", "message": "第1批A1-A3已核定无误，请继续生成第2批产业与岗位附件。" }`（自动重置阶段步数与时钟并复检 Token 额度）
 
 ### 5. 取消与重试
 
@@ -128,21 +163,32 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 
 ---
 
-## 四、产教本体 / 三路召回 MCP 连接器对接（祥波侧）
+## 四、Bot 协作 100x 与 Office 双层视觉质检能力
+
+1. **工作台协作主界面（Track A）**：
+   - 支持分阶段审定卡片（`PhasedReviewCard` 一键推进下一批 / 一键微调）、顶部协作进度条（`WorkingStatusBar`）、交付成品与过程草稿自动分层（`DeliverableFilesCard` / `FileManagerPanel`）、委派步骤落库与单步原地重试（`delegation_steps`）、交付偏好学习闭环（`PreferenceLearningBar` 严格写入个人私有记忆）。
+2. **Office 双层视觉/结构质检与自修（Track C2）**：
+   - `export_office_document`、`create_pptx_deck`、`edit_pptx_deck`、`patch_docx_section` 均自动执行 `deliverable-visual-qa.ts` 质检与安全确定性自修（移除空白尾页、压缩超宽表格、回拉越界形状、补齐中文字体 `eastAsia`/`<a:ea>`、清洗残留 Markdown 符号，并巡检图片断链/占位符/截断）；
+   - 智能体与运维也可直接调用工具 `inspect_office_deliverable` 对项目内 `.docx` / `.pptx` 执行 Layer A（零依赖 OOXML 质检）+ Layer B（可选 `TELO_OFFICE_RENDERER_BIN` LibreOffice/WPS 栅格查白页）并选择自动写回修复。
+
+---
+
+## 五、产教本体 / 三路召回 MCP 连接器对接（祥波侧）
 
 校级本体库与 WeKnora 三路召回服务只需暴露标准 Streamable HTTP MCP 接口（JSON-RPC 2.0，实现 `initialize`、`tools/list`、`tools/call`）：
 
 1. 建议工具名示例：`query_ontology_positions`（按专业查岗位群与典型任务）、`query_ontology_competencies`（查能力图谱与课程映射）、`query_national_standards`（查国家教学标准与证书目录）。
 2. 工具返回文本建议附带明确来源字段（文件/标准名称、年份、条款号），便于 Telo 智能体在报告中自动生成溯源标注。
-3. 管理员在后台或调用 `POST /api/connectors` 选择预设 `campus-ontology-graph`，设置 `"visibility": "campus_shared"` 后，全校教师与开放任务即可直接调用，无需每人重复配置。
+3. 管理员在后台或调用 `POST /api/connectors` 选择预设 `campus-ontology-graph`，设置 `"visibility": "campus_shared"` 后，全校教师与开放任务即可直接调用（普通教师禁止创建或修改 `campus_shared` 连接器）。
 
 ---
 
-## 五、高校治理后台 API 清单（`/api/admin/campus/*`）
+## 六、高校治理后台 API 清单（`/api/admin/campus/*`，均强制 `requireAdmin`，普通教师返回 403）
 
 - `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型指标、近期审计
-- `GET/POST/DELETE /api/admin/campus/org/departments` & `/org/majors` & `/org/members`：院系/专业/成员管理
-- `GET/PUT/DELETE /api/admin/campus/quotas`：共享 Token 额度池策略（支持 `campus / dept / major / user` × `daily / weekly / monthly`）
+- `GET /api/admin/campus/db-health`：MySQL 连接池健康快照、镜像队列指标；传 `?reconcile=1` 触发 SQLite ↔ MySQL 全量逐表对账，传 `?reconcile=1&repair=1` 自动补齐 MySQL 缺失行
+- `GET/POST/DELETE /api/admin/campus/org/departments` & `/org/majors` & `/org/members`：院系/专业/成员管理（全量增删改镜像同步 MySQL）
+- `GET/PUT/DELETE /api/admin/campus/quotas`：共享 Token 额度池策略（支持 `campus / dept / major / user` × `daily / weekly / monthly`，非法参数返回 400）
 - `GET /api/admin/campus/ledger`：Token 消费与预估成本账本
 - `GET/POST/DELETE /api/admin/campus/resources/distribute`：模型/技能/助手/连接器/知识库统一分发
 - `GET /api/admin/campus/audit` & `/tasks`：AI 审计日志与全校开放任务监控

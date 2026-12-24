@@ -299,6 +299,54 @@ export function validateStorageTargetDir(
   return { ok: true, resolved: canonical };
 }
 
+export interface InitialAdminPasswordResolution {
+  password: string;
+  usedCustom: boolean;
+  warning?: string;
+}
+
+const WEAK_ADMIN_PASSWORD_PATTERNS = [/^replace_with_/i, /^change_?me/i, /^请替换/];
+
+export function resolveInitialAdminPassword(dbDriver: CampusDbDriver): InitialAdminPasswordResolution {
+  const rawEnv = String(process.env.TELO_INITIAL_ADMIN_PASSWORD || '').trim();
+  const isProdOrMysql =
+    dbDriver === 'mysql' || String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+
+  if (rawEnv.length >= 8) {
+    const isWeakOrPlaceholder =
+      rawEnv === 'admin123' || WEAK_ADMIN_PASSWORD_PATTERNS.some((re) => re.test(rawEnv));
+    return {
+      password: rawEnv,
+      usedCustom: true,
+      ...(isWeakOrPlaceholder
+        ? {
+            warning:
+              '[Telo-Campus Security] 警告：环境变量 TELO_INITIAL_ADMIN_PASSWORD 使用了默认弱口令或占位串，请尽快替换为 8 位以上高熵强口令并在首次登录后修改 admin 密码。'
+          }
+        : {})
+    };
+  }
+
+  if (rawEnv.length > 0) {
+    return {
+      password: 'admin123',
+      usedCustom: false,
+      warning: `[Telo-Campus Security] 警告：环境变量 TELO_INITIAL_ADMIN_PASSWORD 长度不足 8 位（当前 ${rawEnv.length} 位），已忽略并回退至默认开发口令 admin123；生产部署请配置 8 位以上强口令并在首次登录后改密。`
+    };
+  }
+
+  if (isProdOrMysql) {
+    return {
+      password: 'admin123',
+      usedCustom: false,
+      warning:
+        '[Telo-Campus Security] 警告：当前处于生产或 MySQL 模式但未配置 TELO_INITIAL_ADMIN_PASSWORD，首次初始化仍使用默认弱口令 admin123！请配置 8 位以上强口令并在首次登录后立即修改 admin 密码。'
+    };
+  }
+
+  return { password: 'admin123', usedCustom: false };
+}
+
 export function initDatabase(options?: { dataDir?: string; repoRoot?: string }): AppDatabase {
   const repoRoot = options?.repoRoot ?? path.resolve(process.cwd(), '..', '..');
   const explicitDataDir = options?.dataDir || process.env.TEACHCUB_DATA_DIR || '';
@@ -1507,6 +1555,10 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     }
   }
 
+  const dbDriver = resolveDbDriver();
+  const isProdOrMysql =
+    dbDriver === 'mysql' || String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+
   // Seed default admin ONLY on genuine fresh install (never silently re-seed on existing install redirected to empty dir)
   const anyUser = db.prepare('SELECT id FROM users LIMIT 1').get();
   const markerPath = path.join(dataDir, INSTALL_MARKER_FILE);
@@ -1517,20 +1569,32 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
         '检测到已有安装指向空用户库，已禁止自动重建默认管理员账号（admin/admin123）。请恢复原数据库或显式设置 TELO_ALLOW_EMPTY_INIT=1 后重试。'
       );
     }
+    const adminPwd = resolveInitialAdminPassword(dbDriver);
+    if (adminPwd.warning) {
+      console.warn(adminPwd.warning);
+    }
     const adminId = newId('usr');
     db.prepare(
       `INSERT INTO users (id, tenant_id, username, display_name, password_hash, role, auth_source, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(adminId, DEFAULT_TENANT_ID, 'admin', '系统管理员', hashPassword('admin123'), 'admin', 'local', now);
+    ).run(adminId, DEFAULT_TENANT_ID, 'admin', '系统管理员', hashPassword(adminPwd.password), 'admin', 'local', now);
     ensureUserDefaults(DEFAULT_TENANT_ID, adminId);
   } else {
     const existingAdmin = db
       .prepare('SELECT id, password_hash FROM users WHERE tenant_id = ? AND username = ?')
       .get(DEFAULT_TENANT_ID, 'admin') as { id: string; password_hash: string } | undefined;
     if (existingAdmin && verifyPassword('TeachCub2026!', existingAdmin.password_hash)) {
+      const adminPwd = resolveInitialAdminPassword(dbDriver);
+      if (adminPwd.warning) {
+        console.warn(adminPwd.warning);
+      }
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
-        hashPassword('admin123'),
+        hashPassword(adminPwd.password),
         existingAdmin.id
+      );
+    } else if (isProdOrMysql && existingAdmin && verifyPassword('admin123', existingAdmin.password_hash)) {
+      console.warn(
+        '[Telo-Campus Security] 警告：当前生产或 MySQL 模式下管理员账号 admin 仍在使用默认弱口令 admin123，请尽快登录管理后台修改密码。'
       );
     }
   }
@@ -1542,7 +1606,6 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     // Non-fatal if filesystem does not support mode or marker write
   }
 
-  const dbDriver = resolveDbDriver();
   const mysqlPool = dbDriver === 'mysql' ? createMysqlAdapter(repoRoot) : null;
   const mysqlRepo = mysqlPool ? createCampusMysqlRepository(mysqlPool) : null;
   if (mysqlPool) {
