@@ -327,6 +327,7 @@ export interface MessageDTO {
   model?: string;
   tokenStats?: TokenStatsDTO;
   toolEvents?: ToolEventDTO[];
+  delegateTraces?: DelegateTraceItemDTO[];
   wikiNotices?: WikiNoticeDTO[];
   attachments?: ChannelAttachmentDTO[];
   createdAt: string;
@@ -1423,18 +1424,82 @@ export interface ChatChannelDTO {
 
 export interface DelegateTraceItemDTO {
   runId: string;
+  stepId?: string;
   botId: string;
+  targetBot?: string;
   botName: string;
   avatarStyle: BotAvatarStyle;
   task: string;
+  taskTitle?: string;
   status: 'running' | 'done' | 'error';
   durationMs: number;
   summary: string;
+  compactSummary?: string;
+  error?: string;
+  retryable?: boolean;
+  retryCount?: number;
   validatorStatus?: 'passed' | 'repaired' | 'warn' | 'none';
   reworkCount?: number;
   channelId?: string;
   channelName?: string;
   currentStep?: string;
+}
+
+export type DelegationStepStatus = 'running' | 'completed' | 'failed';
+
+export interface DelegationStepDTO {
+  stepId: string;
+  scopeType: 'channel' | 'session';
+  scopeId: string;
+  parentRunId: string;
+  messageId?: string | null;
+  targetBot: string;
+  targetBotId: string;
+  targetBotName: string;
+  avatarStyle?: BotAvatarStyle;
+  taskTitle: string;
+  taskPrompt: string;
+  doneMeans?: string;
+  projectId?: string | null;
+  targetChannelId?: string | null;
+  targetChannelName?: string | null;
+  modelTier?: 'default' | 'fast' | 'strong';
+  compactReturn?: boolean;
+  status: DelegationStepStatus;
+  error?: string;
+  compactSummary?: string;
+  attachments?: ChannelAttachmentDTO[];
+  durationMs: number;
+  retryable: boolean;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+}
+
+export interface RetryDelegationStepRequest {
+  stepId: string;
+  extraHint?: string;
+}
+
+export interface RetryDelegationStepResponse {
+  ok: boolean;
+  step: DelegationStepDTO;
+  message?: ChannelMessageDTO | MessageDTO;
+  attachments?: ChannelAttachmentDTO[];
+  error?: string;
+}
+
+export type CollabStepStatus = 'done' | 'running' | 'pending' | 'failed';
+
+export interface CollabProgressStepDTO {
+  id: string;
+  label: string;
+  detail?: string;
+  status: CollabStepStatus;
+  durationMs?: number;
+  stepId?: string;
+  retryable?: boolean;
 }
 
 export interface ChannelAttachmentDTO {
@@ -2481,3 +2546,5 @@ export interface CampusAdminOverviewResponse {
   }>;
   recentAudits: AiAuditLogDTO[];
 }
+
+export * from './bot-collab-ux.js';

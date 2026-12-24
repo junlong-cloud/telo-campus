@@ -1,5 +1,10 @@
 import { Router } from 'express';
-import type { MemoriesResponse, MemoryItemDTO } from '@teachcub/shared';
+import {
+  extractPreferenceSuggestion,
+  type MemoriesResponse,
+  type MemoryItemDTO,
+  type PreferenceSuggestionDTO
+} from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { newId } from './crypto.js';
@@ -233,17 +238,86 @@ export function createMemoriesRouter(appDb: AppDatabase): Router {
 
   router.post('/memories', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const content = String((req.body as { content?: string })?.content || '').trim();
+    const body = (req.body || {}) as {
+      content?: string;
+      botId?: string | null;
+      sourceSessionId?: string | null;
+    };
+    const content = String(body.content || '').trim();
     if (!content) {
       res.status(400).json({ error: '请输入需要记住的内容' });
       return;
     }
-    const created = createMemoryForUser(appDb, user.tenantId, user.id, content, 'explicit', null);
+    const sourceSessionId = body.sourceSessionId ? String(body.sourceSessionId).trim().slice(0, 80) : null;
+    const created = createMemoryForUser(appDb, user.tenantId, user.id, content, 'explicit', sourceSessionId);
     if (!created) {
       res.status(400).json({ error: '记忆内容无效' });
       return;
     }
-    res.status(201).json({ memory: created });
+
+    // Optional Bot-scoped personal habit mirror (strictly isolated by tenant_id + user_id + bot_id)
+    let savedBotNoteId: string | null = null;
+    const botId = body.botId ? String(body.botId).trim() : '';
+    if (botId) {
+      const botExists = appDb.db
+        .prepare('SELECT id FROM bots WHERE id = ? AND tenant_id = ? LIMIT 1')
+        .get(botId, user.tenantId) as { id: string } | undefined;
+      if (botExists) {
+        const existingNote = appDb.db
+          .prepare(
+            `SELECT id FROM bot_notes
+             WHERE tenant_id = ? AND user_id = ? AND bot_id = ? AND content = ?
+             LIMIT 1`
+          )
+          .get(user.tenantId, user.id, botId, created.content) as { id: string } | undefined;
+        if (existingNote) {
+          savedBotNoteId = existingNote.id;
+        } else {
+          const noteId = newId('bnote');
+          const now = new Date().toISOString();
+          appDb.db
+            .prepare(
+              `INSERT INTO bot_notes (id, tenant_id, user_id, bot_id, kind, content, source_quote, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'rule', ?, ?, ?, ?)`
+            )
+            .run(noteId, user.tenantId, user.id, botId, created.content, '交付后偏好学习采纳', now, now);
+          savedBotNoteId = noteId;
+        }
+      }
+    }
+
+    res.status(201).json({ memory: created, ...(savedBotNoteId ? { botNoteId: savedBotNoteId } : {}) });
+  });
+
+  router.post('/memories/suggest-preference', (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const settings = getUserSettings(appDb, user.id);
+    if (!settings.memoryEnabled) {
+      res.json({ suggestion: null, memoryEnabled: false });
+      return;
+    }
+    const body = (req.body || {}) as {
+      userText?: string;
+      assistantText?: string;
+      attachmentNames?: string[];
+      botId?: string | null;
+      botName?: string | null;
+    };
+    const existingRows = appDb.db
+      .prepare('SELECT content FROM user_memories WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT 80')
+      .all(user.tenantId, user.id) as Array<{ content: string }>;
+    const existingMemories = existingRows.map((r) => r.content);
+
+    const suggestion: PreferenceSuggestionDTO | null = extractPreferenceSuggestion({
+      userText: String(body.userText || ''),
+      assistantText: String(body.assistantText || ''),
+      attachmentNames: Array.isArray(body.attachmentNames) ? body.attachmentNames.map(String) : [],
+      existingMemories,
+      targetBotId: body.botId ?? null,
+      targetBotName: body.botName ?? null
+    });
+
+    res.json({ suggestion, memoryEnabled: true });
   });
 
   router.delete('/memories', (req: AuthedRequest, res) => {

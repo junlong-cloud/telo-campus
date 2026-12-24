@@ -1,4 +1,23 @@
-import type { ChannelAttachmentDTO, ProjectFileDTO, ToolEventDTO } from '@teachcub/shared';
+import {
+  classifyDeliverableFile,
+  partitionDeliverableFiles,
+  type ChannelAttachmentDTO,
+  type DeliverablePartitionResult,
+  type DeliverableTier,
+  type ProjectFileDTO,
+  type ToolEventDTO
+} from '@teachcub/shared';
+
+export {
+  classifyDeliverableFile,
+  partitionDeliverableFiles,
+  type DeliverablePartitionResult,
+  type DeliverableTier
+};
+
+export function isProcessDraftFile(name: string, ext?: string): boolean {
+  return classifyDeliverableFile(name, ext) === 'draft';
+}
 
 const CLICKABLE_FILE_EXTS = new Set([
   'doc',

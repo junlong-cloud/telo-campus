@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type {
   ChannelAttachmentDTO,
   CreateSessionRequest,
+  DelegateTraceItemDTO,
   EnhancePromptRequest,
   MessageDTO,
   PermissionPolicy,
@@ -27,6 +28,11 @@ import { getTenantGovernance, getUserTodayMessageCount } from './admin.js';
 import { checkTokenQuotaForUser, recordAiAuditLog, recordTokenUsageLedger } from './campus-org.js';
 import { getBotByIdOrSlug, listBotsForUser } from './bots.js';
 import { autoExtractWikiAfterTurn, resolveMentionedWikiPages } from './library.js';
+import {
+  attachMessageIdToDelegationSteps,
+  executeRetryDelegationStep,
+  listDelegationStepsForScope
+} from './telo-chief-tools.js';
 
 interface SessionRow {
   id: string;
@@ -56,6 +62,7 @@ interface MessageRow {
   model: string;
   token_stats_json: string;
   tool_events_json: string;
+  delegate_traces_json?: string;
   wiki_notices_json?: string;
   attachments_json?: string;
   created_at: string;
@@ -118,6 +125,13 @@ function mapMessage(row: MessageRow): MessageDTO {
   } catch {
     // ignore
   }
+  let delegateTraces: DelegateTraceItemDTO[] | undefined;
+  try {
+    const parsed = JSON.parse(row.delegate_traces_json || '[]') as DelegateTraceItemDTO[];
+    if (Array.isArray(parsed) && parsed.length > 0) delegateTraces = parsed;
+  } catch {
+    // ignore
+  }
   let attachments: ChannelAttachmentDTO[] | undefined;
   try {
     const parsed = JSON.parse(row.attachments_json || '[]') as ChannelAttachmentDTO[];
@@ -134,6 +148,7 @@ function mapMessage(row: MessageRow): MessageDTO {
     model: row.model || undefined,
     tokenStats,
     toolEvents,
+    delegateTraces,
     wikiNotices,
     attachments,
     createdAt: row.created_at
@@ -416,6 +431,52 @@ export function createSessionsRouter(
       mode: steered ? 'steered' : 'idle',
       message: steered ? '已并入当前执行轮次，助手将按你的补充继续推进' : '当前没有运行中的轮次，可直接发送消息'
     });
+  });
+
+  router.get('/sessions/:id/steps', (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const row = loadSessionRow(user.tenantId, user.id, req.params.id);
+    if (!row) {
+      res.status(404).json({ error: '未找到该会话' });
+      return;
+    }
+    const steps = listDelegationStepsForScope(appDb, user.tenantId, user.id, 'session', row.id);
+    res.json({ steps });
+  });
+
+  router.post('/sessions/:id/retry-step', async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const row = loadSessionRow(user.tenantId, user.id, req.params.id);
+    if (!row) {
+      res.status(404).json({ error: '未找到该会话' });
+      return;
+    }
+    const body = (req.body || {}) as { stepId?: string; extraHint?: string };
+    const stepId = String(body.stepId || '').trim();
+    if (!stepId) {
+      res.status(400).json({ error: '请提供需要重试的步骤 ID（stepId）' });
+      return;
+    }
+    let selectedKbIds: string[] = [];
+    try {
+      selectedKbIds = JSON.parse(row.selected_kb_ids_json) as string[];
+    } catch {
+      selectedKbIds = [];
+    }
+    const result = await executeRetryDelegationStep({
+      appDb,
+      runtime,
+      user,
+      scopeType: 'session',
+      scopeId: row.id,
+      stepId,
+      extraHint: body.extraHint,
+      fallbackProjectId: row.project_id,
+      selectedKbIds,
+      defaultModel: row.model,
+      thinkingLevel: (row.thinking_level as ThinkingLevel) || 'default'
+    });
+    res.status(result.httpStatus).json(result.body);
   });
 
   router.post('/sessions/:id/compact', (req: AuthedRequest, res) => {
@@ -761,8 +822,8 @@ export function createSessionsRouter(
         appDb.db
           .prepare(
             `INSERT INTO chat_messages
-             (id, tenant_id, user_id, session_id, role, content, thinking, model, token_stats_json, tool_events_json, wiki_notices_json, attachments_json, created_at)
-             VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)`
+             (id, tenant_id, user_id, session_id, role, content, thinking, model, token_stats_json, tool_events_json, delegate_traces_json, wiki_notices_json, attachments_json, created_at)
+             VALUES (?, ?, ?, ?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             asstId,
@@ -774,10 +835,12 @@ export function createSessionsRouter(
             outcome.model,
             JSON.stringify(outcome.tokenStats),
             JSON.stringify(outcome.toolEvents),
+            JSON.stringify(outcome.delegateTraces || []),
             JSON.stringify(wikiNotices),
             JSON.stringify(outcome.attachments || []),
             doneAt
           );
+        attachMessageIdToDelegationSteps(appDb, outcome.runId, asstId);
         appDb.db.prepare('UPDATE chat_sessions SET updated_at = ? WHERE id = ?').run(doneAt, row.id);
 
         const asstMsg: MessageDTO = {
@@ -789,6 +852,7 @@ export function createSessionsRouter(
           model: outcome.model,
           tokenStats: Object.keys(outcome.tokenStats).length ? outcome.tokenStats : undefined,
           toolEvents: outcome.toolEvents.length ? outcome.toolEvents : undefined,
+          delegateTraces: outcome.delegateTraces.length ? outcome.delegateTraces : undefined,
           wikiNotices: wikiNotices.length ? wikiNotices : undefined,
           attachments: outcome.attachments.length ? outcome.attachments : undefined,
           createdAt: doneAt

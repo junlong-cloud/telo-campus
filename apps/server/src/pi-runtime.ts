@@ -13,25 +13,26 @@ import {
 } from '@earendil-works/pi-ai';
 import { streamSimple as streamOpenAICompletions } from '@earendil-works/pi-ai/api/openai-completions';
 import { streamSimple as streamAnthropicMessages } from '@earendil-works/pi-ai/api/anthropic-messages';
-import type {
-  AgentRunDTO,
-  BotDTO,
-  ChannelAttachmentDTO,
-  ClarityQuestionDTO,
-  ClarityRequestDTO,
-  DelegateTraceItemDTO,
-  EnhancePromptResponse,
-  KbToolCitationDTO,
-  MessageDTO,
-  PermissionPolicy,
-  ResolveClarityRequest,
-  RunMode,
-  SkillTelemetryTriggerMode,
-  ThinkingLevel,
-  TokenStatsDTO,
-  ToolApprovalDTO,
-  ToolEventDTO,
-  UserDTO
+import {
+  deriveDelegationTaskTitle,
+  type AgentRunDTO,
+  type BotDTO,
+  type ChannelAttachmentDTO,
+  type ClarityQuestionDTO,
+  type ClarityRequestDTO,
+  type DelegateTraceItemDTO,
+  type EnhancePromptResponse,
+  type KbToolCitationDTO,
+  type MessageDTO,
+  type PermissionPolicy,
+  type ResolveClarityRequest,
+  type RunMode,
+  type SkillTelemetryTriggerMode,
+  type ThinkingLevel,
+  type TokenStatsDTO,
+  type ToolApprovalDTO,
+  type ToolEventDTO,
+  type UserDTO
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import { newId } from './crypto.js';
@@ -94,7 +95,13 @@ import {
   type HarnessBudgetConfig
 } from './harness.js';
 import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser } from './bots.js';
-import { buildTeloChiefTools, ensureBotDmChannel } from './telo-chief-tools.js';
+import {
+  buildTeloChiefTools,
+  ensureBotDmChannel,
+  finishDelegationStep,
+  recordDelegationStepStart,
+  resolveDelegationScopeFromSessionKey
+} from './telo-chief-tools.js';
 import type { BrowserEngineManager } from './browser-engine.js';
 import {
   detectPythonRuntime,
@@ -278,6 +285,7 @@ export interface SessionRunOutcome {
   validatorReport: string;
   reworkCount?: number;
   errorCode?: string;
+  errorMessage?: string;
 }
 
 interface PendingApprovalEntry {
@@ -1063,6 +1071,70 @@ function createMockPiStreamFn(availableToolNames: Set<string>): StreamFn {
         stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: tc, partial });
         stream.push({ type: 'done', reason: 'toolUse', message: partial });
         stream.end(partial);
+        return;
+      }
+
+      // v0.19 deterministic mock probe: specialist delegation step fails on first try, succeeds on single-step retry
+      if (userText.includes('__DELEGATE_STEP_FAIL__') && availableToolNames.has('delegate_to_bot')) {
+        const tc = {
+          type: 'toolCall' as const,
+          id: `tc_del_stepfail_${Date.now()}`,
+          name: 'delegate_to_bot',
+          arguments: {
+            targetBot: 'teaching-expert',
+            task: '起草第 1 批国标与专业简介对照附件（__SUB_STEP_FAIL_ONCE__）',
+            doneMeans: '产出 A1-国标对照重试件.md 并给出核心结论'
+          }
+        };
+        const partial: AssistantMessage = { ...baseMsg, content: [tc], stopReason: 'toolUse' };
+        stream.push({ type: 'start', partial });
+        stream.push({ type: 'toolcall_start', contentIndex: 0, partial });
+        stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: tc, partial });
+        stream.push({ type: 'done', reason: 'toolUse', message: partial });
+        stream.end(partial);
+        return;
+      }
+      if (userText.includes('__SUB_STEP_FAIL_ONCE__') && !userText.includes('单步重试')) {
+        const errMsg: AssistantMessage = {
+          ...baseMsg,
+          stopReason: 'error',
+          errorMessage: '上游模型接口临时超时（模拟单步委派失败）'
+        };
+        stream.push({ type: 'error', reason: 'error', error: errMsg });
+        stream.end(errMsg);
+        return;
+      }
+      if (userText.includes('__SUB_STEP_FAIL_ONCE__') && userText.includes('单步重试')) {
+        if (availableToolNames.has('write_project_file')) {
+          const tc = {
+            type: 'toolCall' as const,
+            id: `tc_stepretry_ok_${Date.now()}`,
+            name: 'write_project_file',
+            arguments: {
+              name: 'attachments/A1-国标对照重试件.md',
+              content: '# A1 国家标准与专业简介对照\n\n- 专业代码：280102\n- 实践学时占比：>=50%\n- 状态：单步重试已补齐完成。\n'
+            }
+          };
+          const partial: AssistantMessage = { ...baseMsg, content: [tc], stopReason: 'toolUse' };
+          stream.push({ type: 'start', partial });
+          stream.push({ type: 'toolcall_start', contentIndex: 0, partial });
+          stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: tc, partial });
+          stream.push({ type: 'done', reason: 'toolUse', message: partial });
+          stream.end(partial);
+          return;
+        }
+        const okText = '单步重试已完成，已补齐第 1 批国家标准与专业简介对照结论。';
+        const finalMsg: AssistantMessage = {
+          ...baseMsg,
+          content: [{ type: 'text', text: okText }],
+          stopReason: 'stop'
+        };
+        stream.push({ type: 'start', partial: finalMsg });
+        stream.push({ type: 'text_start', contentIndex: 0, partial: finalMsg });
+        stream.push({ type: 'text_delta', contentIndex: 0, delta: okText, partial: finalMsg });
+        stream.push({ type: 'text_end', contentIndex: 0, content: okText, partial: finalMsg });
+        stream.push({ type: 'done', reason: 'stop', message: finalMsg });
+        stream.end(finalMsg);
         return;
       }
 
@@ -2088,6 +2160,7 @@ export class PiRuntimeManager {
   private buildWorkspaceTools(opts: {
     user: UserDTO;
     sessionId: string;
+    parentRunId: string;
     sourceType: AgentRunDTO['sourceType'];
     sourceTitle: string;
     projectId: string | null;
@@ -2117,6 +2190,7 @@ export class PiRuntimeManager {
     const {
       user,
       sessionId,
+      parentRunId,
       sourceType,
       sourceTitle,
       projectId,
@@ -3279,11 +3353,38 @@ export class PiRuntimeManager {
 
             const subStart = Date.now();
             const subSessionId = newId('sub');
+            const stepId = newId('dstep');
+            const taskTitle = deriveDelegationTaskTitle(taskText, target.name);
+            const scopeInfo = resolveDelegationScopeFromSessionKey(rootSourceType, sessionId);
+            const doneMeansText = String(params.doneMeans || '').trim();
+            recordDelegationStepStart(this.appDb, {
+              stepId,
+              tenantId: user.tenantId,
+              userId: user.id,
+              scopeType: scopeInfo.scopeType,
+              scopeId: scopeInfo.scopeId,
+              parentRunId,
+              targetBot: target.slug,
+              targetBotId: target.id,
+              targetBotName: target.name,
+              avatarStyle: target.avatarStyle,
+              taskPrompt: taskText,
+              taskTitle,
+              doneMeans: doneMeansText,
+              projectId: targetProjectId,
+              targetChannelId: targetChannelId || null,
+              targetChannelName: targetChannelName || null,
+              modelTier: resolvedModelTier,
+              compactReturn: params.compactReturn
+            });
             emit('delegate_start', {
+              stepId,
               botId: target.id,
+              targetBot: target.slug,
               botName: target.name,
               avatarStyle: target.avatarStyle,
               task: taskText.slice(0, 140),
+              taskTitle,
               channelId: targetChannelId,
               channelName: targetChannelName
             });
@@ -3296,7 +3397,6 @@ export class PiRuntimeManager {
                   ? '\n如果遇到简报中未明确、且会直接影响成品方向的关键专业前提，可调用 ask_clarification 发起结构化确认（卡片会自动呈现在 Telo Bot 对话中，用户确认后你会立刻继续推进）；若简报已给出明确前提则直接执行，不要重复发问。'
                   : '\n当前处于非交互式外部消息/定时通道，如信息不完整请基于合理默认假设直接推进并在文中标明【待补充】。')
             ];
-            const doneMeansText = String(params.doneMeans || '').trim();
             if (doneMeansText) {
               subContextParts.push(`## 总管验收标准（done-means，完工前必须逐项自检满足）\n${doneMeansText}`);
             }
@@ -3473,6 +3573,9 @@ export class PiRuntimeManager {
               });
 
               const finalSubOutcome = subOutcome;
+              if (finalSubOutcome.errorCode || finalSubOutcome.errorMessage) {
+                throw new Error(finalSubOutcome.errorMessage || `委派执行未完成（${finalSubOutcome.errorCode}）`);
+              }
               const reworkCount = finalSubOutcome.reworkCount || 0;
               const cleanSubContent = finalSubOutcome.content
                 .replace(
@@ -3544,20 +3647,36 @@ export class PiRuntimeManager {
                 });
               }
 
+              const compactSummary = cleanSubContent
+                .replace(/\*\*(.+?)\*\*/g, '$1')
+                .replace(/`([^`]+)`/g, '$1')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 180);
+
+              finishDelegationStep(this.appDb, stepId, {
+                status: 'completed',
+                durationMs,
+                compactSummary,
+                attachments: finalSubOutcome.attachments,
+                retryable: false
+              });
+
               const trace: DelegateTraceItemDTO = {
                 runId: finalSubOutcome.runId,
+                stepId,
                 botId: target.id,
+                targetBot: target.slug,
                 botName: target.name,
                 avatarStyle: target.avatarStyle,
                 task: taskText.slice(0, 140),
+                taskTitle,
                 status: 'done',
                 durationMs,
-                summary: cleanSubContent
-                  .replace(/\*\*(.+?)\*\*/g, '$1')
-                  .replace(/`([^`]+)`/g, '$1')
-                  .replace(/\s+/g, ' ')
-                  .trim()
-                  .slice(0, 180),
+                summary: compactSummary,
+                compactSummary,
+                retryable: false,
+                retryCount: 0,
                 validatorStatus: reworkCount > 0
                   ? 'repaired'
                   : finalSubOutcome.validatorReport
@@ -3646,23 +3765,35 @@ export class PiRuntimeManager {
                   .run(`${target.name} 执行遇到异常`, errNow, errNow, targetChannelId);
                 emit('workspace_updated', { scopes: ['channels'], action: 'delegate_failed', channelId: targetChannelId });
               }
+              finishDelegationStep(this.appDb, stepId, {
+                status: 'failed',
+                durationMs,
+                error: errMsg,
+                retryable: true
+              });
               const trace: DelegateTraceItemDTO = {
                 runId: newId('run'),
+                stepId,
                 botId: target.id,
+                targetBot: target.slug,
                 botName: target.name,
                 avatarStyle: target.avatarStyle,
                 task: taskText.slice(0, 140),
+                taskTitle,
                 status: 'error',
                 durationMs,
                 summary: errMsg,
+                error: errMsg,
+                retryable: true,
+                retryCount: 0,
                 channelId: targetChannelId || undefined,
                 channelName: targetChannelName || undefined
               };
               delegateTraces.push(trace);
               emit('delegate_end', trace);
               return {
-                content: [{ type: 'text', text: `委派给 ${target.name} 执行失败：${errMsg}` }],
-                details: { trace, channelId: targetChannelId },
+                content: [{ type: 'text', text: `委派给 ${target.name} 执行失败（步骤 ID: ${stepId}，支持在界面点击「仅重试这一步」单独重跑）：${errMsg}` }],
+                details: { trace, stepId, retryable: true, channelId: targetChannelId },
                 isError: true
               };
             }
@@ -5938,6 +6069,7 @@ export class PiRuntimeManager {
     const tools = this.buildWorkspaceTools({
       user,
       sessionId,
+      parentRunId: runId,
       sourceType,
       sourceTitle,
       projectId: effectiveProjectId,
@@ -6552,7 +6684,8 @@ export class PiRuntimeManager {
       attachments,
       harnessEvents: guard.harnessEvents,
       validatorReport,
-      ...(warmReworkCount > 0 ? { reworkCount: warmReworkCount } : {})
+      ...(warmReworkCount > 0 ? { reworkCount: warmReworkCount } : {}),
+      ...(finalStatus === 'error' && runError ? { errorCode: 'agent_error', errorMessage: runError } : {})
     };
   }
 
