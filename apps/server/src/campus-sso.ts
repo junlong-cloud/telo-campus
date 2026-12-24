@@ -12,6 +12,7 @@ import {
   upsertMajor,
   upsertOrgMember
 } from './campus-org.js';
+import { resolveSessionCookieOptions } from './auth.js';
 
 export interface CampusSsoIdentityPayload {
   sub?: string;
@@ -492,13 +493,11 @@ export function createCampusSsoRouter(appDb: AppDatabase, sessionCookieName: str
       )
       .run(newId('asess'), user.tenantId, user.id, hashToken(sessionToken), expires.toISOString(), now.toISOString());
 
-    res.cookie(sessionCookieName, sessionToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isSecureCookieRequest(req),
-      path: '/',
-      maxAge: 14 * 24 * 60 * 60 * 1000
-    });
+    res.cookie(
+      sessionCookieName,
+      sessionToken,
+      resolveSessionCookieOptions(req, 14 * 24 * 60 * 60 * 1000)
+    );
     res.json({ ok: true, user, token: sessionToken });
   });
   return router;

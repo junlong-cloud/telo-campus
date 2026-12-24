@@ -15,9 +15,9 @@ import { getAccessibleBotForUser } from './bots.js';
 import { canUserIdAccessProject } from './files.js';
 import {
   recordAiAuditLog,
-  recordTokenUsageLedger,
   releaseTokenQuotaReservation,
-  tryReserveTokenQuotaForUser
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
 } from './campus-org.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 
@@ -361,18 +361,22 @@ export class WeChatILinkManager {
       const timer = setTimeout(() => reqAbort.abort(), 38000);
 
       try {
-        const resp = await fetch(
-          `${session.baseUrl}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(session.qrcode)}`,
-          {
-            method: 'GET',
-            headers: {
-              'iLink-App-ClientVersion': '1'
-            },
-            signal: reqAbort.signal
-          }
-        );
-        clearTimeout(timer);
-        session.abort.signal.removeEventListener('abort', onOuterAbort);
+        let resp: Response;
+        try {
+          resp = await fetch(
+            `${session.baseUrl}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(session.qrcode)}`,
+            {
+              method: 'GET',
+              headers: {
+                'iLink-App-ClientVersion': '1'
+              },
+              signal: reqAbort.signal
+            }
+          );
+        } finally {
+          clearTimeout(timer);
+          session.abort.signal.removeEventListener('abort', onOuterAbort);
+        }
 
         if (!resp.ok) {
           consecutiveErrors += 1;
@@ -451,8 +455,6 @@ export class WeChatILinkManager {
         // status === 'wait': brief pause if upstream returned immediately
         await this.sleep(800, session.abort.signal);
       } catch (err) {
-        clearTimeout(timer);
-        session.abort.signal.removeEventListener('abort', onOuterAbort);
         if (session.abort.signal.aborted || this.closed) return;
         // Normal long-poll 38s timeout -> immediately continue polling
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -554,23 +556,27 @@ export class WeChatILinkManager {
       const timer = setTimeout(() => reqAbort.abort(), 42000);
 
       try {
-        const resp = await fetch(`${apiBase}/ilink/bot/getupdates`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            AuthorizationType: 'ilink_bot_token',
-            Authorization: `Bearer ${creds.botToken}`,
-            'X-WECHAT-UIN': randomWechatUinBase64(),
-            'iLink-App-ClientVersion': '1'
-          },
-          body: JSON.stringify({
-            get_updates_buf: cursor,
-            base_info: { channel_version: ILINK_CHANNEL_VERSION }
-          }),
-          signal: reqAbort.signal
-        });
-        clearTimeout(timer);
-        abort.signal.removeEventListener('abort', onOuterAbort);
+        let resp: Response;
+        try {
+          resp = await fetch(`${apiBase}/ilink/bot/getupdates`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              AuthorizationType: 'ilink_bot_token',
+              Authorization: `Bearer ${creds.botToken}`,
+              'X-WECHAT-UIN': randomWechatUinBase64(),
+              'iLink-App-ClientVersion': '1'
+            },
+            body: JSON.stringify({
+              get_updates_buf: cursor,
+              base_info: { channel_version: ILINK_CHANNEL_VERSION }
+            }),
+            signal: reqAbort.signal
+          });
+        } finally {
+          clearTimeout(timer);
+          abort.signal.removeEventListener('abort', onOuterAbort);
+        }
 
         if (!resp.ok) {
           if (resp.status === 401 || resp.status === 403) {
@@ -617,8 +623,6 @@ export class WeChatILinkManager {
           await this.handleInboundWeChatMessage(botRow, creds, apiBase, fromUserId, text, msg.context_token || '');
         }
       } catch (err) {
-        clearTimeout(timer);
-        abort.signal.removeEventListener('abort', onOuterAbort);
         if (abort.signal.aborted || this.closed) {
           this.pollers.delete(botId);
           return;
@@ -695,7 +699,9 @@ export class WeChatILinkManager {
     }
 
     const ownerRow = this.appDb.db
-      .prepare('SELECT id, tenant_id, username, display_name, role, auth_source, disabled, created_at FROM users WHERE id = ?')
+      .prepare(
+        'SELECT id, tenant_id, username, display_name, role, auth_source, dept_id, major_id, external_user_id, disabled, created_at FROM users WHERE id = ?'
+      )
       .get(botRow.user_id) as
       | {
           id: string;
@@ -704,6 +710,9 @@ export class WeChatILinkManager {
           display_name: string;
           role: string;
           auth_source: string;
+          dept_id?: string | null;
+          major_id?: string | null;
+          external_user_id?: string | null;
           disabled?: number;
           created_at: string;
         }
@@ -717,14 +726,23 @@ export class WeChatILinkManager {
       displayName: ownerRow.display_name,
       role: (ownerRow.role === 'admin' || ownerRow.role === 'student' ? ownerRow.role : 'teacher') as UserDTO['role'],
       authSource: ownerRow.auth_source === 'sso' ? 'sso' : 'local',
+      deptId: ownerRow.dept_id || null,
+      majorId: ownerRow.major_id || null,
+      externalUserId: ownerRow.external_user_id || null,
       createdAt: ownerRow.created_at
     };
 
-    const quota = tryReserveTokenQuotaForUser(this.appDb, ownerUser);
+    const quota = reserveTokenQuotaForUser(this.appDb, ownerUser, {
+      deptId: ownerUser.deptId ?? null,
+      majorId: ownerUser.majorId ?? null,
+      source: 'wechat_ilink'
+    });
     if (!quota.allowed) {
       recordAiAuditLog(this.appDb, {
         tenantId: ownerUser.tenantId,
         userId: ownerUser.id,
+        deptId: ownerUser.deptId ?? null,
+        majorId: ownerUser.majorId ?? null,
         actorName: ownerUser.displayName,
         action: 'quota_blocked',
         targetType: 'wechat_ilink',
@@ -734,79 +752,81 @@ export class WeChatILinkManager {
       });
       return;
     }
+    let pendingReservationId = quota.reservationId;
 
-    const settings = getUserSettings(this.appDb, ownerUser.id);
-    const modelId = (botRow.model || '').trim() || settings.defaultModel || '';
-    const selectedKbIds = parseJsonStringArray(botRow.selected_kb_ids_json);
-    const now = new Date().toISOString();
+    let sessionId: string | undefined;
+    try {
+      const settings = getUserSettings(this.appDb, ownerUser.id);
+      const modelId = (botRow.model || '').trim() || settings.defaultModel || '';
+      const selectedKbIds = parseJsonStringArray(botRow.selected_kb_ids_json);
+      const now = new Date().toISOString();
 
-    // Reuse a persistent chat session per (botId + WeChat user) so context continues naturally
-    const sessKey = `${botRow.id}:${fromUserId}`;
-    let sessionId = this.userSessionMap.get(sessKey);
-    if (sessionId) {
-      const exists = this.appDb.db
-        .prepare('SELECT id FROM chat_sessions WHERE id = ?')
-        .get(sessionId);
-      if (!exists) sessionId = undefined;
-    }
-    if (!sessionId) {
-      sessionId = newId('sess');
+      // Reuse a persistent chat session per (botId + WeChat user) so context continues naturally
+      const sessKey = `${botRow.id}:${fromUserId}`;
+      sessionId = this.userSessionMap.get(sessKey);
+      if (sessionId) {
+        const exists = this.appDb.db
+          .prepare('SELECT id FROM chat_sessions WHERE id = ?')
+          .get(sessionId);
+        if (!exists) sessionId = undefined;
+      }
+      if (!sessionId) {
+        sessionId = newId('sess');
+        this.appDb.db
+          .prepare(
+            `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'agent', 'accept-edits', ?, 'default', ?, ?, ?, ?)`
+          )
+          .run(
+            sessionId,
+            botRow.tenant_id,
+            botRow.user_id,
+            botRow.project_id,
+            `[微信] ${text.slice(0, 18)}`,
+            modelId || 'deepseek-flash',
+            JSON.stringify(selectedKbIds),
+            botRow.expert_id,
+            now,
+            now
+          );
+        this.userSessionMap.set(sessKey, sessionId);
+      }
+
+      // Load recent 8 messages for multi-turn continuity
+      const prevRows = this.appDb.db
+        .prepare(
+          `SELECT id, session_id, role, content, thinking, model, created_at
+           FROM chat_messages
+           WHERE session_id = ?
+           ORDER BY created_at DESC
+           LIMIT 8`
+        )
+        .all(sessionId) as Array<{
+        id: string;
+        session_id: string;
+        role: string;
+        content: string;
+        thinking: string;
+        model: string;
+        created_at: string;
+      }>;
+      const history: MessageDTO[] = prevRows.reverse().map((r) => ({
+        id: r.id,
+        sessionId: r.session_id,
+        role: (r.role === 'assistant' ? 'assistant' : 'user') as MessageDTO['role'],
+        content: r.content,
+        thinking: r.thinking || undefined,
+        model: r.model || undefined,
+        createdAt: r.created_at
+      }));
+
       this.appDb.db
         .prepare(
-          `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'agent', 'accept-edits', ?, 'default', ?, ?, ?, ?)`
+          `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
+           VALUES (?, ?, ?, ?, 'user', ?, ?)`
         )
-        .run(
-          sessionId,
-          botRow.tenant_id,
-          botRow.user_id,
-          botRow.project_id,
-          `[微信] ${text.slice(0, 18)}`,
-          modelId || 'deepseek-flash',
-          JSON.stringify(selectedKbIds),
-          botRow.expert_id,
-          now,
-          now
-        );
-      this.userSessionMap.set(sessKey, sessionId);
-    }
+        .run(newId('msg'), botRow.tenant_id, botRow.user_id, sessionId, text, now);
 
-    // Load recent 8 messages for multi-turn continuity
-    const prevRows = this.appDb.db
-      .prepare(
-        `SELECT id, session_id, role, content, thinking, model, created_at
-         FROM chat_messages
-         WHERE session_id = ?
-         ORDER BY created_at DESC
-         LIMIT 8`
-      )
-      .all(sessionId) as Array<{
-      id: string;
-      session_id: string;
-      role: string;
-      content: string;
-      thinking: string;
-      model: string;
-      created_at: string;
-    }>;
-    const history: MessageDTO[] = prevRows.reverse().map((r) => ({
-      id: r.id,
-      sessionId: r.session_id,
-      role: (r.role === 'assistant' ? 'assistant' : 'user') as MessageDTO['role'],
-      content: r.content,
-      thinking: r.thinking || undefined,
-      model: r.model || undefined,
-      createdAt: r.created_at
-    }));
-
-    this.appDb.db
-      .prepare(
-        `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
-         VALUES (?, ?, ?, ?, 'user', ?, ?)`
-      )
-      .run(newId('msg'), botRow.tenant_id, botRow.user_id, sessionId, text, now);
-
-    try {
       // Attach bound Bot or default to Telo Bot (space coordinator) so WeChat users can delegate to all specialists
       const wechatBot =
         (botRow.expert_id ? getAccessibleBotForUser(this.appDb, ownerUser, botRow.expert_id) : null) ||
@@ -837,15 +857,18 @@ export class WeChatILinkManager {
       });
 
       if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
-        recordTokenUsageLedger(this.appDb, {
+        settleTokenQuotaReservation(this.appDb, pendingReservationId, {
           tenantId: ownerUser.tenantId,
           userId: ownerUser.id,
+          deptId: ownerUser.deptId ?? null,
+          majorId: ownerUser.majorId ?? null,
           runId: outcome.runId || null,
           source: 'wechat_ilink',
           model: outcome.model || modelId,
           promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
           completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
         });
+        pendingReservationId = undefined;
       }
 
       const replyText = (outcome.content || '').trim() || '收到消息，当前暂未生成有效回复，请稍后重试。';
@@ -908,7 +931,10 @@ export class WeChatILinkManager {
         // ignore secondary send error
       }
     } finally {
-      releaseTokenQuotaReservation(quota.reservationId);
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(this.appDb, pendingReservationId);
+        pendingReservationId = undefined;
+      }
     }
   }
 

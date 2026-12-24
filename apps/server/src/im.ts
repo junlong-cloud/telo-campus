@@ -23,9 +23,9 @@ import { canUserIdAccessProject } from './files.js';
 import { getAccessibleBotForUser } from './bots.js';
 import {
   recordAiAuditLog,
-  recordTokenUsageLedger,
   releaseTokenQuotaReservation,
-  tryReserveTokenQuotaForUser
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
 } from './campus-org.js';
 import { fetchWithSsrfGuard, sanitizeErrorMessage, validateUrlSync } from './ssrf.js';
 
@@ -501,7 +501,9 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
     }
 
     const ownerRow = appDb.db
-      .prepare('SELECT id, tenant_id, username, display_name, role, auth_source, disabled, created_at FROM users WHERE id = ?')
+      .prepare(
+        'SELECT id, tenant_id, username, display_name, role, auth_source, dept_id, major_id, external_user_id, disabled, created_at FROM users WHERE id = ?'
+      )
       .get(row.user_id) as
       | {
           id: string;
@@ -510,6 +512,9 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
           display_name: string;
           role: string;
           auth_source: string;
+          dept_id?: string | null;
+          major_id?: string | null;
+          external_user_id?: string | null;
           disabled?: number;
           created_at: string;
         }
@@ -527,14 +532,23 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       displayName: ownerRow.display_name,
       role: (ownerRow.role === 'admin' || ownerRow.role === 'student' ? ownerRow.role : 'teacher') as UserDTO['role'],
       authSource: ownerRow.auth_source === 'sso' ? 'sso' : 'local',
+      deptId: ownerRow.dept_id || null,
+      majorId: ownerRow.major_id || null,
+      externalUserId: ownerRow.external_user_id || null,
       createdAt: ownerRow.created_at
     };
 
-    const quota = tryReserveTokenQuotaForUser(appDb, ownerUser);
+    const quota = reserveTokenQuotaForUser(appDb, ownerUser, {
+      deptId: ownerUser.deptId ?? null,
+      majorId: ownerUser.majorId ?? null,
+      source: 'im_webhook'
+    });
     if (!quota.allowed) {
       recordAiAuditLog(appDb, {
         tenantId: ownerUser.tenantId,
         userId: ownerUser.id,
+        deptId: ownerUser.deptId ?? null,
+        majorId: ownerUser.majorId ?? null,
         actorName: ownerUser.displayName,
         action: 'quota_blocked',
         targetType: 'im_webhook',
@@ -545,6 +559,7 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
       return;
     }
+    let pendingReservationId = quota.reservationId;
 
     const now = new Date().toISOString();
     const sessionId = newId('sess');
@@ -555,32 +570,32 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
         ? row.project_id
         : null;
 
-    appDb.db
-      .prepare(
-        `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'agent', 'accept-edits', ?, 'default', ?, ?, ?, ?)`
-      )
-      .run(
-        sessionId,
-        row.tenant_id,
-        row.user_id,
-        safeProjectId,
-        `[IM·${row.name}] ${text.slice(0, 22)}`,
-        modelId,
-        JSON.stringify(selectedKbIds),
-        row.expert_id,
-        now,
-        now
-      );
-
-    appDb.db
-      .prepare(
-        `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
-         VALUES (?, ?, ?, ?, 'user', ?, ?)`
-      )
-      .run(newId('msg'), row.tenant_id, row.user_id, sessionId, text, now);
-
     try {
+      appDb.db
+        .prepare(
+          `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'agent', 'accept-edits', ?, 'default', ?, ?, ?, ?)`
+        )
+        .run(
+          sessionId,
+          row.tenant_id,
+          row.user_id,
+          safeProjectId,
+          `[IM·${row.name}] ${text.slice(0, 22)}`,
+          modelId,
+          JSON.stringify(selectedKbIds),
+          row.expert_id,
+          now,
+          now
+        );
+
+      appDb.db
+        .prepare(
+          `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
+           VALUES (?, ?, ?, ?, 'user', ?, ?)`
+        )
+        .run(newId('msg'), row.tenant_id, row.user_id, sessionId, text, now);
+
       const outcome = await runtime.runSessionTurn({
         user: ownerUser,
         sessionId,
@@ -597,15 +612,18 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       });
 
       if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
-        recordTokenUsageLedger(appDb, {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
           tenantId: ownerUser.tenantId,
           userId: ownerUser.id,
+          deptId: ownerUser.deptId ?? null,
+          majorId: ownerUser.majorId ?? null,
           runId: outcome.runId || null,
           source: 'im_webhook',
           model: outcome.model || modelId,
           promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
           completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
         });
+        pendingReservationId = undefined;
       }
 
       const doneAt = new Date().toISOString();
@@ -666,7 +684,10 @@ export function createImWebhookRouter(appDb: AppDatabase, runtime: PiRuntimeMana
       });
       res.status(500).json({ error: errMsg });
     } finally {
-      releaseTokenQuotaReservation(quota.reservationId);
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(appDb, pendingReservationId);
+        pendingReservationId = undefined;
+      }
     }
   });
 
@@ -991,11 +1012,28 @@ export function createImRouter(
     }
 
     // Otherwise run a real end-to-end Pi Agent simulation turn for this bot
-    const quota = tryReserveTokenQuotaForUser(appDb, user);
+    const quota = reserveTokenQuotaForUser(appDb, user, {
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
+      source: 'im_test_push'
+    });
     if (!quota.allowed) {
+      recordAiAuditLog(appDb, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
+        actorName: user.displayName,
+        action: 'quota_blocked',
+        targetType: 'im_test_push',
+        targetId: existing.id,
+        status: 'blocked',
+        summary: quota.reason || 'Token 配额超限拦截（IM 模拟联调）'
+      });
       res.status(429).json({ error: quota.reason || '当前 Token 额度池已用尽' });
       return;
     }
+    let pendingReservationId = quota.reservationId;
     const sessionId = newId('sess');
     const now = new Date().toISOString();
     const selectedKbIds = parseJsonStringArray(existing.selected_kb_ids_json);
@@ -1005,33 +1043,33 @@ export function createImRouter(
         ? existing.project_id
         : null;
 
-    appDb.db
-      .prepare(
-        `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'agent', 'accept-edits', ?, 'default', ?, ?, ?, ?)`
-      )
-      .run(
-        sessionId,
-        user.tenantId,
-        user.id,
-        safeProjectId,
-        `[IM测试·${existing.name}]`,
-        modelId,
-        JSON.stringify(selectedKbIds),
-        existing.expert_id,
-        now,
-        now
-      );
-
-    appDb.db
-      .prepare(
-        `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
-         VALUES (?, ?, ?, ?, 'user', ?, ?)`
-      )
-      .run(newId('msg'), user.tenantId, user.id, sessionId, testText, now);
-
     let outcome;
     try {
+      appDb.db
+        .prepare(
+          `INSERT INTO chat_sessions (id, tenant_id, user_id, project_id, title, mode, permission, model, thinking_level, selected_kb_ids_json, selected_expert_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'agent', 'accept-edits', ?, 'default', ?, ?, ?, ?)`
+        )
+        .run(
+          sessionId,
+          user.tenantId,
+          user.id,
+          safeProjectId,
+          `[IM测试·${existing.name}]`,
+          modelId,
+          JSON.stringify(selectedKbIds),
+          existing.expert_id,
+          now,
+          now
+        );
+
+      appDb.db
+        .prepare(
+          `INSERT INTO chat_messages (id, tenant_id, user_id, session_id, role, content, created_at)
+           VALUES (?, ?, ?, ?, 'user', ?, ?)`
+        )
+        .run(newId('msg'), user.tenantId, user.id, sessionId, testText, now);
+
       outcome = await runtime.runSessionTurn({
         user,
         sessionId,
@@ -1047,18 +1085,24 @@ export function createImRouter(
         emit: () => {}
       });
       if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
-        recordTokenUsageLedger(appDb, {
+        settleTokenQuotaReservation(appDb, pendingReservationId, {
           tenantId: user.tenantId,
           userId: user.id,
+          deptId: user.deptId ?? null,
+          majorId: user.majorId ?? null,
           runId: outcome.runId || null,
           source: 'im_test_push',
           model: outcome.model || modelId,
           promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
           completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
         });
+        pendingReservationId = undefined;
       }
     } finally {
-      releaseTokenQuotaReservation(quota.reservationId);
+      if (pendingReservationId) {
+        releaseTokenQuotaReservation(appDb, pendingReservationId);
+        pendingReservationId = undefined;
+      }
     }
 
     const log = recordImLog(appDb, {

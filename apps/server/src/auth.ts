@@ -1,4 +1,4 @@
-import type { Request, Response, NextFunction } from 'express';
+import type { CookieOptions, Request, Response, NextFunction } from 'express';
 import { Router } from 'express';
 import type { AuthMeResponse, LoginRequest, RegisterRequest, UserDTO, UserRole } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
@@ -11,6 +11,44 @@ import { createCampusSsoRouter, isSecureCookieRequest, resolveCampusBridgeUser }
 export const SESSION_COOKIE_NAME = 'teachcub_session';
 export const MANUAL_LOGOUT_COOKIE_NAME = 'telo_manual_logout';
 const SESSION_TTL_DAYS = 14;
+
+type SessionCookieSameSite = 'lax' | 'none' | 'strict';
+let warnedInsecureSameSiteNone = false;
+
+export function resolveCookieSameSite(): SessionCookieSameSite {
+  const raw = String(process.env.TELO_COOKIE_SAMESITE || '')
+    .trim()
+    .toLowerCase();
+  if (raw === 'none' || raw === 'strict' || raw === 'lax') {
+    return raw;
+  }
+  return 'lax';
+}
+
+export function resolveClearSessionCookieOptions(req: Request): CookieOptions {
+  const sameSite = resolveCookieSameSite();
+  const requestSecure = isSecureCookieRequest(req);
+  const secure = sameSite === 'none' ? true : requestSecure;
+  if (sameSite === 'none' && !requestSecure && !warnedInsecureSameSiteNone) {
+    warnedInsecureSameSiteNone = true;
+    console.warn(
+      '[telo-auth] TELO_COOKIE_SAMESITE=none 已强制附加 Secure 属性；当前请求未检测到 HTTPS 或 X-Forwarded-Proto: https，跨站 iframe 生产部署请确保经 HTTPS 反向代理访问。'
+    );
+  }
+  return {
+    httpOnly: true,
+    sameSite,
+    secure,
+    path: '/'
+  };
+}
+
+export function resolveSessionCookieOptions(req: Request, maxAgeMs: number): CookieOptions {
+  return {
+    ...resolveClearSessionCookieOptions(req),
+    maxAge: maxAgeMs
+  };
+}
 
 function isLoopbackRequest(req: Request): boolean {
   const remoteAddr = String(req.socket?.remoteAddress || req.ip || '').trim().toLowerCase();
@@ -150,13 +188,11 @@ function issueSession(appDb: AppDatabase, req: Request, res: Response, user: Use
     )
     .run(newId('asess'), user.tenantId, user.id, hashToken(token), expires.toISOString(), now.toISOString());
 
-  res.cookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: isSecureCookieRequest(req),
-    path: '/',
-    maxAge: SESSION_TTL_DAYS * 24 * 60 * 60 * 1000
-  });
+  res.cookie(
+    SESSION_COOKIE_NAME,
+    token,
+    resolveSessionCookieOptions(req, SESSION_TTL_DAYS * 24 * 60 * 60 * 1000)
+  );
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Pragma', 'no-cache');
   return token;
@@ -236,7 +272,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     appDb.ensureUserDefaults(localUser.tenantId, localUser.id);
     issueSession(appDb, req, res, localUser);
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
-      res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
+      res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, resolveClearSessionCookieOptions(req));
     }
     res.json({ user: attachOrgRoles(appDb, localUser), autoLoggedIn: true });
   });
@@ -307,7 +343,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     };
     issueSession(appDb, req, res, user);
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
-      res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
+      res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, resolveClearSessionCookieOptions(req));
     }
     res.status(201).json({ user });
   });
@@ -338,7 +374,7 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     appDb.ensureUserDefaults(user.tenantId, user.id);
     issueSession(appDb, req, res, user);
     if ((req.cookies as Record<string, string> | undefined)?.[MANUAL_LOGOUT_COOKIE_NAME]) {
-      res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, { path: '/' });
+      res.clearCookie(MANUAL_LOGOUT_COOKIE_NAME, resolveClearSessionCookieOptions(req));
     }
     res.json({ user: attachOrgRoles(appDb, user) });
   });
@@ -348,14 +384,12 @@ export function createAuthRouter(appDb: AppDatabase): Router {
     if (token) {
       appDb.db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(hashToken(token));
     }
-    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
-    res.cookie(MANUAL_LOGOUT_COOKIE_NAME, '1', {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isSecureCookieRequest(req),
-      path: '/',
-      maxAge: 30 * 24 * 60 * 60 * 1000
-    });
+    res.clearCookie(SESSION_COOKIE_NAME, resolveClearSessionCookieOptions(req));
+    res.cookie(
+      MANUAL_LOGOUT_COOKIE_NAME,
+      '1',
+      resolveSessionCookieOptions(req, 30 * 24 * 60 * 60 * 1000)
+    );
     res.json({ ok: true });
   });
 

@@ -20,9 +20,9 @@ import { postScheduledReportToTeloDm } from './channels.js';
 import { canUserIdAccessProject } from './files.js';
 import {
   recordAiAuditLog,
-  recordTokenUsageLedger,
   releaseTokenQuotaReservation,
-  tryReserveTokenQuotaForUser
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
 } from './campus-org.js';
 import type { PiRuntimeManager } from './pi-runtime.js';
 
@@ -69,6 +69,9 @@ interface UserLookupRow {
   display_name: string;
   role: string;
   auth_source: string;
+  dept_id?: string | null;
+  major_id?: string | null;
+  external_user_id?: string | null;
   disabled?: number;
   created_at: string;
 }
@@ -685,6 +688,9 @@ export async function executeScheduledTask(
     displayName: userRow.display_name,
     role: userRow.role as UserRole,
     authSource: userRow.auth_source === 'sso' ? 'sso' : 'local',
+    deptId: userRow.dept_id || null,
+    majorId: userRow.major_id || null,
+    externalUserId: userRow.external_user_id || null,
     createdAt: userRow.created_at
   };
 
@@ -742,7 +748,11 @@ export async function executeScheduledTask(
     )
     .run(newId('msg'), user.tenantId, user.id, sessionId, row.prompt, startedAt);
 
-  const quota = tryReserveTokenQuotaForUser(appDb, user);
+  const quota = reserveTokenQuotaForUser(appDb, user, {
+    deptId: user.deptId ?? null,
+    majorId: user.majorId ?? null,
+    source: 'scheduled_task'
+  });
   if (!quota.allowed) {
     const finishedAt = new Date().toISOString();
     const errMsg = quota.reason || 'Token 配额已达上限，本次定时任务已跳过';
@@ -759,6 +769,8 @@ export async function executeScheduledTask(
     recordAiAuditLog(appDb, {
       tenantId: user.tenantId,
       userId: user.id,
+      deptId: user.deptId ?? null,
+      majorId: user.majorId ?? null,
       actorName: user.displayName,
       action: 'quota_blocked',
       targetType: 'scheduled_task',
@@ -770,6 +782,7 @@ export async function executeScheduledTask(
     const finalTask = loadTaskRow(appDb, row.id)!;
     return { run: mapRunRow(finalRun), task: mapTaskRow(finalTask) };
   }
+  let pendingReservationId = quota.reservationId;
 
   try {
     const bot = row.expert_id ? getAccessibleBotForUser(appDb, user, row.expert_id) : null;
@@ -798,15 +811,18 @@ export async function executeScheduledTask(
     });
 
     if ((outcome.tokenStats?.promptTokens || 0) + (outcome.tokenStats?.completionTokens || 0) > 0) {
-      recordTokenUsageLedger(appDb, {
+      settleTokenQuotaReservation(appDb, pendingReservationId, {
         tenantId: user.tenantId,
         userId: user.id,
+        deptId: user.deptId ?? null,
+        majorId: user.majorId ?? null,
         runId: outcome.runId || null,
         source: 'scheduled_task',
         model: outcome.model || modelId,
         promptTokens: Number(outcome.tokenStats?.promptTokens ?? 0),
         completionTokens: Number(outcome.tokenStats?.completionTokens ?? 0)
       });
+      pendingReservationId = undefined;
     }
 
     const finishedAt = new Date().toISOString();
@@ -899,7 +915,10 @@ export async function executeScheduledTask(
       // Non-fatal in-app DM report
     }
   } finally {
-    releaseTokenQuotaReservation(quota.reservationId);
+    if (pendingReservationId) {
+      releaseTokenQuotaReservation(appDb, pendingReservationId);
+      pendingReservationId = undefined;
+    }
   }
 
   const finalRun = appDb.db.prepare('SELECT * FROM scheduled_task_runs WHERE id = ?').get(runId) as unknown as RunRow;

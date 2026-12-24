@@ -64,7 +64,7 @@ docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-
 进校部署前请按顺序逐项确认（完整 33 项审计明细见 [docs/reviews/redteam-audit-20261224.md](reviews/redteam-audit-20261224.md)）：
 1. **高熵随机密钥**：生产 `.env` 必须配置 32+ 位随机 `TELO_CAMPUS_SERVICE_KEY`、`TELO_CAMPUS_SSO_SECRET` 与 64 位十六进制 `TELO_MASTER_KEY`；`replace_with_*` / `change_me*` / `< 16` 位占位串会被 `isStrongConfiguredSecret` 自动拒绝。
 2. **初始强口令与首次改密**：首次初始化空库前务必配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（MySQL 或 `NODE_ENV=production` 未配置弱口令或配置过短口令时，启动会打印明确安全告警），首次登录后在管理后台复核或改密。
-3. **CORS 与 iframe 白名单**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`），开启 HTTPS 反代并透传 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）。
+3. **CORS、iframe 白名单与跨站 Cookie**：配置 `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS` 为学校正式域名（如 `https://ruoyi.campus.edu.cn`），开启 HTTPS 反代并透传 `X-Forwarded-Proto: https`（或设 `TELO_COOKIE_SECURE=1`）；若若依与 Telo-Campus 跨站通过 HTTPS `<iframe>` 嵌入，**务必配置 `TELO_COOKIE_SAMESITE=none`**（服务端自动强制 `SameSite=None; Secure`）。
 4. **私网回调与服务头提权收口**：保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`（默认禁止 `X-Campus-Role: admin` 服务头提权）；仅在若依确实需要内网 Webhook 回调时设置 `TELO_ALLOW_PRIVATE_CALLBACKS=1`（仅开放 RFC1918 校内私网段，云元数据 `169.254.169.254`/`100.100.100.200` 与本机回环永远硬拦截，且禁用重定向）。
 5. **外部 WeKnora 历史库隔离**：将所有不希望被 Telo-Campus 展示或删改的外部 WeKnora 知识库 UUID 配入 `TELO_PROTECTED_EXTERNAL_KB_IDS`（逗号分隔，大小写不敏感）。
 
@@ -149,12 +149,26 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 > 1. `exp` 为**强制有限正数时间戳**，缺少或过期均会被拒绝；`/api/auth/campus-sso/exchange` 为**单次消费防重放**，同一令牌二次使用返回 `401`，每次打开 iframe 请实时签发新令牌。
 > 2. 前端在发起换票网络请求**之前**就会同步执行 `history.replaceState` 从地址栏剥离 `campusToken`，并强制 `Referrer-Policy: no-referrer`，同时隐藏左侧导航栏进入无边框治理视图；换票失败会明确报错而绝不静默回落旧会话。
 > 3. 已禁用通过业务 API URL 携带 `?campusToken=` 直连，请统一使用 `/exchange` Cookie 或服务端受信任 Header。
+> 4. **跨站 HTTPS iframe 必配 `TELO_COOKIE_SAMESITE=none`**：若依与 Telo-Campus 跨站部署时必须在 `.env` 配置 `TELO_COOKIE_SAMESITE=none`（自动强制 `SameSite=None; Secure`），并在若依父页面监听 `telo:auth-expired` 事件自动重新签发一次性 `campusToken`：
+>
+> ```javascript
+> window.addEventListener('message', async (event) => {
+>   if (event.origin !== 'https://telo.campus.edu.cn') return;
+>   if (event.data?.source === 'telo-campus' && event.data?.type === 'telo:auth-expired') {
+>     const res = await fetch('/prod-api/campus/telo/sso-embed-url', { credentials: 'include' });
+>     if (res.ok) {
+>       const { embedUrl } = await res.json();
+>       document.getElementById('telo-admin-iframe').src = embedUrl;
+>     }
+>   }
+> });
+> ```
 
 ### 2. 若依后端调用 `/api/v1/tasks` 与 Webhook 验签注意事项
 - 中文姓名、院系名、专业名**必须使用 `URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")`** 放入 HTTP Header（`X-Campus-Display-Name`、`X-Campus-Dept-Name`、`X-Campus-Major-Name`），否则 HTTP 协议层会拒绝非 ASCII 请求头（`TeloCampusTaskClient.java` 已内置处理）。
 - `X-Campus-Role: admin` / `X-Campus-Org-Role: campus_admin` 默认禁止经服务间 Header 提权（防横向失陷提权），请使用管理员 SSO 令牌或在治理后台授予管理员角色；院系管理员可通过 `X-Campus-Org-Role: dept_admin` 或后台组织绑定后调用 `GET /api/v1/tasks?scope=dept` 查询本院系任务。
 - 接收全终态/暂停态 Webhook 回调（`campus.task.finished` / `failed` / `timed_out` / `cancelled` / `waiting_clarification` / `waiting_approval`）时，请直接使用原始 HTTP Body 字节调用 `TeloWebhookVerifier.verify(...)` 校验 `X-Telo-Signature` 与 `X-Telo-Timestamp`，并按 `X-Telo-Delivery-Id` 做幂等去重。
-- 若若依通过 iframe 嵌入 Telo-Campus，请配置 `TELO_FRAME_ANCESTORS=https://<若依域名>` 与 `TELO_ALLOWED_ORIGINS=https://<若依域名>`，并确保同主域 HTTPS 或 Nginx 同源反代，避免第三方 Cookie 拦截。
+- 若若依通过跨站 HTTPS `<iframe>` 嵌入 Telo-Campus，请务必配置 `TELO_FRAME_ANCESTORS=https://<若依域名>`、`TELO_ALLOWED_ORIGINS=https://<若依域名>` 与 `TELO_COOKIE_SAMESITE=none`（服务端自动强制 `SameSite=None; Secure`），同时建议在若依父页面监听 `telo:auth-expired` 消息以便票据失效时自动刷新。
 
 ---
 
@@ -167,7 +181,7 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 | `smoke:campus` 或 SSO 返回 `401 Unauthorized` | ① 密钥仍为 `replace_with_*` 等占位串或长度 `< 16` 被服务端自动拒用；② 客户端与服务端密钥不一致；③ `campusToken` 已过期或被二次重放 | 替换为 32+ 位高熵随机密钥并核对两端无空格换行；每次 iframe 嵌入须签发全新一次性 `campusToken` 并核对 NTP 时钟 |
 | 服务头传 `X-Campus-Role: admin` 但实际账号仍是 `teacher` | C1 红队加固默认禁止经服务头提权（`TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`） | 正常安全策略；管理员入口请走管理员 SSO 令牌或在后台配置，确需放开时显式设置 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` |
 | 生产/MySQL 启动日志出现 `默认弱口令 admin123` 安全告警 | 首次空库初始化未配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（或配置过短/占位串），或库内 `admin` 仍在使用 `admin123` | 在 `.env` 配置 ≥8 位高熵 `TELO_INITIAL_ADMIN_PASSWORD`（首次空库生效），已初始化环境请立即登录管理后台修改 `admin` 密码 |
-| 若依 iframe 被浏览器拦截或停在登录页 | ① 未配置 `TELO_FRAME_ANCESTORS` 被 CSP `frame-ancestors 'self'` 拦住；② 跨站第三方 Cookie 被拦 | 在 `.env` 配置 `TELO_FRAME_ANCESTORS` 与 `TELO_ALLOWED_ORIGINS`，建议用 Nginx 将 Telo-Campus 反代到若依同源子路径或同主域 HTTPS |
+| 若依 iframe 被浏览器拦截、停在登录页或出现 401 死循环 | ① 未配置 `TELO_FRAME_ANCESTORS` 被 CSP `frame-ancestors 'self'` 拦住；② 跨站 HTTPS iframe 未设 `TELO_COOKIE_SAMESITE=none`，导致默认 `SameSite=Lax` Cookie 被浏览器拦截 | 在 `.env` 配置 `TELO_FRAME_ANCESTORS`、`TELO_ALLOWED_ORIGINS` 与 `TELO_COOKIE_SAMESITE=none`（跨站 HTTPS 必配），确保经 HTTPS 反代访问并在父页面监听 `telo:auth-expired` 自动重新换票 |
 | 提交 `/api/v1/tasks` 或对话返回 `429 Too Many Requests` | 命中全校 / 院系 / 专业 / 个人 Token 额度池上限（含并发在途预占 `token_quota_reservations`） | 到「高校治理中心 → 额度池与消费账本」查看当前周期用量、消费明细并调整策略上限 |
 | 教师看不到某项技能（如 `campus-bk-research`） | 管理员在「资产统一分发」将该技能限定给了其他院系或专业 | 核对教师所属院系/专业归属与「资产统一分发」授权范围 |
 | 回调若依内网 `callbackUrl` 返回 `400` 被拒 | 未开启 `TELO_ALLOW_PRIVATE_CALLBACKS=1`，或回调地址指向被永久硬拦截的本机回环（`127.0.0.1`）/云元数据（`169.254.169.254`） | 校内 RFC1918 私网回调（`10.x`/`172.16.x`/`192.168.x`）请设 `TELO_ALLOW_PRIVATE_CALLBACKS=1`；禁止回调回环与云元数据且禁用 302 跳转 |

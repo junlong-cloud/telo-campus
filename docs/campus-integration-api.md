@@ -43,6 +43,7 @@ TELO_CAMPUS_ALLOW_HEADER_ADMIN=0      # 默认禁止 X-Campus-Role: admin 服务
 TELO_ALLOWED_ORIGINS=https://ruoyi.campus.edu.cn
 TELO_FRAME_ANCESTORS=https://ruoyi.campus.edu.cn
 TELO_COOKIE_SECURE=1
+TELO_COOKIE_SAMESITE=none             # 跨站 HTTPS iframe 嵌入若依必配 none（自动强制 Secure）；同站或本地 HTTP 开发保持默认 lax
 
 # 开放任务回调与并发预占配置
 TELO_ALLOW_PRIVATE_CALLBACKS=1        # 仅放行 RFC1918 校内网段；云元数据与本机回环永久硬拦截，Webhook 禁重定向
@@ -94,10 +95,31 @@ TELO_PROTECTED_EXTERNAL_KB_IDS=       # 逗号分隔，大小写不敏感
 ```text
 https://<telo-campus-host>/?embed=campus-admin&campusToken=<一次性campusToken>
 ```
-安全行为规范：
+安全行为规范与跨站 HTTPS iframe 必配项：
+- **跨站 HTTPS iframe 必配 `TELO_COOKIE_SAMESITE=none`**：若若依管理后台与 Telo-Campus 不在同一站点（如 `https://ruoyi.school.edu.cn` 嵌入 `https://telo.school.edu.cn`），必须在 Telo-Campus 服务端配置 `TELO_COOKIE_SAMESITE=none`（同时配齐 `TELO_FRAME_ANCESTORS`、`TELO_ALLOWED_ORIGINS` 并确保经 HTTPS 反向代理访问）；服务端会自动强制附加 `SameSite=None; Secure`，且登录、SSO 换票与登出清除均保持完全一致的 Cookie 属性，彻底避免浏览器丢弃跨站 `SameSite=Lax` Cookie 引发 401 死循环；
 - 前端在发起换票前**同步**通过 `history.replaceState` 剥离 URL 中的 `campusToken`，避免泄露至 Referer 或浏览器历史；
-- 服务端 `POST /api/auth/campus-sso/exchange` 校验 `exp`/`nbf`/`HS256` 签名后，**单次消费该令牌**（同一令牌或相同 `jti` 二次重放立即返回 `401`），签发 `HttpOnly`（HTTPS 下自动带 `Secure`）会话 Cookie；
-- 业务接口已禁用 URL 查询参数 `?campusToken=` 直连鉴权；嵌入页需在 `.env` 配置 `TELO_FRAME_ANCESTORS` 放行若依父域名。
+- 服务端 `POST /api/auth/campus-sso/exchange` 校验 `exp`/`nbf`/`HS256` 签名后，**单次消费该令牌**（同一令牌或相同 `jti` 二次重放立即返回 `401`），签发 `HttpOnly` 会话 Cookie；
+- 业务接口已禁用 URL 查询参数 `?campusToken=` 直连鉴权；嵌入页需在 `.env` 配置 `TELO_FRAME_ANCESTORS` 放行若依父域名；
+- **父窗口监听 `telo:auth-expired` 自动刷新票据**：当嵌入态下 SSO 换票失败、跨站 Cookie 被拦截或会话中途 401 过期时，Telo-Campus 嵌入页会安全向父窗口发送 `postMessage({ type: 'telo:auth-expired', source: 'telo-campus', reason }, targetOrigin)`（载荷绝不携带任何 Token/密钥），同时在嵌入区展示重登引导卡片。若依前端父页面推荐监听示例：
+
+```javascript
+const TELO_ORIGIN = 'https://telo.campus.edu.cn';
+const iframeEl = document.getElementById('telo-admin-iframe');
+
+window.addEventListener('message', async (event) => {
+  if (event.origin !== TELO_ORIGIN) return;
+  const data = event.data;
+  if (!data || data.source !== 'telo-campus' || data.type !== 'telo:auth-expired') return;
+
+  // 调用若依后端实时重新签发一次性 campusToken 并刷新 iframe（禁止复用旧票据）
+  const resp = await fetch('/prod-api/campus/telo/sso-embed-url', { credentials: 'include' });
+  if (!resp.ok) return;
+  const { embedUrl } = await resp.json();
+  if (iframeEl && embedUrl) {
+    iframeEl.src = embedUrl;
+  }
+});
+```
 
 ---
 

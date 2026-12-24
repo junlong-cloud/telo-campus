@@ -181,6 +181,34 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   }
 }
 
+type UnauthorizedListener = (info: { url: string; status: number }) => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorizedApiResponse(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorizedIfSessionEndpoint(url: string, status: number): void {
+  if (status !== 401) return;
+  if (
+    url.includes('/api/auth/login') ||
+    url.includes('/api/auth/register') ||
+    url.includes('/api/auth/campus-sso/exchange')
+  ) {
+    return;
+  }
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener({ url, status });
+    } catch {
+      // ignore listener error
+    }
+  }
+}
+
 async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -192,6 +220,7 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     credentials: 'include'
   });
   if (!res.ok) {
+    notifyUnauthorizedIfSessionEndpoint(url, res.status);
     throw await parseErrorResponse(res);
   }
   return (await res.json()) as T;

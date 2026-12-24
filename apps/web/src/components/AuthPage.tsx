@@ -8,9 +8,10 @@ import { TeloLogo } from './BotAvatar';
 interface AuthPageProps {
   authModes: AuthMeResponse['authModes'];
   onAuthenticated: (user: UserDTO) => void;
+  embedBanner?: React.ReactNode;
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ authModes, onAuthenticated }) => {
+export const AuthPage: React.FC<AuthPageProps> = ({ authModes, onAuthenticated, embedBanner }) => {
   const [tab, setTab] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -75,6 +76,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ authModes, onAuthenticated }
 
   return (
     <div className="auth-page">
+      {embedBanner}
       <div className="auth-card">
         <div className="auth-brand">
           <div
