@@ -11,7 +11,7 @@ description: 审查代码改动（本地 git 分支、未提交改动、提交�
 ## 1. 拿到完整上下文
 
 - 确认代码位置（先看项目关联目录与岗位备忘；没有就问一句并记进备忘）。
-- 桌面端可用 `run_local_command` 只读查看：`git status`、`git diff`、`git diff --staged`、`git log -n 10 --oneline`、`git show <提交>`。
+- 可用 `run_local_command`（仅桌面端可用；Web 服务端改用 `run_project_script` 或由用户在终端执行）只读查看：`git status`、`git diff`、`git diff --staged`、`git log -n 10 --oneline`、`git show <提交>`。
 - 只看 diff 不够：把改动调用到的函数、上下游调用方、配置与测试一起打开读完。
 - 先用 1–2 句话复述意图：「这次是为了 X，做法是 Y，动了 A/B/C」。如果改动里夹杂无关代码，本身就是一条意见。
 
@@ -24,7 +24,7 @@ description: 审查代码改动（本地 git 分支、未提交改动、提交�
 | **性能与资源** | 循环查库/调接口（N+1）；无上限查询或大文件整读进内存；定时器/连接/文件句柄未释放 |
 | **兼容与维护** | 改了接口、表结构或配置格式，旧数据和旧客户端能不能平滑兼容；行为改了，测试和文档有没有同步更新 |
 
-- 能跑就实跑：用 `run_local_command` 或 `run_project_script` 跑项目的 typecheck、lint、测试或复现脚本；跑出来的标「已验证」，没跑的标「推断」。
+- 能跑就实跑：用 `run_local_command`（仅桌面端可用；Web 服务端改用 `run_project_script` 或由用户在终端执行）或 `run_project_script` 跑项目的 typecheck、lint、测试或复现脚本；跑出来的标「已验证」，没跑的标「推断」。
 
 ## 3. 分级与交付格式
 

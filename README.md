@@ -13,7 +13,7 @@ Telo-Campus 是从 Telo 个人桌面版演进而来的**高校校级垂域智能
 2. **MySQL 8.0 / 达梦兼容生产库与全异步仓储**：
    - `apps/server/src/db/schema.mysql.sql` 覆盖全库 **39 张表**（含 `tenants`、`token_quota_reservations`、`delegation_steps`、`sso_consumed_tokens` 等核心表与校级治理表），实测 MySQL 8.0 两轮幂等建表 **0 告警**（`npm run db:init-mysql -- --verify-idempotent`）。
    - `apps/server/src/db/campus-mysql-repo.ts` 落地全异步 `CampusMysqlRepository` 仓储层，结合 `token_quota_reservations` + `SELECT ... FOR UPDATE` 行锁实现并发配额防超发预占、幂等结算与异常释放；`mysql-adapter.ts` 支持 `MYSQL_SSL`、`caching_sha2_password` 公钥获取、有界镜像重试队列、后台探活重连与零 Warning 1287 参数化 upsert。
-   - 提供管理员诊断接口 `GET /api/admin/campus/db-health`（支持 `?reconcile=1&repair=1` 自动核对并补齐 SQLite ↔ MySQL 差异）；未配置 MySQL 时默认 SQLite 零配置本地开发模式。
+   - 提供管理员诊断接口 `GET /api/admin/campus/db-health`（支持 `?reconcile=1&repair=1` 对 **18 张核心表**自动核对并补齐 SQLite ↔ MySQL 差异）；未配置 MySQL 时默认 SQLite 零配置本地开发模式。
 3. **32+1 项红队安全加固（多租户零越权上线门禁）**：
    - 完整闭环 33 项红队审计发现（详见 [docs/reviews/redteam-audit-20261224.md](docs/reviews/redteam-audit-20261224.md)）：
      - 跨院系/专业/项目/连接器/Bot 全链路权限与 IDOR 防护，个人记忆（`user_memories`）与 Bot 个人备忘（`bot_notes`）严格按 `tenant_id + user_id` 私有隔离；
@@ -39,7 +39,7 @@ npm run dev
 ### 方式 2：生产容器一键编排（Telo-Campus + MySQL 8.0）
 
 ```bash
-cp .env.example .env    # 务必替换数据库密码、TELO_INITIAL_ADMIN_PASSWORD、TELO_MASTER_KEY 与若依双密钥
+cp .env.example .env    # 务必替换数据库密码、TELO_INITIAL_ADMIN_PASSWORD、TELO_MASTER_KEY 与若依双密钥；跨站 HTTPS iframe 嵌入若依必配 TELO_COOKIE_SAMESITE=none
 docker compose up -d --build
 ```
 
@@ -47,7 +47,7 @@ docker compose up -d --build
 
 ```bash
 npm run db:init-mysql -- --verify-idempotent   # 连通校内 MySQL 并做两轮幂等建表（39 张表，0 告警）
-npm run smoke:campus                           # 3 分钟跑通若依头开户 -> 共享空间 -> /api/v1/tasks -> db-health -> SSO 防重放
+npm run smoke:campus                           # 3 分钟跑通若依头开户 -> 共享空间 -> /api/v1/tasks -> 18 表 db-health 对账 -> SSO 防重放
 ```
 
 默认访问地址：
@@ -69,6 +69,8 @@ npm run smoke:campus     # 7. 实机/联调环境若依全链路与 /api/admin/c
 
 ## 团队对接与审查文档
 
+- 工程架构、MySQL 39 表/18 表对账、配额与 WeKnora 熔断及 REST 路由总览：[docs/architecture.md](docs/architecture.md)
+- 高校生产部署手册（本机/Docker Compose/Nginx 跨站 HTTPS iframe/双卷运维）：[docs/deployment.md](docs/deployment.md)
 - 研发 5 分钟开箱联调、上线 5 步安全检查、Java 若依示例与排障指南：[docs/campus-dev-quickstart-and-troubleshooting.md](docs/campus-dev-quickstart-and-troubleshooting.md)
 - 若依后端、MySQL 39 表/异步仓储、SSO 令牌签发、任务级 API 与产教本体 MCP 接入规范：[docs/campus-integration-api.md](docs/campus-integration-api.md)
 - 红队安全盲审与 32+1 项加固闭环报告：[docs/reviews/redteam-audit-20261224.md](docs/reviews/redteam-audit-20261224.md)

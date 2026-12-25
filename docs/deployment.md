@@ -73,6 +73,7 @@ npm run start
 | `TELO_FRAME_ANCESTORS` | 空 | 允许 iframe 嵌入 Telo-Campus 的父源白名单（写入 CSP `frame-ancestors 'self' ...`，支持 `https://*.campus.edu.cn` 通配子域，自动剔除尾斜杠） |
 | `TELO_COOKIE_SECURE` | `0` | 设为 `1` 强制会话 Cookie 附带 `Secure`；为 `0` 时自动识别 HTTPS 与 `X-Forwarded-Proto: https` |
 | `TELO_COOKIE_SAMESITE` | `lax` | 会话 Cookie `SameSite` 属性：`lax`（同站/本地 HTTP）\| **`none`（跨站 HTTPS iframe 嵌入若依必配，服务端自动强制 `Secure`）** \| `strict` |
+| `TELO_TRUST_PROXY` | 空（关闭） | 可选 Express 反向代理信任设置；置于 Nginx/SLB 后可设为 `1` / `loopback` / `true`，确保 `req.secure` 与 `X-Forwarded-Proto` 准确生效 |
 
 ### 2.4 开放任务、SSRF 防护、配额、Office 质检与外部检索
 
@@ -87,7 +88,8 @@ npm run start
 | `DEEPSEEK_API_KEY` | 空 | 可选，预填充默认模型服务商密钥（DeepSeek 默认推荐 `deepseek-flash`） |
 | `WEKNORA_BASE_URL` / `WEKNORA_API_KEY` | 本机 `127.0.0.1:8080` / Docker `host.docker.internal:8080` | 可选，独立隔离租户的 WeKnora 文档检索服务地址与 API Key |
 | `TELO_PROTECTED_EXTERNAL_KB_IDS` | 空 | 禁止被 Telo-Campus 展示、检索或删改的外部 WeKnora 历史知识库 UUID（逗号分隔，大小写不敏感） |
-| `TELO_WEKNORA_CIRCUIT_BREAKER_MS` | `30000` | WeKnora 断网/超时/5xx 短路熔断窗口（毫秒；`0` 表示关闭熔断） |
+| `TELO_WEKNORA_CIRCUIT_BREAKER_MS` | `30000` | WeKnora 断网/超时/5xx 短路熔断窗口（毫秒；`0` 表示关闭熔断；支持 2-strike 主机熔断与单库 15s 隔离） |
+| `TELO_WEKNORA_SEARCH_TIMEOUT_MS` | `4500` | WeKnora 单次外部检索超时（毫秒，默认 `4500`，范围 `100–30000`） |
 
 > **双卷成对备份与重置红线**：生产数据持久化强依赖**成对配套**的两部分——MySQL `telo_campus` 业务库（`mysql_data` 卷）与宿主机 `TEACHCUB_DATA_DIR`（`./data`，含上传附件、`uploads/`、本地 SQLite `teachcub.db` 与 `.master-key`）。请建立每日同步定时备份并妥善保管 `TELO_MASTER_KEY`；**严禁单独清空或替换本地 SQLite `./data` 目录后继续连接旧 `mysql_data` 卷**（否则重新初始化 `admin` 与内置助手生成的随机主键 `id` 会与 MySQL 二级唯一索引冲突，导致 `db-health?reconcile=1` 永久 `inSync: false` 且 `repair=1` 无法自愈；如需重置环境必须双卷同步清空或成对恢复同一时间点备份）。
 

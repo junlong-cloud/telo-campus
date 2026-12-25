@@ -44,6 +44,7 @@ TELO_ALLOWED_ORIGINS=https://ruoyi.campus.edu.cn
 TELO_FRAME_ANCESTORS=https://ruoyi.campus.edu.cn   # 支持 https://*.campus.edu.cn 通配子域，自动剔除尾斜杠
 TELO_COOKIE_SECURE=1
 TELO_COOKIE_SAMESITE=none             # 跨站 HTTPS iframe 嵌入若依必配 none（自动强制 Secure）；同站或本地 HTTP 开发保持默认 lax
+TELO_TRUST_PROXY=                     # 可选 Express 反向代理信任设置（如 1 / loopback / true），留空默认关闭
 
 # 开放任务回调与并发预占配置
 TELO_ALLOW_PRIVATE_CALLBACKS=1        # 仅放行 RFC1918 校内网段；云元数据与本机回环永久硬拦截，Webhook 禁重定向
@@ -56,6 +57,7 @@ TELO_QUOTA_RESERVE_TOKENS=2000        # SQLite 默认 2000 / CampusMysqlReposito
 TELO_OFFICE_RENDERER_BIN=             # 留空自动探测 LibreOffice，无渲染器时 Layer A 零依赖质检正常运行
 TELO_PROTECTED_EXTERNAL_KB_IDS=       # 逗号分隔，大小写不敏感
 TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000 # WeKnora 检索断网/超时/5xx 短路熔断窗口（毫秒，默认 30000；设 0 关闭熔断）
+TELO_WEKNORA_SEARCH_TIMEOUT_MS=4500   # WeKnora 单次外部检索超时（毫秒，默认 4500，范围 100–30000）
 ```
 
 ### MySQL 8.0 / 达梦兼容架构与全异步仓储
@@ -80,7 +82,8 @@ TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000 # WeKnora 检索断网/超时/5xx 短路�
 | `X-Campus-User-Id` | 是 | 若依侧用户唯一 ID（优先按 `external_user_id` 匹配，阻断撞名接管本地 `admin`） |
 | `X-Campus-Username` | 否 | 登录名（默认同 User-Id；仅当目标账号 `auth_source='sso'` 时允许按用户名匹配） |
 | `X-Campus-Display-Name` | 否 | 姓名（中文必须 UTF-8 URL 编码，如 `encodeURIComponent('翟老师')`） |
-| `X-Campus-Role` | 否 | `teacher`（默认） / `student`；**`admin` 与 `X-Campus-Org-Role: campus_admin` 默认禁止经服务头提权**（需显式 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` 方可放开） |
+| `X-Campus-Role` | 否 | `teacher`（默认） / `student`；**`admin` 默认禁止经服务头提权**（需显式 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` 方可放开） |
+| `X-Campus-Org-Role` | 否 | 组织内角色：`member` / `dept_admin`（院系管理员，可查 `scope=dept` 任务） / `campus_admin`（**默认禁止经服务头提权**，须 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1`） |
 | `X-Campus-Dept-Code` / `X-Campus-Dept-Name` | 否 | 院系编码与名称（自动建院系并绑定成员；中文须 URL 编码） |
 | `X-Campus-Major-Code` / `X-Campus-Major-Name` | 否 | 专业代码与名称（如 `280402` / `服装工程技术`；中文须 URL 编码） |
 
@@ -90,7 +93,7 @@ TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000 # WeKnora 检索断网/超时/5xx 短路�
 
 若依后端使用 `TELO_CAMPUS_SSO_SECRET` 签发短期**一次性**令牌（必须包含有限正数 `exp`，强烈建议附带随机 `jti`）：
 
-1. 构造 JSON：`{"sub":"1001","username":"admin_campus","displayName":"教务处管理员","role":"admin","deptCode":"D00","deptName":"教务处","jti":"<UUID>","exp":1799999999}`
+1. 构造 JSON：`{"sub":"1001","username":"admin_campus","displayName":"教务处管理员","role":"admin","orgRole":"campus_admin","deptCode":"D00","deptName":"教务处","jti":"<UUID>","exp":1799999999}`
 2. `payload = base64url(json)`（禁止设置非 `HS256` 的 `alg` 字段）
 3. `sig = base64url(HMAC_SHA256(secret, payload))`
 4. `campusToken = "campus." + payload + "." + sig`
