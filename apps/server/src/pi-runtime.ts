@@ -72,7 +72,8 @@ import {
 import {
   assembleSurveyReport,
   parseTabularBuffer,
-  refillSurveyDataFromTables
+  refillSurveyDataFromTables,
+  runBundledSurveyChartRenderer
 } from './survey-report-assembler.js';
 import {
   formatDeliverableQaNotice,
@@ -4571,20 +4572,28 @@ export class PiRuntimeManager {
       });
     }
 
-    // V7 Campus Survey Report Deterministic Assembler + Stage 1.5 Empirical Refill Tool
+    // V7 Campus Survey Report Deterministic Assembler + Bundled Chart Renderer + Stage 1.5 Empirical Refill Tool
     if (projectId && allowTool('assemble_survey_report')) {
       tools.push({
         name: 'assemble_survey_report',
-        label: '调研终稿确定性拼装与问卷回填',
+        label: '调研终稿确定性拼装、一键出图与问卷回填',
         description:
-          '职业本科/高职专业调研专用确定性引擎：① mode="assemble"：只让强模型撰写正文（第一至四部分 .md），由程序直接从项目内已审定的 A1–C2 附件、evidence_sources.json 与标准问卷模板无损拼装附件 1–14 及原生 Word 页底脚注并可选一键导出 .docx（省约一半强模型耗时与 Token、零抄错）；② mode="refill_survey"：阶段 1.5 读取学校回收的企业/院校/毕业生问卷 .xlsx/.csv 自动实算样本量、回收率与分布占比，替换正文【待学校补充】并输出 4 张实证图表配置与刷新后的 .docx。',
+          '职业本科/高职专业调研专用确定性引擎：① mode="render_charts"：调用技能内置通用图表脚本，按项目内 JSON 配置（survey_charts_spec.json 或 survey_empirical_charts.json）一键生成 2× 高清防撞 PNG 数据图并登记入库；② mode="assemble"：只让强模型撰写正文 1–4 部分，由程序自动渲染配套图表（若提供 chartsSpecFileName）、直拼已审定附件 1–14 与 evidence_sources.json 页底脚注并可选一键导 .docx；③ mode="refill_survey"：阶段 1.5 解析回收问卷 .xlsx/.csv 自动实算替换【待学校补充】、自动渲染 4 张实证图并刷新 .docx。',
         parameters: {
           type: 'object',
           properties: {
             mode: {
               type: 'string',
-              enum: ['assemble', 'refill_survey'],
-              description: '执行模式：assemble（终稿拼装+脚注编译+可选导Word）或 refill_survey（阶段1.5一手问卷Excel/CSV回填统计与刷新）'
+              enum: ['assemble', 'refill_survey', 'render_charts'],
+              description: '执行模式：render_charts（一键生成PNG图表）、assemble（终稿拼装+可选出图+导Word）或 refill_survey（阶段1.5问卷回填+自动出实证图+刷新Word）'
+            },
+            chartsSpecFileName: {
+              type: 'string',
+              description: 'render_charts / assemble 模式可选：项目内图表数据配置 JSON 文件名（如 survey_charts_spec.json，支持 9 种通用图表及 survey_empirical_charts.json）'
+            },
+            autoRenderCharts: {
+              type: 'boolean',
+              description: 'refill_survey 模式可选：是否自动调用内置图表脚本将 4 组实证图数据渲染为 PNG（默认 true）'
             },
             mainBodyFileName: {
               type: 'string',
@@ -4641,7 +4650,9 @@ export class PiRuntimeManager {
         execute: async (
           _id,
           params: {
-            mode: 'assemble' | 'refill_survey';
+            mode: 'assemble' | 'refill_survey' | 'render_charts';
+            chartsSpecFileName?: string;
+            autoRenderCharts?: boolean;
             mainBodyFileName?: string;
             mainBodyMd?: string;
             evidenceSourcesFileName?: string;
@@ -4667,7 +4678,79 @@ export class PiRuntimeManager {
         ) => {
           try {
             const projectDir = getProjectWorkspaceDir(this.appDb, user.tenantId, projectId) || undefined;
+            const renderAndRegisterCharts = async (specFileName: string) => {
+              if (!projectDir) {
+                return { ok: false, rendered: [], notice: '项目目录未初始化，跳过出图。' };
+              }
+              const specFound = readProjectFileBufferByNameForUser(
+                this.appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                specFileName.trim()
+              );
+              if (!specFound) {
+                return { ok: false, rendered: [], notice: `未在项目中找到图表配置文件「${specFileName}」。` };
+              }
+              const absSpecPath = path.join(projectDir, specFound.file.name);
+              if (!fs.existsSync(absSpecPath)) {
+                fs.writeFileSync(absSpecPath, specFound.buffer);
+              }
+              const res = await runBundledSurveyChartRenderer({
+                repoRoot: this.appDb.repoRoot,
+                specJsonPath: absSpecPath,
+                outputDir: projectDir
+              });
+              if (!res.ok) {
+                return { ok: false, rendered: [], notice: `图表自动渲染未完成（${res.error || '未知原因'}）` };
+              }
+              for (const item of res.rendered) {
+                const absPng = path.join(projectDir, item.fileName);
+                if (!fs.existsSync(absPng)) continue;
+                const pngBuf = fs.readFileSync(absPng);
+                const savedPng = upsertProjectFileForUser(
+                  this.appDb,
+                  user.tenantId,
+                  user.id,
+                  projectId,
+                  item.fileName,
+                  pngBuf,
+                  undefined,
+                  `${bot?.name || 'Telo'} 内置技能脚本生成调研图表`,
+                  artifactSourceMeta
+                );
+                upsertAttachment({
+                  fileId: savedPng.id,
+                  projectId,
+                  name: savedPng.name,
+                  ext: savedPng.ext,
+                  sizeBytes: savedPng.sizeBytes
+                });
+              }
+              return {
+                ok: true,
+                rendered: res.rendered,
+                notice: `已调用技能内置图表脚本自动生成 ${res.rendered.length} 张高清 PNG 图表（${res.rendered.map((r) => r.fileName).join('、')}）。`
+              };
+            };
+
+            if (params.mode === 'render_charts') {
+              const specName = (params.chartsSpecFileName || 'survey_charts_spec.json').trim();
+              const chartOutcome = await renderAndRegisterCharts(specName);
+              emit('project_files_changed', { projectId });
+              return {
+                content: [{ type: 'text', text: chartOutcome.notice }],
+                details: { rendered: chartOutcome.rendered, ok: chartOutcome.ok },
+                isError: !chartOutcome.ok
+              };
+            }
+
             if (params.mode === 'assemble') {
+              let chartsLine = '';
+              if (params.chartsSpecFileName && params.chartsSpecFileName.trim()) {
+                const chartOutcome = await renderAndRegisterCharts(params.chartsSpecFileName.trim());
+                chartsLine = `\n- 配套图表渲染：${chartOutcome.notice}`;
+              }
               let mainBody = params.mainBodyMd || '';
               if (params.mainBodyFileName && params.mainBodyFileName.trim()) {
                 const foundMain = readProjectFileBufferByNameForUser(
@@ -4818,7 +4901,7 @@ export class PiRuntimeManager {
                     type: 'text',
                     text: [
                       `已完成调研报告确定性拼装并落盘「${savedMd.name}」（总计 ${assembled.stats.totalChars} 字：正文 ${assembled.stats.mainBodyChars} 字 + 程序直拼 14 附件与脚注 ${assembled.stats.appendicesChars + assembled.stats.footnotesChars} 字，节省强模型输出约 ${assembled.stats.strongModelOutputSavedPct}%）。`,
-                      `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${docxLine}`,
+                      `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${chartsLine}${docxLine}`,
                       gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 AI 元话术、0 待联网）。'
                     ].join('\n')
                   }
@@ -4897,6 +4980,12 @@ export class PiRuntimeManager {
             upsertAttachment({ fileId: savedStats.id, projectId, name: savedStats.name, ext: savedStats.ext, sizeBytes: savedStats.sizeBytes });
             upsertAttachment({ fileId: savedCharts.id, projectId, name: savedCharts.name, ext: savedCharts.ext, sizeBytes: savedCharts.sizeBytes });
 
+            let empChartNotice = '';
+            if (params.autoRenderCharts !== false && refilled.chartSpecs.length > 0) {
+              const empOutcome = await renderAndRegisterCharts('survey_empirical_charts.json');
+              empChartNotice = `\n- 问卷实证图表：${empOutcome.notice}`;
+            }
+
             let docxLine = '';
             if (params.exportDocxFileName && params.exportDocxFileName.trim()) {
               const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
@@ -4935,7 +5024,7 @@ export class PiRuntimeManager {
               content: [
                 {
                   type: 'text',
-                  text: `已完成阶段 1.5 问卷实测回填：自动替换 ${refilled.replacedGapCount} 处问卷类【待学校补充】（仍保留 ${refilled.remainingGapCount} 处非问卷类校内缺口），落盘「${savedMd.name}」「survey_empirical_stats.json」及「survey_empirical_charts.json」（含 ${refilled.chartSpecs.length} 组实证图数据，可直接出图嵌入）。${docxLine}`
+                  text: `已完成阶段 1.5 问卷实测回填：自动替换 ${refilled.replacedGapCount} 处问卷类【待学校补充】（仍保留 ${refilled.remainingGapCount} 处非问卷类校内缺口），落盘「${savedMd.name}」「survey_empirical_stats.json」及「survey_empirical_charts.json」（含 ${refilled.chartSpecs.length} 组实证图数据）。${empChartNotice}${docxLine}`
                 }
               ],
               details: {
@@ -6379,7 +6468,11 @@ export class PiRuntimeManager {
       rename_project_file: `重命名文件「${String(argObj.oldName || '')}」→「${String(argObj.newName || '')}」`,
       export_office_document: `导出成品文档${fileLabel}`,
       assemble_survey_report:
-        argObj.mode === 'refill_survey' ? `回填问卷实测数据并刷新报告${fileLabel}` : `确定性拼装调研终稿与 14 附件${fileLabel}`,
+        argObj.mode === 'refill_survey'
+          ? `回填问卷实测数据并刷新报告${fileLabel}`
+          : argObj.mode === 'render_charts'
+            ? `调用内置脚本一键生成调研图表${fileLabel}`
+            : `确定性拼装调研终稿与 14 附件${fileLabel}`,
       create_pptx_deck: `制作可编辑 PPT${fileLabel}`,
       edit_pptx_deck: `局部修改 PPT${fileLabel}`,
       patch_docx_section: `局部修改 Word${fileLabel}`,
@@ -7245,7 +7338,9 @@ export class PiRuntimeManager {
           assemble_survey_report:
             argObj.mode === 'refill_survey'
               ? `回填一手问卷并刷新 ${String(argObj.outputMdFileName || argObj.reportFileName || '调研报告')}`
-              : `确定性拼装调研报告与 14 附件 ${String(argObj.exportDocxFileName || argObj.outputMdFileName || '')}`,
+              : argObj.mode === 'render_charts'
+                ? `一键绘制调研图表 ${String(argObj.chartsSpecFileName || 'survey_charts_spec.json')}`
+                : `确定性拼装调研报告与 14 附件 ${String(argObj.exportDocxFileName || argObj.outputMdFileName || '')}`,
           create_pptx_deck: `制作 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           read_pptx_deck: `读取 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           edit_pptx_deck: `局部修改 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,

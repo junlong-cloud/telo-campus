@@ -1,4 +1,11 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import * as XLSX from 'xlsx';
+import { detectPythonRuntime } from './project-sandbox.js';
+
+const execFileAsync = promisify(execFile);
 
 // ============================================================================
 // Vocational-Bachelor Survey Report Deterministic Assembler & Empirical Refill
@@ -1067,4 +1074,101 @@ export function refillSurveyDataFromTables(input: RefillSurveyInput): RefillSurv
     replacedGapCount,
     remainingGapCount
   };
+}
+
+// ============================================================================
+// Bundled Skill Chart Renderer Bridge (assets/skills/campus-bk-research/scripts/render_survey_charts.py)
+// ============================================================================
+
+export interface RenderedSurveyChartItem {
+  fileName: string;
+  chartType: string;
+  sizeBytes: number;
+}
+
+export interface RunSurveyChartRendererResult {
+  ok: boolean;
+  rendered: RenderedSurveyChartItem[];
+  fontUsed?: string;
+  scriptPath: string;
+  error?: string;
+}
+
+export async function runBundledSurveyChartRenderer(opts: {
+  repoRoot: string;
+  specJsonPath: string;
+  outputDir: string;
+  timeoutMs?: number;
+}): Promise<RunSurveyChartRendererResult> {
+  const scriptPath = path.join(
+    opts.repoRoot,
+    'assets',
+    'skills',
+    'campus-bk-research',
+    'scripts',
+    'render_survey_charts.py'
+  );
+  if (!fs.existsSync(scriptPath)) {
+    return {
+      ok: false,
+      rendered: [],
+      scriptPath,
+      error: `未找到内置图表生成脚本：${scriptPath}`
+    };
+  }
+  const py = detectPythonRuntime();
+  if (!py) {
+    return {
+      ok: false,
+      rendered: [],
+      scriptPath,
+      error: '当前运行环境未检测到可用的 Python 解释器，已跳过自动出图（可稍后用纯 Node 或安装 Python + Pillow 后渲染）。'
+    };
+  }
+
+  const cleanEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH || '',
+    SYSTEMROOT: process.env.SYSTEMROOT || '',
+    WINDIR: process.env.WINDIR || '',
+    TEMP: process.env.TEMP || '',
+    TMP: process.env.TMP || '',
+    HOME: process.env.HOME || process.env.USERPROFILE || '',
+    USERPROFILE: process.env.USERPROFILE || '',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1'
+  };
+
+  try {
+    const { stdout } = await execFileAsync(
+      py.bin,
+      [...py.baseArgs, scriptPath, opts.specJsonPath, opts.outputDir],
+      {
+        cwd: opts.outputDir,
+        env: cleanEnv,
+        timeout: opts.timeoutMs ?? 45_000,
+        maxBuffer: 2 * 1024 * 1024
+      }
+    );
+    const trimmed = String(stdout || '').trim();
+    const lastLine = trimmed.split(/\r?\n/).reverse().find((l) => l.trim().startsWith('{')) || trimmed;
+    const parsed = JSON.parse(lastLine) as {
+      ok?: boolean;
+      rendered?: RenderedSurveyChartItem[];
+      fontUsed?: string;
+    };
+    return {
+      ok: Boolean(parsed.ok),
+      rendered: Array.isArray(parsed.rendered) ? parsed.rendered : [],
+      fontUsed: parsed.fontUsed,
+      scriptPath
+    };
+  } catch (err: any) {
+    const stderr = String(err?.stderr || err?.message || '图表渲染执行失败').trim();
+    return {
+      ok: false,
+      rendered: [],
+      scriptPath,
+      error: stderr.slice(0, 600)
+    };
+  }
 }

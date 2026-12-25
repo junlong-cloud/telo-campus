@@ -47,7 +47,7 @@ import {
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
-const BUILTIN_PROMPT_VERSION = 22;
+const BUILTIN_PROMPT_VERSION = 23;
 
 export interface BotRow {
   id: string;
@@ -223,7 +223,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '商业与教务数据分析师：负责 Excel/CSV 数据体检、清洗对账、口径核查、多维统计与带真公式的多表 .xlsx 交付。',
     requiredPremises: '原始数据表与关键统计口径；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '全部合计、占比、均值与差异均经 run_project_script（exceljs/xlsx）实算核平，输出带真实公式的多表 .xlsx 并附直击重点的事实结论。',
-    backgroundNotes: '品味：先给 3 句业务结论与 Top 异常，再交付分层清晰的多 Sheet 工作簿（汇总看板/清洗明细/异常清单），绝不覆盖原文件；在专业调研场景中，善用 run_project_script 完成 OSTA 编码校验、国标量化对比统计，并按需生成基于真实标准/数据的清晰 PNG 统计图供 Word 嵌入。\n底线：严禁心算汇总或编造行业均值与问卷样本数，公式与回读核平必须零报错。',
+    backgroundNotes: '品味：先给 3 句业务结论与 Top 异常，再交付分层清晰的多 Sheet 工作簿（汇总看板/清洗明细/异常清单），绝不覆盖原文件；在专业调研场景中，善用 run_project_script 完成 OSTA 编码校验与国标量化对比统计，并按 campus-bk-research 的 04-可视化图表配置规范 输出 survey_charts_spec.json 调 assemble_survey_report(mode="render_charts") 一键调用内置脚本生成高清防撞 PNG 统计图供 Word 嵌入。\n底线：严禁心算汇总或编造行业均值与问卷样本数，公式与回读核平必须零报错。',
     workflowHint: '脚本体检源表 → 算平指标并写出真公式多表 .xlsx → 回读核验并输出结论。',
     allowedDelegateSlugs: [],
     skillIds: ['campus-bk-research', 'xlsx', 'data-analysis-sop', 'data-check', 'data-sql', 'to-questionnaire', 'verification-before-completion'],

@@ -16,6 +16,7 @@ import {
   assembleSurveyReport,
   parseTabularBuffer,
   refillSurveyDataFromTables,
+  runBundledSurveyChartRenderer,
   type EvidenceSourceItem
 } from './survey-report-assembler.js';
 
@@ -353,6 +354,7 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
               arguments: {
                 mode: 'assemble',
                 mainBodyFileName: '报告正文_1至4部分.md',
+                chartsSpecFileName: 'survey_charts_spec.json',
                 majorCode: '260102',
                 majorName: '智能制造工程技术',
                 outputMdFileName: '智能制造调研终稿.md',
@@ -465,6 +467,9 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
         '企业调研回收情况【待学校补充：企业问卷回收统计】；师资【待学校补充：人事处花名册】。',
         '# 第三部分 调研分析',
         '高职专科与职业本科区分，对接职业分类大典 6-31-07-03S。',
+        '',
+        '![图3-1-1 智能制造三类层次能力定位[^1]](chart_demo_radar.png)',
+        '',
         '# 第四部分 调研结论与人才培养转化路径',
         '提出模块化课程建议。'
       ].join('\n')
@@ -476,6 +481,30 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
     seed(
       'A2-国家与区域产教政策清单.md',
       '## 附件 1：相关政策文件与国家标准明细表\n\n| 序号 | 政策 | 网址 |\n| :-: | :--- | :--- |\n| 1 | 2025教学标准 | https://www.moe.gov.cn/ |'
+    );
+    seed(
+      'survey_charts_spec.json',
+      JSON.stringify({
+        charts: [
+          {
+            id: 'chart_demo_radar',
+            fileName: 'chart_demo_radar.png',
+            chartType: 'radar_7dim',
+            title: '智能制造工程技术三类层次 7 维能力定位',
+            subtitle: '测试内置技能图表脚本一键渲染并嵌入 Word',
+            series: [
+              { name: '应用型本科', values: [4.6, 4.2, 4.8, 3.8, 3.0, 4.2, 4.4], color: 'gold' },
+              { name: '职业本科', values: [4.3, 4.6, 4.1, 4.9, 4.8, 4.4, 4.5], color: 'blue', highlight: true },
+              { name: '高职专科', values: [2.6, 2.8, 2.0, 3.1, 4.4, 3.0, 2.6], color: 'teal' }
+            ],
+            cards: [
+              { title: '职业本科', color: 'blue', highlight: true, desc: '• 数智工具与现场实操双高峰' },
+              { title: '高职专科', color: 'teal', desc: '• 偏常规设备操作与基层执行' },
+              { title: '应用型本科', color: 'gold', desc: '• 偏学科机理建模与科研分析' }
+            ]
+          }
+        ]
+      })
     );
     seed(
       '企业问卷回收.xlsx',
@@ -508,12 +537,15 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
 
     const files = listProjectFilesForUser(bundle.appDb, user.tenantId, user.id, proj.id).map((f) => f.name);
     for (const expected of [
+      'chart_demo_radar.png',
       '智能制造调研终稿.md',
       '智能制造调研终稿.docx',
       '智能制造调研终稿_回填版.md',
       '智能制造调研终稿_回填版.docx',
       'survey_empirical_stats.json',
       'survey_empirical_charts.json',
+      'chart_emp_1_digital_stage.png',
+      'chart_emp_2_scarce_posts.png',
       '零拷贝直出.docx'
     ]) {
       assert.ok(files.includes(expected), `expected output file ${expected} in project, got ${files.join(', ')}`);
@@ -549,8 +581,9 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
     const z = readZipArchive(zeroCopyDocx);
     assert.ok(z.has('word/footnotes.xml'), 'zero-copy exported docx must contain native word/footnotes.xml');
     const audit = auditSurveyDocxBuffer(zeroCopyDocx, refilledMd);
-    assert.equal(audit.footnoteRefCount, 1);
-    assert.equal(audit.footnoteDefCount, 1);
+    assert.equal(audit.embeddedMediaCount, 1, 'bundled skill chart PNG must embed cleanly into Word');
+    assert.equal(audit.footnoteRefCount, 2);
+    assert.equal(audit.footnoteDefCount, 2);
     assert.equal(audit.appendixCount, 14);
     assert.equal(audit.rawMarkdownLeakCount, 0);
   } finally {
@@ -560,5 +593,118 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
     await new Promise<void>((resolve) => mockLlm.close(() => resolve()));
     bundle.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('V7 bundled skill script render_survey_charts.py: renders all 9 universal chart types to valid anti-aliased PNGs', async () => {
+  const repoRoot = path.resolve(process.cwd(), '..', '..');
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v7-allcharts-'));
+  try {
+    const specPath = path.join(tmpOut, 'all_9_charts.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        charts: [
+          {
+            id: 'c1',
+            chartType: 'diverging_bar',
+            title: '装备制造业运行分化',
+            items: [
+              { label: '出口增速', value: 7.4, color: 'teal' },
+              { label: '固定资产投资', value: -4.2, color: 'coral' }
+            ]
+          },
+          {
+            id: 'c2',
+            chartType: 'dual_panel_bar',
+            title: '国家与省域政策量化目标',
+            panels: [
+              { title: '国家2027', items: [{ label: '场景', value: 500, color: 'navy' }, { label: '标杆', value: 1000, color: 'blue' }] },
+              { title: '省域2030', items: [{ label: '单项冠军', value: 80, color: 'teal' }, { label: '专精特新', value: 500, color: 'gold' }] }
+            ]
+          },
+          {
+            id: 'c3',
+            chartType: 'stacked_hours',
+            title: '参考学时结构对比',
+            items: [
+              { label: '高职专科', practice: 1400, theory: 1400, practicePct: 50 },
+              { label: '职业本科', practice: 2160, theory: 1440, practicePct: 60 }
+            ]
+          },
+          {
+            id: 'c4',
+            chartType: 'horizontal_threshold',
+            title: '职业本科量化硬门槛',
+            legends: [{ label: '学时红线', color: 'teal' }, { label: '师资门槛', color: 'blue' }],
+            items: [{ label: '实践学时占比', value: 60, color: 'teal' }, { label: '双师占比', value: 50, color: 'blue' }]
+          },
+          {
+            id: 'c5',
+            chartType: 'vertical_bar',
+            title: '实训室面积配置',
+            unit: '㎡',
+            items: [{ label: '智能产线室', value: 180, color: 'navy' }, { label: '数字孪生室', value: 120, color: 'blue' }]
+          },
+          {
+            id: 'c6',
+            chartType: 'cluster_dashboard',
+            title: '省市产业集群格局',
+            kpis: [
+              { value: '2,909 家', title: '全省规上企业', sub: '数字化 >90%', color: 'navy' },
+              { value: '547 家', title: '本市规上企业', sub: '占全省 18.8%', color: 'blue' }
+            ],
+            leftBars: [{ label: '数字化覆盖率', pct: 90, valueLabel: '>90%', color: 'blue' }],
+            clusters: [{ title: '高新片区', desc: '智能产线与工业软件集聚', color: 'teal' }]
+          },
+          {
+            id: 'c7',
+            chartType: 'enrollment_supply',
+            title: '省内本科招生供给对比',
+            rows: [
+              { school: '高校A', major: '智能制造（080213T）', value: 80, note: '80 人（常规批）', color: 'blue' },
+              { school: '职大B', major: '智能制造工程技术（260102）', value: null, note: '全省首批职本布点', highlight: true }
+            ],
+            callouts: [{ big: '80 人', head: '已核实年招生', body: '远低于区域需求', color: 'navy' }]
+          },
+          {
+            id: 'c8',
+            chartType: 'radar_7dim',
+            title: '三类层次 7 维工程能力对比',
+            series: [
+              { name: '应用型本科', values: [4.7, 4.2, 4.8, 3.8, 3.0, 4.2, 4.5], color: 'gold' },
+              { name: '职业本科', values: [4.3, 4.6, 4.1, 4.9, 4.8, 4.4, 4.5], color: 'blue', highlight: true },
+              { name: '高职专科', values: [2.5, 2.8, 1.9, 3.0, 4.3, 3.0, 2.5], color: 'teal' }
+            ],
+            cards: [{ title: '职业本科', color: 'blue', highlight: true, desc: '• 现代数智工具与现场实操双突出' }]
+          },
+          {
+            id: 'c9',
+            chartType: 'hbar',
+            title: '企业紧缺岗位实证占比',
+            unit: '%',
+            series: [{ label: '智能产线集成工程师', value: 75, count: 15 }, { label: 'MES运维工程师', value: 60, count: 12 }]
+          }
+        ]
+      }),
+      'utf8'
+    );
+
+    const res = await runBundledSurveyChartRenderer({
+      repoRoot,
+      specJsonPath: specPath,
+      outputDir: tmpOut
+    });
+    assert.equal(res.ok, true, `bundled chart renderer failed: ${res.error}`);
+    assert.equal(res.rendered.length, 9, 'must render all 9 chart types');
+    for (const item of res.rendered) {
+      const p = path.join(tmpOut, item.fileName);
+      assert.ok(fs.existsSync(p), `missing PNG ${item.fileName}`);
+      const buf = fs.readFileSync(p);
+      assert.equal(buf.readUInt32BE(0), 0x89504e47, `${item.fileName} must have valid PNG signature`);
+      assert.ok(buf.length > 5000, `${item.fileName} PNG should be non-trivial (${buf.length}B)`);
+    }
+  } finally {
+    fs.rmSync(tmpOut, { recursive: true, force: true });
   }
 });
