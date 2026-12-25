@@ -2,18 +2,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   AlignmentType,
+  Bookmark,
   BorderStyle,
   Document,
   ExternalHyperlink,
   Footer,
+  FootnoteReferenceRun,
   Header,
   HeadingLevel,
   ImageRun,
+  InternalHyperlink,
+  LeaderType,
   Packer,
   PageBreak,
   PageNumber,
+  PageReference,
   Paragraph,
   ShadingType,
+  Tab,
+  TabStopPosition,
+  TabStopType,
   Table,
   TableCell,
   TableLayoutType,
@@ -96,19 +104,98 @@ function cleanText(raw: string): string {
   return String(raw ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
 }
 
+interface FootnoteRegistry {
+  definitions: Map<string, string>;
+  entries: Array<{ id: number; key: string; text: string }>;
+  unresolvedKeys: string[];
+  resolve(key: string): number | null;
+}
+
+function extractMarkdownFootnotes(rawMarkdown: string): {
+  cleanedBody: string;
+  definitions: Map<string, string>;
+} {
+  const lines = cleanText(rawMarkdown).replace(/\r\n/g, '\n').split('\n');
+  const definitions = new Map<string, string>();
+  const keptLines: string[] = [];
+  let inCode = false;
+  let activeDefKey: string | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inCode = !inCode;
+      activeDefKey = null;
+      keptLines.push(line);
+      continue;
+    }
+    if (inCode) {
+      keptLines.push(line);
+      continue;
+    }
+    const defMatch = /^\[\^([^\s\]]+)\]:\s*(.*)$/.exec(trimmed);
+    if (defMatch) {
+      const key = defMatch[1]!.trim();
+      const body = defMatch[2]!.trim();
+      definitions.set(key, body);
+      activeDefKey = key;
+      continue;
+    }
+    if (activeDefKey && /^(?: {2,}|\t)\S/.test(line)) {
+      const prev = definitions.get(activeDefKey) || '';
+      definitions.set(activeDefKey, prev ? `${prev} ${trimmed}` : trimmed);
+      continue;
+    }
+    activeDefKey = null;
+    keptLines.push(line);
+  }
+
+  return { cleanedBody: keptLines.join('\n'), definitions };
+}
+
+function createFootnoteRegistry(definitions: Map<string, string>): FootnoteRegistry {
+  let nextId = 1;
+  const entries: Array<{ id: number; key: string; text: string }> = [];
+  const unresolvedKeys: string[] = [];
+  return {
+    definitions,
+    entries,
+    unresolvedKeys,
+    resolve(key: string): number | null {
+      const text = definitions.get(key);
+      if (text === undefined) {
+        unresolvedKeys.push(key);
+        return null;
+      }
+      const id = nextId++;
+      entries.push({ id, key, text });
+      return id;
+    }
+  };
+}
+
 function parseInlineRuns(
   rawText: string,
-  base: { size?: number; color?: string; bold?: boolean; italics?: boolean } = {}
-): Array<TextRun | ExternalHyperlink> {
+  base: {
+    size?: number;
+    color?: string;
+    bold?: boolean;
+    italics?: boolean;
+    subtleLinks?: boolean;
+    footnoteRegistry?: FootnoteRegistry;
+    depth?: number;
+  } = {}
+): Array<TextRun | ExternalHyperlink | FootnoteReferenceRun> {
   const fullText = cleanText(rawText);
   const segments = fullText.split(/<br\s*\/?>/gi);
-  const runs: Array<TextRun | ExternalHyperlink> = [];
+  const runs: Array<TextRun | ExternalHyperlink | FootnoteReferenceRun> = [];
   const size = base.size ?? 21; // 10.5pt
   const color = base.color ?? DOC_COLOR_TEXT;
+  const depth = base.depth ?? 0;
 
-  // Match bold-wrapped/plain 【待...】 gap tags, **bold**, *italic* (without eating trailing role markers like 工程师*、规划师*), `code`, [label](url), or bare http(s):// URLs
+  // Match Markdown footnotes [^id], bold-wrapped/plain 【待...】 gap tags, **bold** (allowing single * or `code` inside), *italic* (without eating trailing role markers like 工程师*、规划师*), `code`, [label](url), or bare http(s):// URLs
   const tokenRe =
-    /((?:\*\*)?【待[^】]{2,140}】(?:\*\*)?|\*\*[^*]+\*\*|(?<![\u4e00-\u9fa5A-Za-z0-9）)》】])\*[^*\n\s](?:[^*\n]*[^*\n\s])?\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'，。；、）】\]]+)/g;
+    /(\[\^[^\s\]]+\]|(?:\*\*)?【待[^】]{2,140}】(?:\*\*)?|\*\*(?:(?!\*\*).)+\*\*|(?<![\u4e00-\u9fa5A-Za-z0-9）)》】])\*[^*\n\s](?:[^*\n]*[^*\n\s])?\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'，。；、）】\]]+)/g;
 
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
     if (segIdx > 0) {
@@ -135,7 +222,36 @@ function parseInlineRuns(
       }
       const token = match[0];
       const strippedGap = token.replace(/^\*\*|\*\*$/g, '');
-      if (strippedGap.startsWith('【待') && strippedGap.endsWith('】')) {
+      if (token.startsWith('[^') && token.endsWith(']')) {
+        const key = token.slice(2, -1).trim();
+        const fnId = base.footnoteRegistry ? base.footnoteRegistry.resolve(key) : null;
+        if (fnId !== null) {
+          // Separate adjacent superscript footnote numbers (e.g. ¹⁴,¹⁵) so they never fuse visually into ¹⁴¹⁵
+          if (runs.length > 0 && runs[runs.length - 1] instanceof FootnoteReferenceRun) {
+            runs.push(
+              new TextRun({
+                text: ',',
+                superScript: true,
+                size: Math.max(16, size - 2),
+                color,
+                font: makeFont()
+              })
+            );
+          }
+          runs.push(new FootnoteReferenceRun(fnId));
+        } else {
+          runs.push(
+            new TextRun({
+              text: token,
+              size,
+              color,
+              bold: base.bold,
+              italics: base.italics,
+              font: makeFont()
+            })
+          );
+        }
+      } else if (strippedGap.startsWith('【待') && strippedGap.endsWith('】')) {
         runs.push(
           new TextRun({
             text: strippedGap,
@@ -147,16 +263,27 @@ function parseInlineRuns(
           })
         );
       } else if (token.startsWith('**') && token.endsWith('**')) {
-        runs.push(
-          new TextRun({
-            text: token.slice(2, -2),
-            size,
-            color,
-            bold: true,
-            italics: base.italics,
-            font: makeFont()
-          })
-        );
+        const inner = token.slice(2, -2);
+        if (depth < 2 && /(`[^`]+`|\[\^[^\s\]]+\]|【待[^】]{2,140}】|\[[^\]]+\]\(https?:\/\/)/.test(inner)) {
+          runs.push(
+            ...parseInlineRuns(inner, {
+              ...base,
+              bold: true,
+              depth: depth + 1
+            })
+          );
+        } else {
+          runs.push(
+            new TextRun({
+              text: inner,
+              size,
+              color,
+              bold: true,
+              italics: base.italics,
+              font: makeFont()
+            })
+          );
+        }
       } else if (token.startsWith('*') && token.endsWith('*')) {
         runs.push(
           new TextRun({
@@ -189,9 +316,9 @@ function parseInlineRuns(
                 new TextRun({
                   text: mLink[1]!,
                   size,
-                  color: '1D4ED8',
+                  color: base.subtleLinks ? '2C4A7C' : '1D4ED8',
                   bold: base.bold,
-                  underline: {},
+                  underline: base.subtleLinks ? undefined : {},
                   font: makeFont()
                 })
               ]
@@ -210,8 +337,8 @@ function parseInlineRuns(
               new TextRun({
                 text: cleanUrl,
                 size: Math.max(17, size - 2),
-                color: '1D4ED8',
-                underline: {},
+                color: base.subtleLinks ? '2C4A7C' : '1D4ED8',
+                underline: base.subtleLinks ? undefined : {},
                 font: makeFont('Consolas')
               })
             ]
@@ -296,7 +423,7 @@ function parseTableAlignments(sepLine: string, colCount: number): Array<(typeof 
 }
 
 function isNumericCellText(text: string): boolean {
-  const t = text.replace(/\*\*/g, '').replace(/`/g, '').trim();
+  const t = text.replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
   if (!t) return false;
   // Never treat OSTA occupation codes (e.g. 6-31-07-03) or 6-digit major codes as right-aligned quantities
   if (/^\d-\d{2}-\d{2}-\d{2}/.test(t) || /^\d{6}$/.test(t)) return false;
@@ -377,7 +504,8 @@ function resolveProjectImage(
 function buildStyledDocxTable(
   headers: string[],
   rows: string[][],
-  explicitAligns: Array<(typeof AlignmentType)[keyof typeof AlignmentType] | null>
+  explicitAligns: Array<(typeof AlignmentType)[keyof typeof AlignmentType] | null>,
+  footnoteRegistry?: FootnoteRegistry
 ): Table {
   const colCount = Math.max(1, headers.length, ...rows.map((r) => r.length));
   const paddedHeaders = Array.from({ length: colCount }, (_, i) => headers[i] ?? '');
@@ -385,7 +513,7 @@ function buildStyledDocxTable(
 
   // Compute proportional column widths in twips using per-<br>-line visual width & protecting engineering code/metadata columns
   const lineMaxWidth = (cell: string) => {
-    const stripped = (cell || '').replace(/\*\*|`/g, '');
+    const stripped = (cell || '').replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*|`/g, '');
     const parts = stripped.split(/<br\s*\/?>/gi);
     return Math.max(2, ...parts.map((p) => visualTextWidth(p.trim())));
   };
@@ -401,30 +529,35 @@ function buildStyledDocxTable(
     }
     const avgW = sampleRows.length > 0 ? sumW / sampleRows.length : maxW;
     const blended = Math.round(maxW * 0.65 + avgW * 0.35);
-    // Keep pure index columns compact so wide engineering columns have breathing room
-    if (/^(?:序号|编号|层级)$/.test(headerPlain) && maxW <= 8) {
+    // Keep pure short index columns compact so wide engineering columns have breathing room
+    if (/^(?:序号|层级)$/.test(headerPlain) && maxW <= 8) {
       return Math.min(7, Math.max(5, blended));
     }
-    // Protect OSTA code / docNo / domain / level columns from getting crushed in 6-8 col tables
-    if (/(?:编码|代码|文号|等级|域名|出处)/.test(headerPlain)) {
-      return Math.min(36, Math.max(12, blended));
+    if (/^编号$/.test(headerPlain) && maxW <= 8) {
+      return Math.min(8, Math.max(6, blended));
+    }
+    // Protect ID / OSTA code / major-code / docNo / URL columns from awkward mid-token wraps
+    if (/(?:编号|编码|代码|文号|等级|域名|出处|网址)/.test(headerPlain)) {
+      return Math.min(42, Math.max(15, blended));
     }
     return Math.min(68, Math.max(7, blended));
   });
   const totalWeight = colWeights.reduce((a, b) => a + b, 0) || colCount;
   const colFloors = Array.from({ length: colCount }, (_, ci) => {
     const headerPlain = (paddedHeaders[ci] || '').replace(/\*\*|`/g, '').replace(/<br\s*\/?>/gi, ' ').trim();
-    if (/^(?:序号|编号|层级)$/.test(headerPlain)) return 560;
-    if (/(?:编码|代码|域名|出处)/.test(headerPlain) && colCount <= 7) return 1100;
-    if (/(?:等级|文号)/.test(headerPlain) && colCount <= 7) return 960;
-    return Math.min(820, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
+    if (/^(?:序号|层级)$/.test(headerPlain)) return 560;
+    if (/(?:缺口编号|照片编号|编号)/.test(headerPlain) && colCount <= 7) return 1280;
+    if (/(?:网址|链接)/.test(headerPlain) && colCount <= 7) return 1850;
+    if (/(?:专业.*代码|代码|编码|域名|出处)/.test(headerPlain) && colCount <= 7) return 1450;
+    if (/(?:等级|文号)/.test(headerPlain) && colCount <= 7) return 1020;
+    return Math.min(840, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
   });
   const rawWidths = colWeights.map((w, ci) =>
     Math.max(colFloors[ci]!, Math.floor((w / totalWeight) * DOC_CONTENT_WIDTH_TWIPS))
   );
   const rawSum = rawWidths.reduce((a, b) => a + b, 0);
   const colWidths = rawWidths.map((w, ci) =>
-    Math.max(Math.min(colFloors[ci]!, 1050), Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS))
+    Math.max(Math.min(colFloors[ci]!, 1500), Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS))
   );
   // Adjust rounding difference onto widest column
   const diff = DOC_CONTENT_WIDTH_TWIPS - colWidths.reduce((a, b) => a + b, 0);
@@ -445,13 +578,19 @@ function buildStyledDocxTable(
     });
   }
 
-  // Detect numeric columns automatically when no explicit alignment given
+  // Detect numeric columns & URL columns automatically
   const colIsNumeric = Array.from({ length: colCount }, (_, ci) => {
     if (explicitAligns[ci]) return false;
     const nonEmpty = paddedRows.map((r) => r[ci] || '').filter((v) => v.trim().length > 0);
     if (nonEmpty.length === 0) return false;
     const numCount = nonEmpty.filter(isNumericCellText).length;
     return numCount / nonEmpty.length >= 0.7;
+  });
+  const colIsUrl = Array.from({ length: colCount }, (_, ci) => {
+    const nonEmpty = paddedRows.map((r) => r[ci] || '').filter((v) => v.trim().length > 0);
+    if (nonEmpty.length === 0) return false;
+    const urlCount = nonEmpty.filter((v) => /https?:\/\//i.test(v)).length;
+    return urlCount / nonEmpty.length >= 0.5;
   });
 
   const cellMargins = { top: 90, bottom: 90, left: 120, right: 120 };
@@ -477,7 +616,7 @@ function buildStyledDocxTable(
           new Paragraph({
             alignment: align,
             spacing: { before: 20, after: 20, line: 260 },
-            children: parseInlineRuns(h, { size: fontSize, color: DOC_COLOR_PRIMARY, bold: true })
+            children: parseInlineRuns(h, { size: fontSize, color: DOC_COLOR_PRIMARY, bold: true, footnoteRegistry })
           })
         ]
       });
@@ -528,9 +667,10 @@ function buildStyledDocxTable(
               alignment: align,
               spacing: { before: 15, after: 15, line: 260 },
               children: parseInlineRuns(cellText, {
-                size: fontSize,
+                size: colIsUrl[ci] ? Math.max(15, fontSize - 2) : fontSize,
                 color: isTotalRow ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT,
-                bold: isTotalRow
+                bold: isTotalRow,
+                footnoteRegistry
               })
             })
           ]
@@ -547,9 +687,10 @@ function buildStyledDocxTable(
   });
 }
 
-function extractOutlineHeadings(markdownBody: string): Array<{ level: number; text: string }> {
-  const out: Array<{ level: number; text: string }> = [];
+function extractOutlineHeadings(markdownBody: string): Array<{ level: number; text: string; bookmarkId: string }> {
+  const out: Array<{ level: number; text: string; bookmarkId: string }> = [];
   let inCode = false;
+  let seq = 0;
   for (const raw of markdownBody.replace(/\r\n/g, '\n').split('\n')) {
     if (raw.trim().startsWith('```')) {
       inCode = !inCode;
@@ -558,9 +699,11 @@ function extractOutlineHeadings(markdownBody: string): Array<{ level: number; te
     if (inCode) continue;
     const m = /^(#{1,3})\s+(.+)$/.exec(raw.trim());
     if (m) {
+      seq += 1;
       out.push({
         level: m[1]!.length,
-        text: m[2]!.replace(/\*\*/g, '').replace(/`/g, '').trim()
+        text: m[2]!.replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*/g, '').replace(/`/g, '').trim(),
+        bookmarkId: `toc_sec_${seq}`
       });
     }
   }
@@ -569,12 +712,20 @@ function extractOutlineHeadings(markdownBody: string): Array<{ level: number; te
 
 function parseMarkdownToDocxChildren(
   markdownBody: string,
-  opts: { projectDir?: string; allowImages: boolean; formalChineseIndent?: boolean }
+  opts: {
+    projectDir?: string;
+    allowImages: boolean;
+    formalChineseIndent?: boolean;
+    footnoteRegistry?: FootnoteRegistry;
+    emitHeadingBookmarks?: boolean;
+  }
 ): Array<Paragraph | Table> {
   const lines = cleanText(markdownBody).replace(/\r\n/g, '\n').split('\n');
   const children: Array<Paragraph | Table> = [];
   let i = 0;
   let seenFirstMajorPart = false;
+  let justEmittedAppendixBanner = false;
+  let tocHeadingSeq = 0;
 
   while (i < lines.length) {
     const line = lines[i]!;
@@ -644,13 +795,13 @@ function parseMarkdownToDocxChildren(
         rows.push(splitTableRow(rowLine));
         i++;
       }
-      children.push(buildStyledDocxTable(headers, rows, aligns));
+      children.push(buildStyledDocxTable(headers, rows, aligns, opts.footnoteRegistry));
       children.push(new Paragraph({ spacing: { before: 0, after: 100 }, children: [] }));
       continue;
     }
 
-    // Markdown image: ![alt](path)
-    const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
+    // Markdown image: ![alt](path) (supports footnote markers like [^1] inside alt caption)
+    const imgMatch = /^!\[((?:[^\[\]]|\[\^[^\s\]]+\])*)\]\(([^)]+)\)$/.exec(trimmed);
     if (imgMatch) {
       const alt = (imgMatch[1] || '').trim();
       const src = (imgMatch[2] || '').trim();
@@ -676,14 +827,11 @@ function parseMarkdownToDocxChildren(
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { before: 0, after: 120 },
-              children: [
-                new TextRun({
-                  text: captionText,
-                  size: 18,
-                  color: DOC_COLOR_MUTED,
-                  font: makeFont()
-                })
-              ]
+              children: parseInlineRuns(captionText, {
+                size: 18,
+                color: DOC_COLOR_MUTED,
+                footnoteRegistry: opts.footnoteRegistry
+              })
             })
           );
         }
@@ -727,9 +875,29 @@ function parseMarkdownToDocxChildren(
                   : HeadingLevel.HEADING_6;
       const size = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
       const isMajorPart = level === 1 && /^(?:第[一二三四五六七八九十]+部分|附\s*[录件])/.test(headingText);
+      const isAppendixBanner = level === 1 && /^附\s*[录件]/.test(headingText);
       const isAppendixStart = level === 2 && /^附\s*[录件]\s*\d+/.test(headingText);
-      const shouldPageBreakBefore = (isMajorPart && seenFirstMajorPart) || (isAppendixStart && seenFirstMajorPart);
+      const shouldPageBreakBefore =
+        (isMajorPart && seenFirstMajorPart) ||
+        (isAppendixStart && seenFirstMajorPart && !justEmittedAppendixBanner);
       if (isMajorPart) seenFirstMajorPart = true;
+      justEmittedAppendixBanner = isAppendixBanner;
+      const headingRuns = parseInlineRuns(headingText, {
+        size,
+        color: level <= 2 ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT,
+        bold: true,
+        footnoteRegistry: opts.footnoteRegistry
+      });
+      let paraChildren: Array<TextRun | ExternalHyperlink | FootnoteReferenceRun | Bookmark> = headingRuns;
+      if (opts.emitHeadingBookmarks && level <= 3) {
+        tocHeadingSeq += 1;
+        paraChildren = [
+          new Bookmark({
+            id: `toc_sec_${tocHeadingSeq}`,
+            children: headingRuns
+          })
+        ];
+      }
       children.push(
         new Paragraph({
           heading: levelEnum,
@@ -740,16 +908,14 @@ function parseMarkdownToDocxChildren(
             level === 1
               ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_BORDER } }
               : undefined,
-          children: parseInlineRuns(headingText, {
-            size,
-            color: level <= 2 ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT,
-            bold: true
-          })
+          children: paraChildren
         })
       );
       i++;
       continue;
     }
+
+    justEmittedAppendixBanner = false;
 
     // Blockquote (merge consecutive > lines)
     if (trimmed.startsWith('>')) {
@@ -767,7 +933,7 @@ function parseMarkdownToDocxChildren(
             left: { style: BorderStyle.SINGLE, size: 18, color: DOC_COLOR_ACCENT }
           },
           children: quoteLines.flatMap((ql, idx) => {
-            const runs = parseInlineRuns(ql, { size: 20, color: DOC_COLOR_MUTED });
+            const runs = parseInlineRuns(ql, { size: 20, color: DOC_COLOR_MUTED, footnoteRegistry: opts.footnoteRegistry });
             return idx === 0 ? runs : [new TextRun({ break: 1 }), ...runs];
           })
         })
@@ -792,7 +958,11 @@ function parseMarkdownToDocxChildren(
               bold: true,
               font: makeFont()
             }),
-            ...parseInlineRuns(ulMatch[2]!.trim(), { size: 21, color: DOC_COLOR_TEXT })
+            ...parseInlineRuns(ulMatch[2]!.trim(), {
+              size: 21,
+              color: DOC_COLOR_TEXT,
+              footnoteRegistry: opts.footnoteRegistry
+            })
           ]
         })
       );
@@ -816,7 +986,11 @@ function parseMarkdownToDocxChildren(
               bold: true,
               font: makeFont()
             }),
-            ...parseInlineRuns(olMatch[3]!.trim(), { size: 21, color: DOC_COLOR_TEXT })
+            ...parseInlineRuns(olMatch[3]!.trim(), {
+              size: 21,
+              color: DOC_COLOR_TEXT,
+              footnoteRegistry: opts.footnoteRegistry
+            })
           ]
         })
       );
@@ -835,7 +1009,8 @@ function parseMarkdownToDocxChildren(
           children: parseInlineRuns(plainCaption, {
             size: 20,
             color: DOC_COLOR_PRIMARY,
-            bold: true
+            bold: true,
+            footnoteRegistry: opts.footnoteRegistry
           })
         })
       );
@@ -852,7 +1027,8 @@ function parseMarkdownToDocxChildren(
           children: parseInlineRuns(plainCaption, {
             size: 18,
             color: DOC_COLOR_MUTED,
-            bold: false
+            bold: false,
+            footnoteRegistry: opts.footnoteRegistry
           })
         })
       );
@@ -869,7 +1045,11 @@ function parseMarkdownToDocxChildren(
       new Paragraph({
         spacing: { before: 40, after: 110, line: 324 },
         indent: applyIndent ? { firstLine: 420 } : undefined,
-        children: parseInlineRuns(trimmed, { size: 21, color: DOC_COLOR_TEXT })
+        children: parseInlineRuns(trimmed, {
+          size: 21,
+          color: DOC_COLOR_TEXT,
+          footnoteRegistry: opts.footnoteRegistry
+        })
       })
     );
     i++;
@@ -990,12 +1170,22 @@ function injectIntoDocxTemplate(
 
 export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> {
   const title = cleanText(opts.title || '未命名文档').trim() || '未命名文档';
-  const markdownBody = cleanText(opts.markdownBody || '');
+  const rawMarkdownBody = cleanText(opts.markdownBody || '');
   const useTemplate = Boolean(opts.templateBuffer && opts.templateBuffer.length > 0);
+  const extractedFootnotes = extractMarkdownFootnotes(rawMarkdownBody);
+  const markdownBody = extractedFootnotes.cleanedBody;
+  const footnoteRegistry = !useTemplate ? createFootnoteRegistry(extractedFootnotes.definitions) : undefined;
+  const outlineHeadings = !useTemplate ? extractOutlineHeadings(markdownBody) : [];
+  const shouldEmitToc =
+    !useTemplate &&
+    (opts.includeToc === true ||
+      (opts.includeToc !== false && outlineHeadings.filter((h) => h.level === 1).length >= 4 && markdownBody.length >= 900));
   const bodyBlocks = parseMarkdownToDocxChildren(markdownBody, {
     projectDir: opts.projectDir,
     allowImages: !useTemplate,
-    formalChineseIndent: Boolean(opts.includeCover)
+    formalChineseIndent: Boolean(opts.includeCover),
+    footnoteRegistry,
+    emitHeadingBookmarks: shouldEmitToc && outlineHeadings.length > 0
   });
   const hasBodyBlocks = bodyBlocks.length > 0;
   const children: Array<Paragraph | Table> = [];
@@ -1126,12 +1316,7 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
       }
     }
 
-    // Auto outline directory (TOC) when requested or document is structured and long
-    const outlineHeadings = extractOutlineHeadings(markdownBody);
-    const shouldEmitToc =
-      opts.includeToc === true ||
-      (opts.includeToc !== false && outlineHeadings.filter((h) => h.level === 1).length >= 4 && markdownBody.length >= 900);
-
+    // Auto outline directory (TOC) with clickable bookmarks, dotted tab leaders & dynamic Word PAGEREF page numbers
     if (shouldEmitToc && outlineHeadings.length > 0) {
       children.push(
         new Paragraph({
@@ -1152,18 +1337,33 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
         const prefix = h.level === 1 ? '▪ ' : h.level === 2 ? '· ' : '  ◦ ';
         const leftIndent = h.level === 1 ? 0 : h.level === 2 ? 320 : 620;
         const fSize = h.level === 1 ? 21 : h.level === 2 ? 19 : 18;
+        const textColor = h.level === 1 ? DOC_COLOR_PRIMARY : h.level === 2 ? DOC_COLOR_TEXT : DOC_COLOR_MUTED;
         children.push(
           new Paragraph({
             spacing: { before: h.level === 1 ? 75 : 26, after: 34 },
             indent: { left: leftIndent },
+            tabStops: [
+              {
+                type: TabStopType.RIGHT,
+                position: TabStopPosition.MAX,
+                leader: LeaderType.DOT
+              }
+            ],
             children: [
-              new TextRun({
-                text: `${prefix}${h.text}`,
-                size: fSize,
-                bold: h.level === 1,
-                color: h.level === 1 ? DOC_COLOR_PRIMARY : h.level === 2 ? DOC_COLOR_TEXT : DOC_COLOR_MUTED,
-                font: makeFont()
-              })
+              new InternalHyperlink({
+                anchor: h.bookmarkId,
+                children: [
+                  new TextRun({
+                    text: `${prefix}${h.text}`,
+                    size: fSize,
+                    bold: h.level === 1,
+                    color: textColor,
+                    font: makeFont()
+                  })
+                ]
+              }),
+              new TextRun({ children: [new Tab()], size: fSize, color: DOC_COLOR_MUTED, font: makeFont() }),
+              new PageReference(h.bookmarkId)
             ]
           })
         );
@@ -1178,13 +1378,32 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
   children.push(...bodyBlocks);
 
   const headerLabel = cleanText(opts.headerText || title);
+  const footnotesMap: Record<number, { children: Paragraph[] }> = {};
+  if (footnoteRegistry && footnoteRegistry.entries.length > 0) {
+    for (const entry of footnoteRegistry.entries) {
+      footnotesMap[entry.id] = {
+        children: [
+          new Paragraph({
+            spacing: { before: 20, after: 40, line: 240 },
+            children: [
+              new TextRun({ text: ' ', size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
+              ...parseInlineRuns(entry.text, { size: 17, color: DOC_COLOR_MUTED, subtleLinks: true })
+            ]
+          })
+        ]
+      };
+    }
+  }
   const doc = new Document({
     creator: 'Telo',
     title,
     description: opts.subtitle || title,
+    features: shouldEmitToc ? { updateFields: true } : undefined,
+    footnotes: Object.keys(footnotesMap).length > 0 ? footnotesMap : undefined,
     sections: [
       {
         properties: {
+          titlePage: !useTemplate && Boolean(opts.includeCover),
           page: {
             size: { width: 11906, height: 16838 },
             margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 }
@@ -1193,6 +1412,9 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
         headers: useTemplate
           ? undefined
           : {
+              ...(opts.includeCover
+                ? { first: new Header({ children: [new Paragraph({ children: [] })] }) }
+                : {}),
               default: new Header({
                 children: [
                   new Paragraph({
@@ -1213,6 +1435,9 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
         footers: useTemplate
           ? undefined
           : {
+              ...(opts.includeCover
+                ? { first: new Footer({ children: [new Paragraph({ children: [] })] }) }
+                : {}),
               default: new Footer({
                 children: [
                   new Paragraph({

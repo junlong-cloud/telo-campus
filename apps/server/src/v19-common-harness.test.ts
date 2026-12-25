@@ -359,3 +359,73 @@ test('survey-bot V5 upgrades: clickable Word ExternalHyperlink, 14-appendix pagi
   assert.equal(audit.appendixCount, 2, 'audit must accurately count numbered appendices');
   assert.equal(audit.rawMarkdownLeakCount, 0);
 });
+
+test('survey-bot V6 upgrades: native Word page-bottom footnotes, figure caption footnotes, zero prose raw URLs & anti-AI-jargon audit', async () => {
+  const imgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v6-fn-img-'));
+  try {
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    fs.writeFileSync(path.join(imgDir, 'chart_fn.png'), tinyPng);
+    const md = [
+      '# 第一部分 调研背景及目标',
+      '',
+      '2026 年 1–10 月，规模以上企业服装产量同比增长 2.54%[^1][^2]，山东拥有世界级纺织服装产业集群 2 个[^3]。',
+      '',
+      '**面向 `280402` 职业本科核心对应岗位（* 标出）与 `____` 人才需求**',
+      '',
+      '![图 3-1-1 2026年服装产量增速情况[^1]](chart_fn.png)',
+      '',
+      '# 第二部分 调研基本情况',
+      '',
+      '本次调研围绕行业发展、企业用人需求和同类院校专业建设开展，通过文献查阅、企业访谈和问卷调查收集依据【待学校补充：系部实地调研家数】。',
+      '',
+      '# 第三部分 调研分析',
+      '',
+      '职业本科与高职专科三维定位区分，对应职业分类大典 6-05-01-01。',
+      '',
+      '# 第四部分 调研结论与人才培养转化路径',
+      '',
+      '论证开设本专业及核心课程模块的合理性。',
+      '',
+      '# 附件 支撑材料',
+      '',
+      '## 附件 1：相关政策文件明细表',
+      '',
+      '表A1-1 政策与标准明细表',
+      '',
+      '| 序号 | 文件名称 | 来源网址 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 纺织工业数字化转型实施方案 | https://app.www.gov.cn/govdata/gov/202506/19/531246/article.html |',
+      '',
+      '[^1]: 数据来源：[国家统计局](https://www.stats.gov.cn/)（2026年1–10月规模以上工业运行数据）',
+      '[^2]: 数据来源：[中国纺织工业联合会](http://www.cntac.org.cn/)（行业年度发展报告）',
+      '[^3]: 数据来源：[山东省人民政府](http://www.shandong.gov.cn/)（全省现代轻工纺织产业集群布局文件）'
+    ].join('\n');
+
+    const buf = await buildProDocxBuffer({
+      title: '职业本科专业人才需求调研报告',
+      includeCover: true,
+      includeToc: true,
+      projectDir: imgDir,
+      markdownBody: md
+    });
+    const audit = auditSurveyDocxBuffer(buf, md);
+    assert.equal(audit.embeddedMediaCount, 1, 'image with [^1] footnote inside alt caption must still embed cleanly');
+    assert.equal(audit.footnoteRefCount, 4, 'all 4 footnote references (including reused [^1] on image caption) must emit sequential native Word footnotes');
+    assert.equal(audit.footnoteDefCount, 4, 'word/footnotes.xml must contain 4 matching footnote definitions');
+    assert.equal(audit.rawFootnoteLeakCount, 0, 'zero raw [^n] markers may leak into Word body text');
+    assert.equal(audit.rawMarkdownLeakCount, 0, 'nested bold + backticks + single star must never leak raw markdown or backticks');
+    assert.equal(audit.inlineBareUrlInProseCount, 0, 'narrative prose must have zero exposed raw URLs');
+    assert.equal(audit.aiMetaJargonCount, 0, 'formal report must have zero AI meta-jargon');
+    assert.ok(audit.clickableHyperlinkCount >= 4, `expected >=4 clickable links across footnotes & appendix tables, got ${audit.clickableHyperlinkCount}`);
+    const zCheck = readZipArchive(buf);
+    const docXmlCheck = zCheck.get('word/document.xml')?.toString('utf8') || '';
+    assert.ok(docXmlCheck.includes('<w:titlePg/>'), 'cover document must enable titlePage to hide header/footer on cover');
+    assert.ok(docXmlCheck.includes('PAGEREF toc_sec_1'), 'TOC must include dynamic PAGEREF fields for real page numbers');
+    assert.ok(docXmlCheck.includes('<w:vertAlign w:val="superscript"/>') && docXmlCheck.includes('>,</w:t>'), 'adjacent footnotes must be separated by superscript comma');
+  } finally {
+    fs.rmSync(imgDir, { recursive: true, force: true });
+  }
+});

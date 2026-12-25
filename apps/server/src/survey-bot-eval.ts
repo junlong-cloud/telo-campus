@@ -51,6 +51,11 @@ export interface SurveyDocxAudit {
   pendingNetCount: number;
   clickableHyperlinkCount: number;
   appendixCount: number;
+  footnoteRefCount: number;
+  footnoteDefCount: number;
+  rawFootnoteLeakCount: number;
+  inlineBareUrlInProseCount: number;
+  aiMetaJargonCount: number;
   requiredSectionsHit: number;
   requiredSectionsTotal: number;
   minTableColTwips: number;
@@ -352,9 +357,10 @@ export function auditSurveyDocxBuffer(buf: Buffer, sourceMd: string): SurveyDocx
   // Count soft-blue focus cells highlighting 职业本科 column/rows
   const bkHighlightCellCount = (docXml.match(/w:fill="EFF6FF"/g) || []).length;
 
-  // Detect raw Markdown syntax or HTML <br> tags leaked into Word text
+  // Detect raw Markdown syntax (bold, backticks, pipe separators, headings) or HTML <br> tags leaked into Word text
   const rawMarkdownLeakCount =
     (fullText.match(/\*\*[^*]{2,40}\*\*/g) || []).length +
+    (fullText.match(/`[^`\n]{1,40}`/g) || []).length +
     (fullText.match(/\|\s*:?-{1,}:?\s*\|/g) || []).length +
     (fullText.match(/^#{1,4}\s+/gm) || []).length;
   const rawBrLeakCount = (fullText.match(/&lt;br\s*\/?&gt;|<br\s*\/?>/gi) || []).length;
@@ -394,7 +400,43 @@ export function auditSurveyDocxBuffer(buf: Buffer, sourceMd: string): SurveyDocx
   const gapMarkerCount = (sourceMd.match(/【待[^】]{2,140}】/g) || []).length;
   const pendingNetCount = (sourceMd.match(/【待联网[^】]{0,140}】/g) || []).length;
   const relsXml = z.get('word/_rels/document.xml.rels')?.toString('utf8') || '';
-  const clickableHyperlinkCount = (relsXml.match(/Target="https?:\/\/[^"]+"/g) || []).length;
+  const fnRelsXml = z.get('word/_rels/footnotes.xml.rels')?.toString('utf8') || '';
+  const clickableHyperlinkCount =
+    (relsXml.match(/Target="https?:\/\/[^"]+"/g) || []).length +
+    (fnRelsXml.match(/Target="https?:\/\/[^"]+"/g) || []).length;
+  const footnotesXml = z.get('word/footnotes.xml')?.toString('utf8') || '';
+  const footnoteRefCount = (docXml.match(/<w:footnoteReference\b[^>]*w:id="[1-9]\d*"/g) || []).length;
+  const footnoteDefCount = (footnotesXml.match(/<w:footnote\b[^>]*w:id="[1-9]\d*"/g) || []).length;
+  const rawFootnoteLeakCount = (fullText.match(/\[\^[^\s\]]+\]/g) || []).length;
+
+  // Detect ugly raw URLs dumped inline into body narrative prose (outside appendices, tables, and footnote definitions)
+  const mainBodyBeforeAppendix = sourceMd.split(/^(?:#{1,2}\s*附\s*[录件])/m)[0] || sourceMd;
+  let inlineBareUrlInProseCount = 0;
+  for (const rawLine of mainBodyBeforeAppendix.replace(/\r\n/g, '\n').split('\n')) {
+    const t = rawLine.trim();
+    if (!t || t.startsWith('|') || t.startsWith('[^') || t.startsWith('![')) continue;
+    // Strip markdown [label](url) links so only raw exposed URLs in prose are flagged
+    const withoutMdLinks = t.replace(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g, '');
+    const bareUrls = withoutMdLinks.match(/https?:\/\/[^\s<>"'，。；、）】\]]+/g) || [];
+    inlineBareUrlInProseCount += bareUrls.length;
+  }
+
+  // Detect AI meta-jargon that betrays AI-generated administrative prose (especially Part 2)
+  const aiMetaPatterns = [
+    /L0\s*底座/g,
+    /零待联网/g,
+    /铁律声明/g,
+    /核验状态一览表/g,
+    /脚本实算回填/g,
+    /多源官方联网核验法/g,
+    /已配齐\s*\d+\s*题标准化量表/g,
+    /本底稿严格执行/g
+  ];
+  let aiMetaJargonCount = 0;
+  for (const re of aiMetaPatterns) {
+    aiMetaJargonCount += (sourceMd.match(re) || []).length;
+  }
+
   const appendixMatches = new Set(
     Array.from(sourceMd.matchAll(/^(?:#{1,4}\s*)?(?:附件|附录)\s*(\d+)/gm)).map((m) => Number(m[1]))
   );
@@ -436,6 +478,11 @@ export function auditSurveyDocxBuffer(buf: Buffer, sourceMd: string): SurveyDocx
     pendingNetCount,
     clickableHyperlinkCount,
     appendixCount,
+    footnoteRefCount,
+    footnoteDefCount,
+    rawFootnoteLeakCount,
+    inlineBareUrlInProseCount,
+    aiMetaJargonCount,
     requiredSectionsHit,
     requiredSectionsTotal: requiredSectionRegexes.length,
     minTableColTwips,
