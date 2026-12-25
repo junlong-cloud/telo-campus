@@ -982,6 +982,13 @@ export function reserveTokenQuotaForUser(
   return result;
 }
 
+const MAX_LEDGER_TOKENS_PER_ENTRY = 1_000_000_000;
+
+function clampLedgerTokenCount(value: unknown): number {
+  const raw = Number(value);
+  return Number.isFinite(raw) ? Math.max(0, Math.min(MAX_LEDGER_TOKENS_PER_ENTRY, Math.floor(raw))) : 0;
+}
+
 /**
  * Atomically settles a quota reservation and books actual token usage into `token_usage_ledger`.
  * Idempotent: calling twice with the same `reservationId` will NOT double-charge.
@@ -1006,8 +1013,8 @@ export function settleTokenQuotaReservation(
     return recordTokenUsageLedger(appDb, input);
   }
 
-  const promptTokens = Math.max(0, Math.floor(Number(input.promptTokens) || 0));
-  const completionTokens = Math.max(0, Math.floor(Number(input.completionTokens) || 0));
+  const promptTokens = clampLedgerTokenCount(input.promptTokens);
+  const completionTokens = clampLedgerTokenCount(input.completionTokens);
   const totalTokens = promptTokens + completionTokens;
   const estimatedCostCny = estimateTokenCostCny(input.model, promptTokens, completionTokens);
   const now = new Date().toISOString();
@@ -1448,12 +1455,8 @@ export function recordTokenUsageLedger(
     completionTokens: number;
   }
 ): TokenUsageLedgerItemDTO {
-  const rawPrompt = Number(input.promptTokens);
-  const rawCompletion = Number(input.completionTokens);
-  const promptTokens = Number.isFinite(rawPrompt) ? Math.max(0, Math.min(1_000_000_000, Math.floor(rawPrompt))) : 0;
-  const completionTokens = Number.isFinite(rawCompletion)
-    ? Math.max(0, Math.min(1_000_000_000, Math.floor(rawCompletion)))
-    : 0;
+  const promptTokens = clampLedgerTokenCount(input.promptTokens);
+  const completionTokens = clampLedgerTokenCount(input.completionTokens);
   const totalTokens = promptTokens + completionTokens;
   const org = getUserOrgContext(appDb, input.tenantId, input.userId);
   const deptId = input.deptId ?? org.primaryDeptId;

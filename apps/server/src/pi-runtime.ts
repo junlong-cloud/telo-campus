@@ -107,7 +107,15 @@ import {
   type HarnessBudgetConfig
 } from './harness.js';
 import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser, mirrorBotRowById } from './bots.js';
-import { isCampusResourceAuthorizedForUser, recordTokenUsageLedger } from './campus-org.js';
+import {
+  checkTokenQuotaForUser,
+  isCampusResourceAuthorizedForUser,
+  recordAiAuditLog,
+  recordTokenUsageLedger,
+  releaseTokenQuotaReservation,
+  reserveTokenQuotaForUser,
+  settleTokenQuotaReservation
+} from './campus-org.js';
 import {
   buildTeloChiefTools,
   ensureBotDmChannel,
@@ -3445,6 +3453,48 @@ export class PiRuntimeManager {
               }
             }
 
+            // Enforce campus Token quota pool atomically before launching delegated subrun
+            const subQuota = reserveTokenQuotaForUser(this.appDb, user, {
+              deptId: user.deptId ?? null,
+              majorId: user.majorId ?? null,
+              source: 'delegate_subrun'
+            });
+            if (!subQuota.allowed) {
+              const blockedMsg =
+                subQuota.reason || '当前 Token 额度池已用尽，请联系管理员扩容或等待下周期自动刷新。';
+              recordAiAuditLog(this.appDb, {
+                tenantId: user.tenantId,
+                userId: user.id,
+                deptId: user.deptId ?? null,
+                majorId: user.majorId ?? null,
+                actorName: user.displayName,
+                action: 'quota_blocked',
+                targetType: 'delegate_subrun',
+                targetId: target.id,
+                status: 'blocked',
+                summary: `子委派 ${target.name}（${target.slug}）配额超限拦截：${blockedMsg}`
+              });
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `无法委派给 ${target.name}（${target.slug}）：${blockedMsg}`
+                  }
+                ],
+                details: {
+                  quotaBlocked: true,
+                  botId: target.id,
+                  targetBot: target.slug,
+                  violatedScope: subQuota.violatedScope,
+                  usedTokens: subQuota.usedTokens,
+                  limitTokens: subQuota.limitTokens
+                },
+                isError: true
+              };
+            }
+            let pendingSubReservationId = subQuota.reservationId;
+
+            try {
             // Avoid duplicate echo only if somehow dispatching inside the exact same active channel
             const isSameParentChannel =
               sourceType === 'channel' && Boolean(targetChannelId) && sessionId.startsWith(`chn:${targetChannelId}:`);
@@ -3714,7 +3764,7 @@ export class PiRuntimeManager {
               const subPromptTokens = Math.max(0, Math.floor(Number(finalSubOutcome.tokenStats?.promptTokens || 0)));
               const subCompletionTokens = Math.max(0, Math.floor(Number(finalSubOutcome.tokenStats?.completionTokens || 0)));
               if (subPromptTokens + subCompletionTokens > 0) {
-                recordTokenUsageLedger(this.appDb, {
+                settleTokenQuotaReservation(this.appDb, pendingSubReservationId, {
                   tenantId: user.tenantId,
                   userId: user.id,
                   deptId: user.deptId ?? null,
@@ -3725,6 +3775,7 @@ export class PiRuntimeManager {
                   promptTokens: subPromptTokens,
                   completionTokens: subCompletionTokens
                 });
+                pendingSubReservationId = undefined;
                 subTokensBooked = true;
               }
               if (finalSubOutcome.errorCode || finalSubOutcome.errorMessage) {
@@ -3895,7 +3946,7 @@ export class PiRuntimeManager {
               if (!subTokensBooked) {
                 const partial = getPartialTokenStatsFromError(err);
                 if (partial && partial.promptTokens + partial.completionTokens > 0) {
-                  recordTokenUsageLedger(this.appDb, {
+                  settleTokenQuotaReservation(this.appDb, pendingSubReservationId, {
                     tenantId: user.tenantId,
                     userId: user.id,
                     deptId: user.deptId ?? null,
@@ -3906,6 +3957,7 @@ export class PiRuntimeManager {
                     promptTokens: partial.promptTokens,
                     completionTokens: partial.completionTokens
                   });
+                  pendingSubReservationId = undefined;
                   subTokensBooked = true;
                 }
               }
@@ -3967,6 +4019,12 @@ export class PiRuntimeManager {
                 details: { trace, stepId, retryable: true, channelId: targetChannelId },
                 isError: true
               };
+            }
+            } finally {
+              if (pendingSubReservationId) {
+                releaseTokenQuotaReservation(this.appDb, pendingSubReservationId);
+                pendingSubReservationId = undefined;
+              }
             }
               })
             );
@@ -7406,15 +7464,18 @@ export class PiRuntimeManager {
         ? `附件：${attachmentNames.slice(0, 2).join('、')}\n需求：${cleaned}`
         : effectiveSource;
 
-    const live = await this.callMiniTaskModel(user, {
-      preferredModel: rawSetting,
-      systemPrompt:
-        '根据用户首条消息提炼一个 6 到 14 字的简洁中文对话标题。只输出标题本身，不要引号、前缀、技能英文名和多余标点。',
-      userContent: modelInput.slice(0, 320),
-      temperature: 0.2,
-      maxTokens: 64,
-      timeoutMs: 8000
-    });
+    const quotaCheck = checkTokenQuotaForUser(this.appDb, user);
+    const live = quotaCheck.allowed
+      ? await this.callMiniTaskModel(user, {
+          preferredModel: rawSetting,
+          systemPrompt:
+            '根据用户首条消息提炼一个 6 到 14 字的简洁中文对话标题。只输出标题本身，不要引号、前缀、技能英文名和多余标点。',
+          userContent: modelInput.slice(0, 320),
+          temperature: 0.2,
+          maxTokens: 64,
+          timeoutMs: 8000
+        })
+      : null;
     if (live?.tokenUsage && live.tokenUsage.promptTokens + live.tokenUsage.completionTokens > 0) {
       recordTokenUsageLedger(this.appDb, {
         tenantId: user.tenantId,
@@ -7713,6 +7774,9 @@ export class PiRuntimeManager {
     note?: string;
     conflict?: { fieldLabel: string; oldValue: string; suggestedValue: string } | null;
   } | null> {
+    if (!checkTokenQuotaForUser(this.appDb, user).allowed) {
+      return null;
+    }
     const userSettings = getUserSettings(this.appDb, user.id);
     const preferredModel =
       userSettings.autoTitleModel && userSettings.autoTitleModel !== 'off'

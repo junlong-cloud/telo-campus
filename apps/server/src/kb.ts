@@ -2503,6 +2503,11 @@ export async function searchKnowledgeBasesForUser(
             for (const item of json?.data || []) {
               const content = String(item.content || '').trim();
               if (!content) continue;
+              const rawScore =
+                item.score === undefined || item.score === null || item.score === ''
+                  ? 0.5
+                  : Number(item.score);
+              const score = Number.isFinite(rawScore) ? rawScore : 0;
               batchHits.push({
                 kbId: mapped.id,
                 kbName: mapped.name,
@@ -2510,7 +2515,7 @@ export async function searchKnowledgeBasesForUser(
                 fileName: String(item.knowledge_title || item.source || '知识库文档'),
                 chunkIndex: Number(item.chunk_index || 1),
                 snippet: content.slice(0, 900),
-                score: Number(item.score || 1),
+                score,
                 retrievalMode: 'external'
               });
             }
@@ -2579,7 +2584,9 @@ export async function searchKnowledgeBasesForUser(
   }
 
   if (hits.length > 1) {
-    hits.sort((a, b) => b.score - a.score);
+    hits.sort(
+      (a, b) => (Number.isFinite(b.score) ? b.score : 0) - (Number.isFinite(a.score) ? a.score : 0)
+    );
   }
   if (hits.length >= topK) return hits.slice(0, topK);
 

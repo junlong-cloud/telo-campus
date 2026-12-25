@@ -241,11 +241,12 @@ export const App: React.FC = () => {
       const ref = (document.referrer || '').trim();
       if (ref) {
         const parsed = new URL(ref);
-        if (
-          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-          parsed.origin !== window.location.origin
-        ) {
-          if (ancestors.length === 0 || ancestors.some((p) => matchesPattern(parsed.origin, p))) {
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          if (
+            parsed.origin === window.location.origin ||
+            ancestors.length === 0 ||
+            ancestors.some((p) => matchesPattern(parsed.origin, p))
+          ) {
             return parsed.origin;
           }
         }
@@ -262,7 +263,7 @@ export const App: React.FC = () => {
         // fall through
       }
     }
-    return '*';
+    return ancestors.length === 0 ? window.location.origin : '*';
   }, []);
 
   const notifyEmbedAuthExpired = useCallback(
@@ -1051,13 +1052,22 @@ export const App: React.FC = () => {
       ? api
           .exchangeCampusSsoToken(campusToken)
           .then(() => api.authMe())
-          .catch((err) => {
+          .catch(async (err) => {
             exchangeFailed = true;
+            const me = await api.authMe().catch(() => null);
+            const meRes = me as (AuthMeResponse & { frameAncestors?: string[] }) | null;
+            if (Array.isArray(meRes?.frameAncestors)) {
+              embedFrameAncestorsRef.current = meRes.frameAncestors;
+            }
             if (!cancelled) {
               notifyEmbedAuthExpired('sso_exchange_failed');
               notify(err instanceof ApiError ? err.message : '高校单点登录令牌无效或已过期，请重新进入', 'error');
             }
-            return { user: null, authModes: { local: true, campusSsoEnabled: true } };
+            return {
+              user: null,
+              authModes: meRes?.authModes || { local: true, campusSsoEnabled: true },
+              ...(Array.isArray(meRes?.frameAncestors) ? { frameAncestors: meRes.frameAncestors } : {})
+            };
           })
       : api.authMe();
     bootAuth
@@ -2077,10 +2087,11 @@ export const App: React.FC = () => {
   const handleSendMessage = async (
     text: string,
     overrideAttachments?: ChatAttachmentItem[],
-    options?: { regenerate?: boolean }
+    options?: { regenerate?: boolean; clearMatchingComposer?: boolean }
   ): Promise<boolean> => {
     if (isStreaming) return false;
     const isRegenerate = Boolean(options?.regenerate);
+    const clearMatchingComposer = Boolean(options?.clearMatchingComposer);
     const isFromQueue = overrideAttachments !== undefined;
     const stagedAttachments = isRegenerate ? [] : (overrideAttachments ?? pendingChatAttachments);
     const rawTrimmed = text.trim();
@@ -2144,7 +2155,7 @@ export const App: React.FC = () => {
     setStreamErrorIsQuota(false);
     setFailedSessionDraft(null);
     const draftSnapshot = !isRegenerate ? { text, attachments: uploadedAttachments } : null;
-    if (!isFromQueue && !isRegenerate) {
+    if (!isRegenerate && (!isFromQueue || (clearMatchingComposer && composerText.trim() === rawTrimmed))) {
       setEnhanceUndoText(null);
       setComposerText('');
       setPendingChatAttachments([]);
@@ -2796,7 +2807,7 @@ export const App: React.FC = () => {
       setFailedSessionDraft(null);
       setStreamError(null);
       setStreamErrorIsQuota(false);
-      void handleSendMessage(draft.text, draft.attachments);
+      void handleSendMessage(draft.text, draft.attachments, { clearMatchingComposer: true });
       return;
     }
     handleRegenerateLast();

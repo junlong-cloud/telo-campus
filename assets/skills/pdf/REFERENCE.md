@@ -1,5 +1,7 @@
 # PDF Processing Advanced Reference
 
+> **Web 服务端运行提示**：在 Telo Web 服务端环境中，默认未预装 `pypdfium2` / `reportlab` 等 Python 第三方 PDF 库且默认禁用 Python 沙箱；请优先使用平台内建 PDF 读取通道与 Node.js 脚本（如 `pdf-lib` 等），下文 Python 示例仅适用于具备相应依赖的本机环境参考。
+
 This document contains advanced PDF processing features, detailed examples, and additional libraries not covered in the main skill instructions.
 
 ## pypdfium2 Library (Apache/BSD License)

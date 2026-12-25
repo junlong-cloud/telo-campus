@@ -53,7 +53,7 @@ cp .env.example .env    # 务必完成下方「上线前 5 步安全检查」并
 docker compose up -d --build
 docker compose ps       # 等待 mysql 与 telo-campus 均变为 healthy（telo-campus 健康检查已校验 MySQL 就绪）
 ```
-- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 默认将内置 MySQL 端口仅绑定在 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306`（防止 Linux Docker iptables 绕过 `ufw` 暴露 `0.0.0.0:3306`；确需跨机直连可通过 `MYSQL_BIND_HOST` 显式改为指定内网 IP），并已透传 `TELO_COOKIE_SAMESITE`、`TELO_ALLOWED_CALLBACK_HOSTS`、`TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER` 与 `TELO_WEKNORA_CIRCUIT_BREAKER_MS`，同时自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
+- **开箱自动适配**：仓库已配 `.dockerignore` 自动屏蔽宿主机 `node_modules/`、`data/`、`.env` 与 `.git/`；`docker-compose.yml` 默认将内置 MySQL 端口仅绑定在 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306`（防止 Linux Docker iptables 绕过 `ufw` 暴露 `0.0.0.0:3306`；确需跨机直连可通过 `MYSQL_BIND_HOST` 显式改为指定内网 IP），并已透传 `TELO_COOKIE_SAMESITE`、`TELO_TRUST_PROXY`、`TELO_ALLOWED_CALLBACK_HOSTS`、`TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`、`TELO_WEKNORA_CIRCUIT_BREAKER_MS` 与 `TELO_WEKNORA_SEARCH_TIMEOUT_MS`，同时自动将容器内数据库指向内置 `mysql:3306`（无需手动把 `.env` 中的 `MYSQL_HOST=127.0.0.1` 改成 `mysql`，同一份 `.env` 同时兼容宿主机 `npm run db:init-mysql` 与 Docker Compose；如需容器直连外部校级 MySQL，可额外设置 `DOCKER_MYSQL_HOST` / `DOCKER_MYSQL_PORT`）。
 - **多实例/隔离联调**：未硬编码 `container_name`，可直接用 `PORT=3199 MYSQL_HOST_PORT=33099 TELO_HOST_DATA_DIR=/tmp/telo-staging docker compose -p telo-staging up -d --build` 在同机起独立验证栈，测完用 `docker compose -p telo-staging down -v --rmi local` 一键回收。
 - **宿主机 WeKnora 连通**：`.env.example` 默认注释 `WEKNORA_BASE_URL`，在 Docker Compose 内自动回退到 `http://host.docker.internal:8080`（已配置 `extra_hosts: host.docker.internal:host-gateway`）；未填 `WEKNORA_API_KEY` 或端口离线时自动安全降级至内建检索。
 - **双卷成对备份与重置运维红线**：宿主机 `./data` 目录（含 SQLite `teachcub.db`、上传附件与 `.master-key`）与 MySQL `mysql_data` 卷必须**成对备份、恢复或重置**，**严禁单独清空 `./data`（本地 SQLite）后直接连接旧 `mysql_data` 卷**。否则空 SQLite 重新初始化 `admin` 与内置助手时会生成全新随机主键 `id`，写穿镜像命中 MySQL 二级唯一键（如 `uq_users_tenant_username`、`uq_bots_tenant_slug`）而保留旧主键，导致 `db-health?reconcile=1` 长期 `inSync: false` 且 `repair=1` 无法自愈。
@@ -157,7 +157,7 @@ https://<telo-campus-domain>/?embed=campus-admin&campusToken=<sign返回值>
 
 ---
 
-## 五、常见排障清单（Top 18）
+## 五、常见排障清单（Top 17）
 
 | 现象 | 常见原因 | 排查与解决办法 |
 |---|---|---|

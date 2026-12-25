@@ -397,6 +397,9 @@ export class BackgroundRunManager {
           if (queue) {
             const idx = queue.indexOf(run);
             if (idx >= 0) queue.splice(idx, 1);
+            if (queue.length === 0) {
+              this.queuedRunsByUser.delete(run.userKey);
+            }
           }
           this.emitToRun(run, 'error', { message: '已取消排队中的任务' });
           this.finalizeRun(run, 'aborted');
@@ -449,6 +452,9 @@ export class BackgroundRunManager {
       if (run.cleanupTimer) clearTimeout(run.cleanupTimer);
       if (run.status === 'running' || run.status === 'queued') {
         run.aborted = true;
+        run.status = 'aborted';
+        run.queuePosition = 0;
+        run.finishedAt = Date.now();
         try {
           run.onAbort?.();
         } catch {

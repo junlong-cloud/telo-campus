@@ -488,7 +488,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     targetChannel: ChatChannelDTO,
     promptTextForPredict: string,
     onCompletedFlag: () => void,
-    onUserMessageConfirmed?: () => void
+    onUserMessageConfirmed?: (msg: ChannelMessageDTO) => void
   ) => {
     const isViewingTarget = () => activeChannelIdRef.current === targetChannel.id;
     const clearRunBadge = () => {
@@ -538,7 +538,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         }
       },
       onUserMessage: (msg: ChannelMessageDTO) => {
-        onUserMessageConfirmed?.();
+        onUserMessageConfirmed?.(msg);
         if (!isViewingTarget()) return;
         setMessages((prev) => (prev.some((x) => x.id === msg.id) ? prev : [...prev, msg]));
       },
@@ -1328,6 +1328,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     abortControllersRef.current.set(targetChannel.id, ac);
     let completedNormally = false;
     let userMessagePersisted = regenerate;
+    let persistedUserMsgId: string | null = null;
     const isViewingTarget = () => activeChannelIdRef.current === targetChannel.id;
 
     try {
@@ -1342,8 +1343,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
           () => {
             completedNormally = true;
           },
-          () => {
+          (msg) => {
             userMessagePersisted = true;
+            if (msg?.id) persistedUserMsgId = msg.id;
           }
         ),
         ac.signal
@@ -1415,8 +1417,18 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
             });
             void api
               .attachChannelStream(targetChannel.id, 0, reattachHandlers, reattachAc.signal)
-              .catch(() => {
-                // Non-fatal: keep synced messages visible
+              .catch((reErr) => {
+                if (
+                  (reErr as { name?: string })?.name !== 'AbortError' &&
+                  activeChannelIdRef.current === targetChannel.id
+                ) {
+                  const reMsg = reErr instanceof ApiError ? reErr.message : '断流重连失败，请稍后重试';
+                  const reIsQuota =
+                    (reErr instanceof ApiError && reErr.status === 429) ||
+                    /(?:额度|配额|上限|429)/.test(reMsg);
+                  setChannelStreamError(reMsg);
+                  setChannelStreamErrorIsQuota(reIsQuota);
+                }
               })
               .finally(() => {
                 if (abortControllersRef.current.get(targetChannel.id) === reattachAc) {
@@ -1442,12 +1454,28 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 }
               });
           } else if (msgRes && activeChannelIdRef.current === targetChannel.id) {
-            const latestMsg = msgRes.messages[msgRes.messages.length - 1];
-            if (
-              latestMsg &&
-              latestMsg.senderType === 'bot' &&
-              Date.parse(latestMsg.createdAt) >= sendStartedAt - 2000
-            ) {
+            let hasBotReply = false;
+            if (persistedUserMsgId) {
+              const userIdx = msgRes.messages.findIndex((m) => m.id === persistedUserMsgId);
+              if (userIdx >= 0) {
+                hasBotReply = msgRes.messages.slice(userIdx + 1).some((m) => m.senderType === 'bot');
+              } else {
+                const latestMsg = msgRes.messages[msgRes.messages.length - 1];
+                hasBotReply = Boolean(
+                  latestMsg &&
+                    latestMsg.senderType === 'bot' &&
+                    Date.parse(latestMsg.createdAt) >= sendStartedAt - 2000
+                );
+              }
+            } else {
+              const latestMsg = msgRes.messages[msgRes.messages.length - 1];
+              hasBotReply = Boolean(
+                latestMsg &&
+                  latestMsg.senderType === 'bot' &&
+                  Date.parse(latestMsg.createdAt) >= sendStartedAt - 2000
+              );
+            }
+            if (hasBotReply) {
               setChannelStreamError(null);
               setChannelStreamErrorIsQuota(false);
               setFailedChannelDraft(null);
@@ -2855,7 +2883,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                     draft.text,
                                     draft.attachments,
                                     draft.replyTo?.id || null,
-                                    true,
+                                    inputText.trim() === draft.text.trim(),
                                     false
                                   );
                                 } else {

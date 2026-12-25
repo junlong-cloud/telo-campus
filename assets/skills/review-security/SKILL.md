@@ -11,7 +11,7 @@ description: 对一次代码改动或整个项目做安全排查：查密钥凭�
 ## 1. 定范围与只读扫描
 
 - 明确是查「本次改动」还是「整个项目仓库」；查整仓优先盯：登录与鉴权入口、数据增删改接口、文件上传下载、外部 URL 请求、管理后台与配置/构建脚本。
-- 在桌面端用 `run_local_command` 做只读排查（绝不主动外发或篡改）：
+- 用 `run_local_command`（仅桌面端可用；Web 服务端改用 `run_project_script` 或由用户在终端执行）做只读排查（绝不主动外发或篡改）：
   - **密钥与凭据**：用 `search_project_files` 或 `git grep` 查硬编码 API Key（`sk-`、`AKIA`、`LTAI`、`ghp_`、`BEGIN PRIVATE KEY`、明文密码）、`.env` 是否误进仓库、`VITE_`/`NEXT_PUBLIC_` 是否误暴露私密密钥。
   - **依赖漏洞**：项目内可执行 `npm audit --omit=dev` 或 `pip list` 核对高危依赖。
 

@@ -52,7 +52,7 @@
 - `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型统计与近期审计。
 - `GET /api/admin/campus/db-health`：MySQL 连接池、镜像队列与 18 表对账/修复快照（普通教师 `403`）。
 - `GET/POST/DELETE /api/admin/campus/org/departments`、`/org/majors`、`/org/members` 及 **`DELETE /api/admin/campus/org/members/:id`**：全量写穿镜像 MySQL 与审计留痕；院系/专业删前若仍关联专业或成员归属返回 `409 Conflict` 精确中文提示。
-- `GET/PUT/DELETE /api/admin/campus/quotas` & `GET /api/admin/campus/ledger`：支持 `campus / dept / major / user` × `daily / weekly / monthly` 四级额度池与全入口消费账本（覆盖对话、任务、`/prompt/enhance`、`/prompt/predict-next`、`/btw`、IM、定时任务与微信）。
+- `GET/PUT/DELETE /api/admin/campus/quotas` & `GET /api/admin/campus/ledger`：支持 `campus / dept / major / user` × `daily / weekly / monthly` 四级额度池与全入口消费账本（覆盖对话、开放任务、`/prompt/enhance`、`/prompt/predict-next`、`/btw`、IM、定时任务、微信，以及 `delegate_subrun`、`auto_title`、`memory_extract`、`bot_quick_create`、`kb_vlm_ocr` 5 类专项入口；`delegate_to_bot` 子运行前执行原子预检/预占并在成功或异常部分消耗后幂等结算，`auto_title`/`memory_extract` 超额自动回退本地规则标题或优雅跳过）。
 - `GET/POST/DELETE /api/admin/campus/resources/distribute`：统一分发 `model`、`skill`、`bot`、`connector`、`kb` 五类资产，**五类资产全部在运行时真生效**；共享知识库撤销授权后受 `visibility / dept_id / major_id` 硬兜底保护，**绝不 Fail-Open**（退回 `personal` 自动清理旧授权）。
 - `GET /api/admin/campus/audit` & `GET /api/admin/campus/tasks`：全校 AI 审计日志与开放任务排障监控。
 
@@ -81,7 +81,7 @@
 - **知识库权限与外部隔离（`apps/server/src/kb.ts`）**：
   - 仅操作 Telo 自身映射的合法知识库，外部 WeKnora 建库统一使用 `[Telo]` 前缀；所有需要屏蔽的外部历史知识库通过 **`TELO_PROTECTED_EXTERNAL_KB_IDS`**（逗号分隔 UUID，大小写不敏感）在服务端强制过滤，禁止展示、检索或删改；
   - 共享知识库仅允许管理员或 `dept_admin` 创建/维护，访问同时校验 `visibility / dept_id / major_id` 与 `campus_resource_grants`（`kb_official_*` 保持零配置全校可用）；
-  - **受控并发 + 30s 短路熔断**：外部 WeKnora 多库检索默认并发度 4，全部 `fetch` 定时器在 `finally` 清理；发生断网/超时/5xx 时按 `TELO_WEKNORA_CIRCUIT_BREAKER_MS`（默认 `30000`ms）短路熔断并 `<100ms` 降级内建本地检索（HTTP 400/401/403/404 不误触熔断，管理端修改引擎配置或测试连通自动重置熔断）。
+  - **受控并发 + 2-strike 主机熔断 + 单库 15s 隔离**：外部 WeKnora 多库检索默认并发度 4、单次超时 `TELO_WEKNORA_SEARCH_TIMEOUT_MS=4500`（范围 `100–30000`），全部 `fetch` 定时器在 `finally` 清理；同批存在健康库时仅对异常单库执行 15s 隔离（`weknoraKbQuarantineUntil`，`min(ttlMs, 15000)`，按租户+URL+库 ID 隔离），连续 2 次失败（2-strike）或网络不可达时触发主机级熔断（`TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000`）并 `<100ms` 降级内建本地检索（HTTP 400/401/403/404 与 HTTP 200 非法 JSON 不误触熔断，外部结果 `score` 兼容合法 `0` 并安全兜底排序，管理端修改引擎配置或测试连通自动重置熔断）。
 - **产教本体与共享连接器（`apps/server/src/connectors.ts`）**：
   - 支持标准 Streamable HTTP MCP 端点（含 `campus-ontology-graph` 预设）与博查/Tavily 共享搜索连接器，支持四档高校可见性（`private` / `major_shared` / `dept_shared` / `campus_shared`），并与 `campus_resource_grants` 联动生效。
 - **Office 双层视觉/结构质检（`apps/server/src/deliverable-visual-qa.ts`）**：
