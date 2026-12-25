@@ -1378,6 +1378,7 @@ export function upsertTokenQuotaPolicy(
   }
   const warnRatio = rawWarn;
   const enabled = input.enabled !== false ? 1 : 0;
+  const safeActorName = String(actorName || '').trim().slice(0, 64);
   const now = new Date().toISOString();
 
   const existing = appDb.db
@@ -1395,14 +1396,14 @@ export function upsertTokenQuotaPolicy(
          SET token_limit = ?, warn_ratio = ?, enabled = ?, updated_by = ?, updated_at = ?
          WHERE id = ?`
       )
-      .run(tokenLimit, warnRatio, enabled, actorName, now, id);
+      .run(tokenLimit, warnRatio, enabled, safeActorName, now, id);
   } else {
     appDb.db
       .prepare(
         `INSERT INTO token_quota_policies (id, tenant_id, scope_type, scope_id, period, token_limit, warn_ratio, enabled, updated_by, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, tenantId, scopeType, scopeId, period, tokenLimit, warnRatio, enabled, actorName, now);
+      .run(id, tenantId, scopeType, scopeId, period, tokenLimit, warnRatio, enabled, safeActorName, now);
   }
 
   mirrorCampusRowToMysql(appDb.mysqlPool, 'token_quota_policies', {
@@ -1414,7 +1415,7 @@ export function upsertTokenQuotaPolicy(
     token_limit: tokenLimit,
     warn_ratio: warnRatio,
     enabled,
-    updated_by: actorName,
+    updated_by: safeActorName,
     updated_at: now
   });
 
@@ -1427,7 +1428,7 @@ export function upsertTokenQuotaPolicy(
     warnRatio,
     enabled: Boolean(enabled),
     usedTokens: getPeriodUsedTokens(appDb, tenantId, scopeType, scopeId, period),
-    updatedBy: actorName,
+    updatedBy: safeActorName,
     updatedAt: now
   };
 }
@@ -1659,13 +1660,14 @@ export function upsertCampusResourceGrant(
   if (!VALID_RESOURCE_TYPES.has(input.resourceType)) {
     throw new Error('不支持的资源分发类型');
   }
-  const resourceId = String(input.resourceId || '').trim();
-  const resourceName = String(input.resourceName || resourceId).trim();
+  const resourceId = String(input.resourceId || '').trim().slice(0, 128);
+  const resourceName = String(input.resourceName || resourceId).trim().slice(0, 191);
   const scopeType = VALID_QUOTA_SCOPES.has(input.scopeType) ? input.scopeType : 'campus';
   const scopeId = scopeType === 'campus' ? 'all' : String(input.scopeId || '').trim();
   if (!resourceId || !scopeId) throw new Error('资源 ID 与分发目标不能为空');
 
   const enabled = input.enabled !== false ? 1 : 0;
+  const safeActorName = String(actorName || '').trim().slice(0, 64);
   const now = new Date().toISOString();
   const existing = appDb.db
     .prepare(
@@ -1682,7 +1684,7 @@ export function upsertCampusResourceGrant(
          SET resource_name = ?, enabled = ?, updated_by = ?, updated_at = ?
          WHERE id = ?`
       )
-      .run(resourceName, enabled, actorName, now, id);
+      .run(resourceName, enabled, safeActorName, now, id);
   } else {
     appDb.db
       .prepare(
@@ -1690,7 +1692,7 @@ export function upsertCampusResourceGrant(
           id, tenant_id, resource_type, resource_id, resource_name, scope_type, scope_id, enabled, updated_by, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, tenantId, input.resourceType, resourceId, resourceName, scopeType, scopeId, enabled, actorName, now);
+      .run(id, tenantId, input.resourceType, resourceId, resourceName, scopeType, scopeId, enabled, safeActorName, now);
   }
 
   mirrorCampusRowToMysql(appDb.mysqlPool, 'campus_resource_grants', {
@@ -1702,7 +1704,7 @@ export function upsertCampusResourceGrant(
     scope_type: scopeType,
     scope_id: scopeId,
     enabled,
-    updated_by: actorName,
+    updated_by: safeActorName,
     updated_at: now
   });
 
@@ -1714,7 +1716,7 @@ export function upsertCampusResourceGrant(
     scopeType,
     scopeId,
     enabled: Boolean(enabled),
-    updatedBy: actorName,
+    updatedBy: safeActorName,
     updatedAt: now
   };
 }

@@ -1585,6 +1585,16 @@ export function getAccessibleBotForUser(
   return visible.find((b) => b.id === target || b.slug === target) ?? null;
 }
 
+export function getRunnableBotForUser(
+  appDb: AppDatabase,
+  user: UserDTO,
+  idOrSlug: string
+): BotDTO | null {
+  const bot = getAccessibleBotForUser(appDb, user, idOrSlug);
+  if (!bot || !bot.enabled) return null;
+  return bot;
+}
+
 export function canUserMutateBotRow(appDb: AppDatabase, user: UserDTO, raw: BotRow): boolean {
   if (raw.tenant_id !== user.tenantId) return false;
   if (user.role === 'admin') return true;

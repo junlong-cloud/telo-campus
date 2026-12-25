@@ -1303,7 +1303,8 @@ export function buildConnectorToolsForUser(
               visibility: freshRow.visibility,
               deptId: freshRow.dept_id,
               majorId: freshRow.major_id
-            })
+            }) ||
+            !isCampusResourceAuthorizedForUser(appDb, userRef, 'connector', freshRow.id)
           ) {
             return {
               content: [{ type: 'text', text: `连接器「${connectorName}」已停用或已移除，无法执行工具调用。` }],

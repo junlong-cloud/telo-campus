@@ -20,7 +20,7 @@ cp .env.example .env
 # 编辑 .env：按第二章与第六章完成密钥、数据库与域名配置
 
 npm install
-# 生产直连 MySQL 时先执行 38 张表两轮幂等初始化与 0 告警验收
+# 生产直连 MySQL 时先执行 39 张表两轮幂等初始化与 0 告警验收
 npm run db:init-mysql -- --verify-idempotent
 
 npm run build
@@ -89,7 +89,7 @@ npm run start
 | `TELO_PROTECTED_EXTERNAL_KB_IDS` | 空 | 禁止被 Telo-Campus 展示、检索或删改的外部 WeKnora 历史知识库 UUID（逗号分隔，大小写不敏感） |
 | `TELO_WEKNORA_CIRCUIT_BREAKER_MS` | `30000` | WeKnora 断网/超时/5xx 短路熔断窗口（毫秒；`0` 表示关闭熔断） |
 
-> **备份与迁移提示**：生产数据持久化依赖两部分——MySQL `telo_campus` 业务库与宿主机 `TEACHCUB_DATA_DIR`（含上传附件、`uploads/`、本地 SQLite 与 `.master-key`）。请建立每日定时备份并妥善保管 `TELO_MASTER_KEY`。
+> **双卷成对备份与重置红线**：生产数据持久化强依赖**成对配套**的两部分——MySQL `telo_campus` 业务库（`mysql_data` 卷）与宿主机 `TEACHCUB_DATA_DIR`（`./data`，含上传附件、`uploads/`、本地 SQLite `teachcub.db` 与 `.master-key`）。请建立每日同步定时备份并妥善保管 `TELO_MASTER_KEY`；**严禁单独清空或替换本地 SQLite `./data` 目录后继续连接旧 `mysql_data` 卷**（否则重新初始化 `admin` 与内置助手生成的随机主键 `id` 会与 MySQL 二级唯一索引冲突，导致 `db-health?reconcile=1` 永久 `inSync: false` 且 `repair=1` 无法自愈；如需重置环境必须双卷同步清空或成对恢复同一时间点备份）。
 
 ---
 
@@ -114,7 +114,7 @@ docker compose ps
    # 验收完成一键清理容器、匿名卷与镜像
    docker compose -p telo-staging down -v --rmi local
    ```
-3. **宿主机 `./data` 挂载与权限**：默认挂载 `${TELO_HOST_DATA_DIR:-./data}:/app/data`。Linux 服务器如采用独立目录（如 `/srv/telo-campus/data`），启动前请先 `mkdir -p` 并确保容器运行用户对该目录具备读写权限。
+3. **宿主机 `./data` 挂载与双卷成对持久化**：默认挂载 `${TELO_HOST_DATA_DIR:-./data}:/app/data`。Linux 服务器如采用独立目录（如 `/srv/telo-campus/data`），启动前请先 `mkdir -p` 并确保容器运行用户对该目录具备读写权限；重建容器时务必同时保留（或成对重置）`${TELO_HOST_DATA_DIR}` 与 `mysql_data` 卷，禁止单清 SQLite 连旧 MySQL。
 4. **`mysqlReady` 感知健康检查**：`telo-campus` 服务内置健康检查脚本直接请求 `http://127.0.0.1:3100/api/health`，明确断言 `d.ok && (d.dbDriver !== 'mysql' || d.mysqlReady)`；仅当应用与 MySQL 连接池双就绪时才标记为 `healthy`，可直接接入上游 Nginx / 负载均衡探活。
 5. **宿主机 WeKnora 互通**：已配置 `extra_hosts: host.docker.internal:host-gateway`，容器内未显式覆盖 `WEKNORA_BASE_URL` 时自动指向 `http://host.docker.internal:8080`；服务离线时经 30s 熔断自动降级内建检索不阻塞主业务。
 

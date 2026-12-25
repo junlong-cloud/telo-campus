@@ -4,7 +4,7 @@
 
 ---
 
-## 一、环境变量与 MySQL 38 表生产配置
+## 一、环境变量与 MySQL 39 表生产配置
 
 完整带注释模板见仓库根目录 [`.env.example`](../.env.example)。核心生产变量如下：
 
@@ -59,7 +59,7 @@ TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000 # WeKnora 检索断网/超时/5xx 短路�
 ```
 
 ### MySQL 8.0 / 达梦兼容架构与全异步仓储
-1. **38 张表 0 告警幂等建表**：建表脚本位于 `apps/server/src/db/schema.mysql.sql`（InnoDB + `utf8mb4_unicode_ci`，完整覆盖 `tenants`、`token_quota_reservations`、`delegation_steps` 等全部 **38 张表**，全量消除 `TINYINT(1)` 弃用语法）。可通过 `npm run db:init-mysql -- --verify-idempotent` 做两轮幂等建表与 0 告警验收。
+1. **39 张表 0 告警幂等建表**：建表脚本位于 `apps/server/src/db/schema.mysql.sql`（InnoDB + `utf8mb4_unicode_ci`，完整覆盖 `tenants`、`token_quota_reservations`、`delegation_steps`、`sso_consumed_tokens` 等全部 **39 张表**，全量消除 `TINYINT(1)` 弃用语法）。可通过 `npm run db:init-mysql -- --verify-idempotent` 做两轮幂等建表与 0 告警验收。
 2. **全异步仓储层（`CampusMysqlRepository`）与并发防超发事务**：
    - `apps/server/src/db/campus-mysql-repo.ts` 已完整实现 `CampusMysqlRepository`，覆盖组织架构、配额策略与账本、资源分发、审计日志、开放任务与连续序号 `seq` 日志、核心项目/交接/会话/消息异步 CRUD；
    - `checkAndReserveTokenQuota()` 按 `id ASC` 对匹配策略行加 `SELECT ... FOR UPDATE` 悲观锁并写入 `token_quota_reservations`，彻底杜绝高并发突发超发；`settleTokenQuotaReservation()` 以确定性主键 `led_<reservationId>` 实现幂等结算不重复扣账；

@@ -179,8 +179,18 @@ const TABLE_PK_MAP: Record<string, string> = {
   project_handoffs: 'project_id',
   user_settings: 'user_id',
   tenant_governance: 'tenant_id',
-  kb_access_grants: 'kb_id'
+  kb_access_grants: 'kb_id',
+  delegation_steps: 'step_id',
+  sso_consumed_tokens: 'replay_key'
 };
+
+export function clampMysqlLimit(raw: unknown, fallback: number, max: number): number {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+    return fallback;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(1, Math.min(max, Math.floor(n))) : fallback;
+}
 
 function normalizeOrgRole(raw?: string | null): CampusOrgRole {
   const v = String(raw || '').trim().toLowerCase() as CampusOrgRole;
@@ -730,6 +740,7 @@ export class CampusMysqlRepository {
     const tokenLimit = Math.max(0, Math.floor(Number(input.tokenLimit) || 0));
     const warnRatio = Math.max(0.1, Math.min(1, Number(input.warnRatio ?? 0.8) || 0.8));
     const enabled = input.enabled !== false ? 1 : 0;
+    const safeActorName = String(actorName || '').trim().slice(0, 64);
     const now = new Date().toISOString();
 
     const id = await this.mysqlPool.withTransaction(async (conn) => {
@@ -744,7 +755,7 @@ export class CampusMysqlRepository {
           `UPDATE token_quota_policies
            SET token_limit = ?, warn_ratio = ?, enabled = ?, updated_by = ?, updated_at = ?
            WHERE id = ?`,
-          [tokenLimit, warnRatio, enabled, actorName, now, existing.id]
+          [tokenLimit, warnRatio, enabled, safeActorName, now, existing.id]
         );
         return existing.id;
       }
@@ -753,7 +764,7 @@ export class CampusMysqlRepository {
         `INSERT INTO token_quota_policies
          (id, tenant_id, scope_type, scope_id, period, token_limit, warn_ratio, enabled, updated_by, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [nextId, tenantId, scopeType, scopeId, period, tokenLimit, warnRatio, enabled, actorName, now]
+        [nextId, tenantId, scopeType, scopeId, period, tokenLimit, warnRatio, enabled, safeActorName, now]
       );
       return nextId;
     });
@@ -768,7 +779,7 @@ export class CampusMysqlRepository {
       warnRatio,
       enabled: Boolean(enabled),
       usedTokens,
-      updatedBy: actorName,
+      updatedBy: safeActorName,
       updatedAt: now
     };
   }
@@ -1160,7 +1171,7 @@ export class CampusMysqlRepository {
     tenantId: string,
     opts?: { deptId?: string; userId?: string; limit?: number }
   ): Promise<TokenUsageLedgerItemDTO[]> {
-    const limit = Math.max(1, Math.min(200, Math.floor(Number(opts?.limit ?? 50))));
+    const limit = clampMysqlLimit(opts?.limit, 50, 200);
     const clauses = ['l.tenant_id = ?'];
     const params: MysqlParam[] = [tenantId];
     if (opts?.deptId) {
@@ -1258,13 +1269,14 @@ export class CampusMysqlRepository {
     if (!VALID_RESOURCE_TYPES.has(input.resourceType)) {
       throw new Error('不支持的资源分发类型');
     }
-    const resourceId = String(input.resourceId || '').trim();
-    const resourceName = String(input.resourceName || resourceId).trim();
+    const resourceId = String(input.resourceId || '').trim().slice(0, 128);
+    const resourceName = String(input.resourceName || resourceId).trim().slice(0, 191);
     const scopeType = VALID_QUOTA_SCOPES.has(input.scopeType) ? input.scopeType : 'campus';
     const scopeId = scopeType === 'campus' ? 'all' : String(input.scopeId || '').trim();
     if (!resourceId || !scopeId) throw new Error('资源 ID 与分发目标不能为空');
 
     const enabled = input.enabled !== false ? 1 : 0;
+    const safeActorName = String(actorName || '').trim().slice(0, 64);
     const now = new Date().toISOString();
     const id = await this.mysqlPool.withTransaction(async (conn) => {
       const [existingRows] = await conn.execute<RowDataPacket[]>(
@@ -1278,7 +1290,7 @@ export class CampusMysqlRepository {
           `UPDATE campus_resource_grants
            SET resource_name = ?, enabled = ?, updated_by = ?, updated_at = ?
            WHERE id = ?`,
-          [resourceName, enabled, actorName, now, existing.id]
+          [resourceName, enabled, safeActorName, now, existing.id]
         );
         return existing.id;
       }
@@ -1287,7 +1299,7 @@ export class CampusMysqlRepository {
         `INSERT INTO campus_resource_grants
          (id, tenant_id, resource_type, resource_id, resource_name, scope_type, scope_id, enabled, updated_by, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [nextId, tenantId, input.resourceType, resourceId, resourceName, scopeType, scopeId, enabled, actorName, now]
+        [nextId, tenantId, input.resourceType, resourceId, resourceName, scopeType, scopeId, enabled, safeActorName, now]
       );
       return nextId;
     });
@@ -1300,7 +1312,7 @@ export class CampusMysqlRepository {
       scopeType,
       scopeId,
       enabled: Boolean(enabled),
-      updatedBy: actorName,
+      updatedBy: safeActorName,
       updatedAt: now
     };
   }
@@ -1366,7 +1378,7 @@ export class CampusMysqlRepository {
     tenantId: string,
     opts?: { action?: string; deptId?: string; limit?: number }
   ): Promise<AiAuditLogDTO[]> {
-    const limit = Math.max(1, Math.min(200, Math.floor(Number(opts?.limit ?? 60))));
+    const limit = clampMysqlLimit(opts?.limit, 60, 200);
     const clauses = ['tenant_id = ?'];
     const params: MysqlParam[] = [tenantId];
     if (opts?.action) {
@@ -1424,7 +1436,7 @@ export class CampusMysqlRepository {
     const skillSlug = (input.skillSlug || '').trim();
     const modelTier: MysqlModelTier =
       input.modelTier === 'fast' || input.modelTier === 'strong' ? input.modelTier : 'default';
-    const title = String(input.title || input.prompt.replace(/\s+/g, ' ').slice(0, 60)).trim();
+    const title = String(input.title || input.prompt.replace(/\s+/g, ' ').slice(0, 60)).trim().slice(0, 255);
 
     await this.mysqlPool.execute(
       `INSERT INTO campus_tasks (
@@ -1468,7 +1480,7 @@ export class CampusMysqlRepository {
     tenantId: string,
     opts?: { userId?: string; status?: string; deptId?: string; majorId?: string; limit?: number }
   ): Promise<CampusTaskDTO[]> {
-    const limit = Math.max(1, Math.min(200, Math.floor(Number(opts?.limit ?? 50))));
+    const limit = clampMysqlLimit(opts?.limit, 50, 200);
     const clauses = ['tenant_id = ?'];
     const params: MysqlParam[] = [tenantId];
     if (opts?.userId) {
@@ -1563,7 +1575,7 @@ export class CampusMysqlRepository {
   }
 
   async getTaskLogs(taskId: string, limit = 100): Promise<CampusTaskLogDTO[]> {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = clampMysqlLimit(limit, 100, 500);
     const rows = await this.mysqlPool.query<{
       id: string;
       seq: number;
@@ -1684,7 +1696,7 @@ export class CampusMysqlRepository {
   }
 
   async listChatSessions(tenantId: string, userId: string, limit = 100): Promise<MysqlChatSessionRow[]> {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = clampMysqlLimit(limit, 100, 500);
     return this.mysqlPool.query<MysqlChatSessionRow>(
       `SELECT * FROM chat_sessions WHERE tenant_id = ? AND user_id = ? ORDER BY updated_at DESC LIMIT ${safeLimit}`,
       [tenantId, userId]
@@ -1710,7 +1722,7 @@ export class CampusMysqlRepository {
   }
 
   async listChatMessages(tenantId: string, sessionId: string, limit = 200): Promise<MysqlChatMessageRow[]> {
-    const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
+    const safeLimit = clampMysqlLimit(limit, 200, 1000);
     return this.mysqlPool.query<MysqlChatMessageRow>(
       `SELECT * FROM chat_messages WHERE tenant_id = ? AND session_id = ? ORDER BY created_at ASC LIMIT ${safeLimit}`,
       [tenantId, sessionId]

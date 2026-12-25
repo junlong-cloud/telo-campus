@@ -16,7 +16,7 @@ import { newId } from './crypto.js';
 import { mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 import { getUserSettings } from './settings.js';
 import { dispatchScheduledNotificationToIm } from './im.js';
-import { getAccessibleBotForUser } from './bots.js';
+import { getBotByIdOrSlug, getRunnableBotForUser } from './bots.js';
 import { postScheduledReportToTeloDm } from './channels.js';
 import { canUserIdAccessProject } from './files.js';
 import {
@@ -805,7 +805,7 @@ export async function executeScheduledTask(
   let pendingReservationId = quota.reservationId;
 
   try {
-    const bot = row.expert_id ? getAccessibleBotForUser(appDb, user, row.expert_id) : null;
+    const bot = row.expert_id ? getRunnableBotForUser(appDb, user, row.expert_id) : null;
     const safeProjectId =
       row.project_id && canUserIdAccessProject(appDb, user.tenantId, user.id, row.project_id)
         ? row.project_id
@@ -1067,8 +1067,12 @@ export function createScheduledTasksRouter(appDb: AppDatabase, runtime: PiRuntim
       return;
     }
     const reqExpertId = body.expertId ? String(body.expertId).trim() : null;
-    if (reqExpertId && reqExpertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, reqExpertId)) {
-      res.status(403).json({ error: '指定的助手不存在或无权访问' });
+    if (
+      reqExpertId &&
+      (reqExpertId.startsWith('bot_') || getBotByIdOrSlug(appDb, user.tenantId, reqExpertId)) &&
+      !getRunnableBotForUser(appDb, user, reqExpertId)
+    ) {
+      res.status(403).json({ error: '指定的助手不存在、已停用或无权访问' });
       return;
     }
 
@@ -1149,8 +1153,12 @@ export function createScheduledTasksRouter(appDb: AppDatabase, runtime: PiRuntim
           ? String(body.expertId).trim()
           : null
         : existing.expert_id;
-    if (expertId && expertId.startsWith('bot_') && !getAccessibleBotForUser(appDb, user, expertId)) {
-      res.status(403).json({ error: '指定的助手不存在或无权访问' });
+    if (
+      expertId &&
+      (expertId.startsWith('bot_') || getBotByIdOrSlug(appDb, user.tenantId, expertId)) &&
+      !getRunnableBotForUser(appDb, user, expertId)
+    ) {
+      res.status(403).json({ error: '指定的助手不存在、已停用或无权访问' });
       return;
     }
     const kbJson =

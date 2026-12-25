@@ -2,8 +2,8 @@
 /**
  * Telo-Campus 若依/高校业务系统全链路联调冒烟脚本（3 分钟验通）
  * 用法：
- *   1. 启动服务：TELO_CAMPUS_SERVICE_KEY=demo-key TELO_CAMPUS_SSO_SECRET=demo-secret npm run start
- *   2. 运行联调：TELO_BASE_URL=http://127.0.0.1:3100 TELO_CAMPUS_SERVICE_KEY=demo-key TELO_CAMPUS_SSO_SECRET=demo-secret npm run smoke:campus
+ *   1. 启动服务：TELO_CAMPUS_SERVICE_KEY=smoke_service_key_32chars_000001 TELO_CAMPUS_SSO_SECRET=smoke_sso_secret_32chars_000002 npm run start
+ *   2. 运行联调：TELO_BASE_URL=http://127.0.0.1:3100 TELO_CAMPUS_SERVICE_KEY=smoke_service_key_32chars_000001 TELO_CAMPUS_SSO_SECRET=smoke_sso_secret_32chars_000002 npm run smoke:campus
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -126,10 +126,17 @@ async function main() {
     200
   );
   assert.equal(taskDetail.task?.taskId, taskRes.task.taskId);
-  console.log('4) 提交与查询 /api/v1/tasks =>', {
+  // 查询完成后立即取消冒烟任务，防止配置真实模型密钥时后台消耗 Token 与遗留运行任务
+  const { data: cancelledRes } = await fetchJson(
+    `${baseUrl}/api/v1/tasks/${encodeURIComponent(taskRes.task.taskId)}/cancel`,
+    { method: 'POST', headers: teacherHeaders, body: '{}' },
+    200
+  );
+  assert.equal(cancelledRes.task?.status, 'cancelled');
+  console.log('4) 提交、查询并取消清理 /api/v1/tasks =>', {
     taskId: taskDetail.task.taskId,
-    status: taskDetail.task.status,
-    currentPhase: taskDetail.task.currentPhase
+    initialStatus: taskDetail.task.status,
+    cleanedStatus: cancelledRes.task.status
   });
 
   // 5. 验证普通教师无权访问 /api/admin/campus/db-health（必须返回 403）
@@ -155,13 +162,20 @@ async function main() {
   const cookiePair = setCookie.split(';')[0] || '';
   assert.ok(cookiePair.includes('='), 'SSO 换票应下发 HttpOnly 会话 Cookie');
 
-  // 单次消费防重放校验：同一 campusToken 二次换票必须返回 401
+  // 单次消费防重放校验：同一 campusToken 二次换票与 Authorization: Bearer 复用均必须返回 401
   await fetchJson(
     `${baseUrl}/api/auth/campus-sso/exchange`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: adminToken })
+    },
+    401
+  );
+  await fetchJson(
+    `${baseUrl}/api/v1/tasks`,
+    {
+      headers: { Authorization: `Bearer ${adminToken}` }
     },
     401
   );
@@ -199,7 +213,12 @@ async function main() {
   assert.equal(dbHealthReconcile.dbDriver, health.dbDriver);
   assert.ok('mysql' in dbHealthReconcile && 'reconciliation' in dbHealthReconcile);
   if (dbHealthReconcile.dbDriver === 'mysql' && dbHealthReconcile.mysql?.ready) {
-    assert.ok(dbHealthReconcile.reconciliation && typeof dbHealthReconcile.reconciliation.inSync === 'boolean');
+    assert.ok(dbHealthReconcile.reconciliation, 'MySQL 模式 ?reconcile=1 必须返回 reconciliation 结果');
+    assert.equal(
+      dbHealthReconcile.reconciliation.inSync,
+      true,
+      'SQLite 与 MySQL 18 表对账必须完全一致（inSync === true）'
+    );
   }
   console.log('7) 管理员 /api/admin/campus/db-health(?reconcile=1) 健康快照 =>', {
     dbDriver: dbHealthReconcile.dbDriver,

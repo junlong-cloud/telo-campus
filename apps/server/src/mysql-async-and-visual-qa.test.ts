@@ -67,11 +67,13 @@ test('schema.mysql.sql is MySQL 8.0 / Dameng clean with zero deprecated integer 
     'token_usage_ledger',
     'token_quota_reservations',
     'campus_resource_grants',
-    'ai_audit_logs'
+    'ai_audit_logs',
+    'delegation_steps',
+    'sso_consumed_tokens'
   ]) {
     assert.ok(tables.includes(required), `Missing required table: ${required}`);
   }
-  assert.ok(tables.length >= 37, `Expected >= 37 production tables, got ${tables.length}`);
+  assert.ok(tables.length >= 39, `Expected >= 39 production tables, got ${tables.length}`);
   assert.match(sql, /UNIQUE\s+KEY\s+uq_campus_task_logs_seq\s*\(\s*task_id\s*,\s*seq\s*\)/i);
   assert.match(sql, /KEY\s+idx_token_ledger_major_time/i);
   assert.match(sql, /KEY\s+idx_token_ledger_task/i);

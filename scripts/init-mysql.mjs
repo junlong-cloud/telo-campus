@@ -14,17 +14,53 @@ import mysql from 'mysql2/promise';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MIN_EXPECTED_TABLES = 39;
+
 function loadDotEnvIfPresent() {
   const envPath = path.join(repoRoot, '.env');
   if (!fs.existsSync(envPath)) return;
-  for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-    if (!(key in process.env)) process.env[key] = val;
+  let content;
+  try {
+    content = fs.readFileSync(envPath, 'utf8');
+  } catch {
+    return;
+  }
+  for (const rawLine of content.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('export ')) {
+      line = line.slice(7).trim();
+    }
+    const eqIdx = line.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    if (!ENV_KEY_RE.test(key)) continue;
+    if (process.env[key] !== undefined) continue;
+
+    let value = line.slice(eqIdx + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      const quote = value[0];
+      value = value.slice(1, -1);
+      if (quote === '"') {
+        value = value
+          .replace(/\\n/g, '\n')
+          .replace(/\\r/g, '\r')
+          .replace(/\\t/g, '\t')
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, '\\');
+      }
+    } else {
+      const commentIdx = value.search(/\s+#/);
+      if (commentIdx >= 0) {
+        value = value.slice(0, commentIdx).trim();
+      }
+    }
+
+    process.env[key] = value;
   }
 }
 
@@ -214,8 +250,14 @@ try {
   const pass1 = await runSchemaPass('第 1 轮建表');
   if (verifyIdempotent) {
     const pass2 = await runSchemaPass('第 2 轮幂等复验');
-    if (pass1.tableCount !== pass2.tableCount || pass1.unexpectedWarnings.length > 0 || pass2.unexpectedWarnings.length > 0) {
-      console.error('[init-mysql] 幂等或零告警校验未通过');
+    if (
+      pass1.tableCount < MIN_EXPECTED_TABLES ||
+      pass2.tableCount < MIN_EXPECTED_TABLES ||
+      pass1.tableCount !== pass2.tableCount ||
+      pass1.unexpectedWarnings.length > 0 ||
+      pass2.unexpectedWarnings.length > 0
+    ) {
+      console.error(`[init-mysql] 幂等、零告警或表数量校验未通过（要求 >= ${MIN_EXPECTED_TABLES} 张表）`);
       process.exitCode = 1;
     } else {
       console.log(`[init-mysql] 幂等校验通过！库 ${database} 稳定包含 ${pass2.tableCount} 张表且零弃用告警。`);

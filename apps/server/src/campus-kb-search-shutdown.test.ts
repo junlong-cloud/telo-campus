@@ -105,7 +105,7 @@ function createInMemoryMockMysqlPool(opts?: { closeDelayMs?: number }): {
     lastError: null,
     lastPingAt: new Date().toISOString(),
     async ensureSchema() {
-      return { executedStatements: 38, tableCount: 38, warnings: [] };
+      return { executedStatements: 39, tableCount: 39, warnings: [] };
     },
     async ping() {
       return true;
@@ -165,7 +165,7 @@ function createInMemoryMockMysqlPool(opts?: { closeDelayMs?: number }): {
         database: 'telo_campus_mock',
         sslMode: 'disabled',
         allowPublicKeyRetrieval: true,
-        tableCount: 38,
+        tableCount: 39,
         lastPingAt: pool.lastPingAt,
         lastError: null,
         mirror: { ...metrics }

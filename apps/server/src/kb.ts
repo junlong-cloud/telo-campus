@@ -3065,7 +3065,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
   router.post('/knowledge-bases', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const body = (req.body || {}) as Partial<CreateKbRequest>;
-    const name = (body.name || '').trim();
+    const name = (body.name || '').trim().slice(0, 191);
     if (!name) {
       res.status(400).json({ error: '请输入知识库名称' });
       return;
@@ -3134,7 +3134,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       return;
     }
     const body = (req.body || {}) as UpdateKbRequest;
-    const name = body.name !== undefined ? body.name.trim() || existing.name : existing.name;
+    const name = body.name !== undefined ? body.name.trim().slice(0, 191) || existing.name : existing.name;
     const description = body.description !== undefined ? body.description.trim() : existing.description;
     const scope = body.scope === 'shared' || body.scope === 'personal' ? body.scope : existing.scope;
     const priv = scope === 'shared' ? resolveSharedKbPrivilege(appDb, user) : null;
@@ -3145,12 +3145,16 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       }
     }
 
+    const existingVis = String(existing.visibility || '').trim().toLowerCase();
     const nextVisibility =
       scope === 'personal'
         ? 'private'
         : priv?.isDeptAdmin
           ? 'dept_shared'
-          : 'campus_shared';
+          : existing.scope === 'shared' &&
+              (existingVis === 'dept_shared' || existingVis === 'major_shared' || existingVis === 'campus_shared')
+            ? existingVis
+            : 'campus_shared';
     const nextDeptId =
       scope === 'personal'
         ? null

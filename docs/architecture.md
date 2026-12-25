@@ -14,9 +14,9 @@
 
 ---
 
-## 2. 双引擎数据库架构：MySQL 8.0 / 达梦 38 表与 18 表写穿对账
+## 2. 双引擎数据库架构：MySQL 8.0 / 达梦 39 表与 18 表写穿对账
 
-- **生产库 38 张表（0 告警幂等）**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **38 张** InnoDB + `utf8mb4_unicode_ci` 生产表（含 `tenants`、`users`、`auth_sessions`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`token_quota_reservations`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`delegation_steps`、`projects`、`project_files`、`project_handoffs`、`chat_sessions`、`chat_messages`、`bots`、`chat_channels`、`channel_messages`、`knowledge_bases`、`kb_files`、`kb_chunks`、`mcp_connectors`、`user_memories`、`bot_notes` 等），已消除 `TINYINT(1)` 弃用告警，支持 `npm run db:init-mysql -- --verify-idempotent` 两轮幂等验证。
+- **生产库 39 张表（0 告警幂等）**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **39 张** InnoDB + `utf8mb4_unicode_ci` 生产表（含 `tenants`、`users`、`auth_sessions`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`token_quota_reservations`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`delegation_steps`、`sso_consumed_tokens`、`projects`、`project_files`、`project_handoffs`、`chat_sessions`、`chat_messages`、`bots`、`chat_channels`、`channel_messages`、`knowledge_bases`、`kb_files`、`kb_chunks`、`mcp_connectors`、`user_memories`、`bot_notes` 等），已消除 `TINYINT(1)` 弃用告警，支持 `npm run db:init-mysql -- --verify-idempotent` 两轮幂等验证。
 - **全异步仓储层（`CampusMysqlRepository`）**：`apps/server/src/db/campus-mysql-repo.ts` 实现组织架构、配额策略与账本、资源分发、审计日志、开放任务与连续序号 `seq` 日志、核心项目/交接/会话/消息异步 CRUD，并通过 `token_quota_reservations` + `SELECT ... FOR UPDATE` 悲观行锁杜绝高并发配额超发，以确定性主键 `led_<reservationId>` 保证结算幂等。
 - **单实例运行态与 18 表写穿镜像**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署以本地 SQLite 承载低延迟同步读（含 `BEGIN IMMEDIATE` 原子配额预占），同时经 `apps/server/src/db/mysql-adapter.ts` 有界重试队列向 MySQL 执行全参数化 `ON DUPLICATE KEY UPDATE col = ?`（零 Warning 1287）写穿镜像及删除同步（含 `TABLE_PK_MAP` 主键映射与 `project_handoffs`/`org_group_members` 级联同步），并后台周期探活自愈。
 - **双库对账与自动修复**：管理员调用 `GET /api/admin/campus/db-health?reconcile=1`（支持追加 `&repair=1`）前自动刷盘镜像队列，对 **18 张全校核心表**（`DEFAULT_RECONCILE_TABLES`：`tenants`、`users`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`projects`、`project_handoffs`、`chat_sessions`、`knowledge_bases`、`kb_files`、`mcp_connectors`、`bots`）执行逐表条数、缺失 ID 与账本校验并支持自动补齐。
@@ -30,7 +30,7 @@
    - 首次空库初始化支持读取 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（未配置时维持 `admin123` 兼容本地测试，但在生产或 MySQL 模式下会打印明确安全告警）。
 2. **若依一次性 SSO 与跨站 HTTPS iframe 闭环（`apps/server/src/campus-sso.ts` / `auth.ts`）**：
    - `TELO_CAMPUS_SERVICE_KEY` 与 `TELO_CAMPUS_SSO_SECRET` 均经 `isStrongConfiguredSecret` 校验（拒绝 `<16` 位与 `replace_with_*`/`change_me*` 占位串）；默认 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0` 禁止经 `X-Campus-Role: admin` / `X-Campus-Org-Role: campus_admin` 服务头提权；按 `external_user_id` 匹配阻断撞名接管本地管理员。
-   - 一次性 `campusToken`（`campus.<base64url(json)>.<sig>`）强制有限正数 `exp`、`nbf` 与 `HS256` 校验；`POST /api/auth/campus-sso/exchange` 单次消费防重放（二次返回 `401`），且**已消费令牌同步禁止作为 `Authorization: Bearer` 复用访问业务 API**；前端在换票请求前同步 `history.replaceState` 剥离地址栏令牌。
+   - 一次性 `campusToken`（`campus.<base64url(json)>.<sig>`）强制有限正数 `exp`、`nbf` 与 `HS256` 校验；`POST /api/auth/campus-sso/exchange` 持久化单次消费防重放（写入 `sso_consumed_tokens` 并写穿镜像 MySQL，服务重启后未过期已消费票据仍返回 `401`），且**已消费令牌同步禁止作为 `Authorization: Bearer` 复用访问业务 API**（兼容大小写无关 `^bearer\s+` 前缀）；前端在换票请求前同步 `history.replaceState` 剥离地址栏令牌。
    - 会话 Cookie 通过 `TELO_COOKIE_SAMESITE` 控制（默认 `lax`，跨站 HTTPS iframe 嵌入若依必配 `none` 并由服务端强制附加 `Secure`，登录/SSO 换票/登出属性严格一致）；嵌入态（`?embed=campus-admin`）换票失败或会话 401 时，前端向父窗口发送脱敏 `postMessage({ type: 'telo:auth-expired', source: 'telo-campus', reason })` 触发若依自动刷新票据。
 3. **CORS、CSP、SSRF、沙箱与 XSS 红队防线**：
    - `TELO_ALLOWED_ORIGINS` 与 `TELO_FRAME_ANCESTORS`（支持 `https://*.campus.edu.cn` 子域通配）自动剔除尾斜杠并在格式非法时打印启动告警；生产禁用通配反射。

@@ -1602,9 +1602,49 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
 
   router.delete('/project-groups/:id', (req: AuthedRequest, res) => {
     const user = req.authUser!;
+    const affectedProjects = appDb.db
+      .prepare(
+        `SELECT id, tenant_id, user_id, name, description, is_bot_workspace, owner_bot_id,
+                local_path, pinned, visibility, dept_id, major_id, created_at
+         FROM projects
+         WHERE group_id = ? AND tenant_id = ? AND user_id = ?`
+      )
+      .all(req.params.id, user.tenantId, user.id) as Array<{
+      id: string;
+      tenant_id: string;
+      user_id: string;
+      name: string;
+      description: string;
+      is_bot_workspace?: number | null;
+      owner_bot_id?: string | null;
+      local_path?: string | null;
+      pinned?: number | null;
+      visibility?: string | null;
+      dept_id?: string | null;
+      major_id?: string | null;
+      created_at: string;
+    }>;
     appDb.db
       .prepare('UPDATE projects SET group_id = NULL WHERE group_id = ? AND tenant_id = ? AND user_id = ?')
       .run(req.params.id, user.tenantId, user.id);
+    for (const p of affectedProjects) {
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'projects', {
+        id: p.id,
+        tenant_id: p.tenant_id,
+        user_id: p.user_id,
+        group_id: null,
+        name: p.name,
+        description: p.description ?? '',
+        is_bot_workspace: Number(p.is_bot_workspace ?? 0),
+        owner_bot_id: p.owner_bot_id ?? null,
+        local_path: p.local_path ?? null,
+        pinned: Number(p.pinned ?? 0),
+        visibility: p.visibility || 'private',
+        dept_id: p.dept_id ?? null,
+        major_id: p.major_id ?? null,
+        created_at: p.created_at
+      });
+    }
     appDb.db
       .prepare('DELETE FROM project_groups WHERE id = ? AND tenant_id = ? AND user_id = ?')
       .run(req.params.id, user.tenantId, user.id);
@@ -1622,7 +1662,7 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       deptId?: string | null;
       majorId?: string | null;
     };
-    const name = (body.name || '').trim();
+    const name = (body.name || '').trim().slice(0, 191);
     if (!name) {
       res.status(400).json({ error: '请输入项目名称' });
       return;
@@ -1746,7 +1786,7 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       majorId?: string | null;
     };
 
-    const nextName = body.name !== undefined ? body.name.trim() || proj.name : proj.name;
+    const nextName = body.name !== undefined ? body.name.trim().slice(0, 191) || proj.name : proj.name;
     const nextDesc = body.description !== undefined ? body.description.trim() : proj.description;
     const nextPinned = body.pinned !== undefined ? (body.pinned ? 1 : 0) : Number(proj.pinned ?? 0);
     const scopeRes = resolveAuthorizedResourceScope(appDb, user, {
@@ -1895,14 +1935,56 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
         .prepare('SELECT project_id FROM project_handoffs WHERE project_id = ? AND tenant_id = ? LIMIT 1')
         .get(proj.id, proj.tenant_id)
     );
+    const affectedSessions = appDb.db
+      .prepare(
+        `SELECT id, tenant_id, user_id, title, mode, permission, model, thinking_level,
+                selected_kb_ids_json, selected_expert_id, pinned, archived, created_at, updated_at
+         FROM chat_sessions
+         WHERE project_id = ? AND tenant_id = ?`
+      )
+      .all(proj.id, proj.tenant_id) as Array<{
+      id: string;
+      tenant_id: string;
+      user_id: string;
+      title: string;
+      mode?: string | null;
+      permission?: string | null;
+      model?: string | null;
+      thinking_level?: string | null;
+      selected_kb_ids_json?: string | null;
+      selected_expert_id?: string | null;
+      pinned?: number | null;
+      archived?: number | null;
+      created_at: string;
+      updated_at: string;
+    }>;
     appDb.db.prepare('DELETE FROM project_files WHERE project_id = ?').run(proj.id);
     appDb.db
       .prepare('DELETE FROM project_handoffs WHERE project_id = ? AND tenant_id = ?')
       .run(proj.id, proj.tenant_id);
     appDb.db
-      .prepare('UPDATE chat_sessions SET project_id = NULL WHERE project_id = ? AND user_id = ?')
-      .run(proj.id, user.id);
+      .prepare('UPDATE chat_sessions SET project_id = NULL WHERE project_id = ? AND tenant_id = ?')
+      .run(proj.id, proj.tenant_id);
     appDb.db.prepare('DELETE FROM projects WHERE id = ?').run(proj.id);
+    for (const s of affectedSessions) {
+      mirrorCampusRowToMysql(appDb.mysqlPool, 'chat_sessions', {
+        id: s.id,
+        tenant_id: s.tenant_id,
+        user_id: s.user_id,
+        project_id: null,
+        title: s.title,
+        mode: s.mode || 'agent',
+        permission: s.permission || 'ask',
+        model: s.model || 'deepseek-flash',
+        thinking_level: s.thinking_level || 'default',
+        selected_kb_ids_json: s.selected_kb_ids_json || '[]',
+        selected_expert_id: s.selected_expert_id ?? null,
+        pinned: Number(s.pinned ?? 0),
+        archived: Number(s.archived ?? 0),
+        created_at: s.created_at,
+        updated_at: s.updated_at
+      });
+    }
     for (const pf of projFileIds) {
       mirrorCampusDeleteToMysql(appDb.mysqlPool, 'project_files', pf.id, proj.tenant_id);
     }
