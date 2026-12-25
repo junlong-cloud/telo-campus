@@ -424,7 +424,9 @@ test('survey-bot V6 upgrades: native Word page-bottom footnotes, figure caption 
     const docXmlCheck = zCheck.get('word/document.xml')?.toString('utf8') || '';
     assert.ok(docXmlCheck.includes('<w:titlePg/>'), 'cover document must enable titlePage to hide header/footer on cover');
     assert.ok(docXmlCheck.includes('PAGEREF toc_sec_1'), 'TOC must include dynamic PAGEREF fields for real page numbers');
-    assert.ok(docXmlCheck.includes('<w:vertAlign w:val="superscript"/>') && docXmlCheck.includes('>,</w:t>'), 'adjacent footnotes must be separated by superscript comma');
+    assert.ok(docXmlCheck.includes('<w:vertAlign w:val="superscript"/>') && docXmlCheck.includes(',\u2060</w:t>'), 'adjacent footnotes must be separated by non-breaking superscript comma');
+    const firstTblHeaderRow = docXmlCheck.match(/<w:tr\b[\s\S]*?<w:tblHeader\/>[\s\S]*?<\/w:tr>/)?.[0] || '';
+    assert.ok(firstTblHeaderRow.includes('<w:keepNext/>'), 'table header row cells must set keepNext to prevent orphan headers and PDF row-drop bugs');
   } finally {
     fs.rmSync(imgDir, { recursive: true, force: true });
   }

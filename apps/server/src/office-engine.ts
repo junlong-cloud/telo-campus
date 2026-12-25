@@ -101,7 +101,10 @@ function visualTextWidth(text: string): number {
 }
 
 function cleanText(raw: string): string {
-  return String(raw ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+  return String(raw ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    // Keep checkbox □ bound to its option label so □ never orphans at line end
+    .replace(/□\s+/g, '□\u00A0');
 }
 
 interface FootnoteRegistry {
@@ -226,11 +229,11 @@ function parseInlineRuns(
         const key = token.slice(2, -1).trim();
         const fnId = base.footnoteRegistry ? base.footnoteRegistry.resolve(key) : null;
         if (fnId !== null) {
-          // Separate adjacent superscript footnote numbers (e.g. ¹⁴,¹⁵) so they never fuse visually into ¹⁴¹⁵
+          // Separate adjacent superscript footnote numbers (e.g. ¹⁴,¹⁵) with Word Joiners so they never fuse or split across lines
           if (runs.length > 0 && runs[runs.length - 1] instanceof FootnoteReferenceRun) {
             runs.push(
               new TextRun({
-                text: ',',
+                text: '\u2060,\u2060',
                 superScript: true,
                 size: Math.max(16, size - 2),
                 color,
@@ -547,6 +550,7 @@ function buildStyledDocxTable(
     const headerPlain = (paddedHeaders[ci] || '').replace(/\*\*|`/g, '').replace(/<br\s*\/?>/gi, ' ').trim();
     if (/^(?:序号|层级)$/.test(headerPlain)) return 560;
     if (/(?:缺口编号|照片编号|编号)/.test(headerPlain) && colCount <= 7) return 1280;
+    if (/(?:学校名称|院校名称)/.test(headerPlain) && colCount <= 6) return 1450;
     if (/(?:网址|链接)/.test(headerPlain) && colCount <= 7) return 1850;
     if (/(?:专业.*代码|代码|编码|域名|出处)/.test(headerPlain) && colCount <= 7) return 1450;
     if (/(?:等级|文号)/.test(headerPlain) && colCount <= 7) return 1020;
@@ -615,6 +619,7 @@ function buildStyledDocxTable(
         children: [
           new Paragraph({
             alignment: align,
+            keepNext: true,
             spacing: { before: 20, after: 20, line: 260 },
             children: parseInlineRuns(h, { size: fontSize, color: DOC_COLOR_PRIMARY, bold: true, footnoteRegistry })
           })
