@@ -11,6 +11,7 @@ import { getSkillDetailForUser, listSkillsForUser } from './catalog.js';
 import { buildProDocxBuffer } from './office-engine.js';
 import { resolveDelegationModelId } from './pi-runtime.js';
 import { readZipArchive } from './pptx-studio.js';
+import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
 
 function createTempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v19-common-'));
@@ -321,4 +322,40 @@ test('survey-bot V4 cross-major polish: multi-star preservation, <br> cell break
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(imgDir, { recursive: true, force: true });
   }
+});
+
+test('survey-bot V5 upgrades: clickable Word ExternalHyperlink, 14-appendix pagination, and pendingNet/hyperlink/appendix audit', async () => {
+  const md = [
+    '# 第一部分 调研背景',
+    '依据[教育部关键要素改革意见](http://www.moe.gov.cn/srcsite/A07/zcs_zhgg/202602/t20260212_1428773.html)及官网 https://www.osta.org.cn/ 核验。',
+    '# 第二部分 调研基本情况',
+    '校内私有数据留白：【待学校补充：系部实训台账】。',
+    '# 第三部分 调研分析',
+    '职业本科与高职专科三维定位区分及职业分类大典 6-05-01-01。',
+    '# 第四部分 调研结论与人才培养转化路径',
+    '总结与转化建议。',
+    '# 附件 支撑材料',
+    '## 附件 1：相关政策文件',
+    '表A1-1 政策表',
+    '| 序号 | 政策 | 网址 |',
+    '| :-: | :--- | :--- |',
+    '| 1 | 纺织数字化转型方案 | https://app.www.gov.cn/govdata/gov/202506/19/531246/article.html |',
+    '## 附件 2：调研行业组织明细表',
+    '中国服装协会 http://www.cnga.org.cn/'
+  ].join('\n');
+
+  const buf = await buildProDocxBuffer({
+    title: '职业本科专业人才需求调研报告',
+    includeCover: true,
+    includeToc: true,
+    markdownBody: md
+  });
+  const audit = auditSurveyDocxBuffer(buf, md);
+  assert.equal(audit.pendingNetCount, 0, 'V5 live-web report must have zero 【待联网】 markers');
+  assert.ok(
+    audit.clickableHyperlinkCount >= 4,
+    `Expected >=4 clickable Word ExternalHyperlinks in document.xml.rels, got ${audit.clickableHyperlinkCount}`
+  );
+  assert.equal(audit.appendixCount, 2, 'audit must accurately count numbered appendices');
+  assert.equal(audit.rawMarkdownLeakCount, 0);
 });

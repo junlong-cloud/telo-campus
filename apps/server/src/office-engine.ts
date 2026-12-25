@@ -4,6 +4,7 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
+  ExternalHyperlink,
   Footer,
   Header,
   HeadingLevel,
@@ -98,16 +99,16 @@ function cleanText(raw: string): string {
 function parseInlineRuns(
   rawText: string,
   base: { size?: number; color?: string; bold?: boolean; italics?: boolean } = {}
-): TextRun[] {
+): Array<TextRun | ExternalHyperlink> {
   const fullText = cleanText(rawText);
   const segments = fullText.split(/<br\s*\/?>/gi);
-  const runs: TextRun[] = [];
+  const runs: Array<TextRun | ExternalHyperlink> = [];
   const size = base.size ?? 21; // 10.5pt
   const color = base.color ?? DOC_COLOR_TEXT;
 
-  // Match bold-wrapped/plain 【待...】 gap tags, **bold**, *italic* (without eating trailing role markers like 工程师*、规划师*), `code`, or [label](url)
+  // Match bold-wrapped/plain 【待...】 gap tags, **bold**, *italic* (without eating trailing role markers like 工程师*、规划师*), `code`, [label](url), or bare http(s):// URLs
   const tokenRe =
-    /((?:\*\*)?【待[^】]{2,140}】(?:\*\*)?|\*\*[^*]+\*\*|(?<![\u4e00-\u9fa5A-Za-z0-9）)》】])\*[^*\n\s](?:[^*\n]*[^*\n\s])?\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+    /((?:\*\*)?【待[^】]{2,140}】(?:\*\*)?|\*\*[^*]+\*\*|(?<![\u4e00-\u9fa5A-Za-z0-9）)》】])\*[^*\n\s](?:[^*\n]*[^*\n\s])?\*|`[^`]+`|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"'，。；、）】\]]+)/g;
 
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
     if (segIdx > 0) {
@@ -182,25 +183,42 @@ function parseInlineRuns(
         const mLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
         if (mLink) {
           runs.push(
-            new TextRun({
-              text: mLink[1],
-              size,
-              color: DOC_COLOR_PRIMARY,
-              bold: base.bold,
-              underline: {},
-              font: makeFont()
-            })
-          );
-          runs.push(
-            new TextRun({
-              text: ` (${mLink[2]})`,
-              size: Math.max(17, size - 3),
-              color: DOC_COLOR_MUTED,
-              font: makeFont()
+            new ExternalHyperlink({
+              link: mLink[2]!,
+              children: [
+                new TextRun({
+                  text: mLink[1]!,
+                  size,
+                  color: '1D4ED8',
+                  bold: base.bold,
+                  underline: {},
+                  font: makeFont()
+                })
+              ]
             })
           );
         } else {
           runs.push(new TextRun({ text: token, size, color, bold: base.bold, font: makeFont() }));
+        }
+      } else if (/^https?:\/\//i.test(token)) {
+        const cleanUrl = token.replace(/[.,;:!?。，；：！？]+$/, '');
+        const trailing = token.slice(cleanUrl.length);
+        runs.push(
+          new ExternalHyperlink({
+            link: cleanUrl,
+            children: [
+              new TextRun({
+                text: cleanUrl,
+                size: Math.max(17, size - 2),
+                color: '1D4ED8',
+                underline: {},
+                font: makeFont('Consolas')
+              })
+            ]
+          })
+        );
+        if (trailing) {
+          runs.push(new TextRun({ text: trailing, size, color, bold: base.bold, font: makeFont() }));
         }
       }
       lastIndex = match.index + token.length;
@@ -708,8 +726,9 @@ function parseMarkdownToDocxChildren(
                   ? HeadingLevel.HEADING_5
                   : HeadingLevel.HEADING_6;
       const size = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
-      const isMajorPart = level === 1 && /^(?:第[一二三四五六七八九十]+部分|附\s*录)/.test(headingText);
-      const shouldPageBreakBefore = isMajorPart && seenFirstMajorPart;
+      const isMajorPart = level === 1 && /^(?:第[一二三四五六七八九十]+部分|附\s*[录件])/.test(headingText);
+      const isAppendixStart = level === 2 && /^附\s*[录件]\s*\d+/.test(headingText);
+      const shouldPageBreakBefore = (isMajorPart && seenFirstMajorPart) || (isAppendixStart && seenFirstMajorPart);
       if (isMajorPart) seenFirstMajorPart = true;
       children.push(
         new Paragraph({
@@ -1129,7 +1148,7 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
           ]
         })
       );
-      for (const h of outlineHeadings.slice(0, 72)) {
+      for (const h of outlineHeadings.slice(0, 96)) {
         const prefix = h.level === 1 ? '▪ ' : h.level === 2 ? '· ' : '  ◦ ';
         const leftIndent = h.level === 1 ? 0 : h.level === 2 ? 320 : 620;
         const fSize = h.level === 1 ? 21 : h.level === 2 ? 19 : 18;

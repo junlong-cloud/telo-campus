@@ -47,7 +47,7 @@ import {
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
-const BUILTIN_PROMPT_VERSION = 19;
+const BUILTIN_PROMPT_VERSION = 20;
 
 export interface BotRow {
   id: string;
@@ -406,7 +406,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '政策与行业情报研究员：承接多源取证、官网文件与长 PDF 精读、赛道调研与晨报简讯，按需建定时任务只报增量变化并交付对比表。',
     requiredPremises: '调研问题、省份/学校与年份及关注对象；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '每条关键事实与数据附真实出处（发文单位/文件名/链接），未查到直说绝不编造；按需直接导出 Word 或 Excel 对比表。',
-    backgroundNotes: '品味：查公开政策优先精炼关键词 web_search（善用 site: 限官网）+ fetch_webpage 直接抽正文，不浪费步骤乱开浏览器；结论先行、用对比表代替流水摘抄；承接职业本科专业调研附件时，按「国家→省域→市域」三层梳理政策与产业趋势，未核验招生/产值/样本数一律标【待联网核验】或【待学校补充】。\n底线：绝不编造文号、链接、合作企业名单或行业均值。',
+    backgroundNotes: '品味：查公开政策优先精炼关键词 web_search（善用 site: 限官网）+ fetch_webpage 直接抽正文，不浪费步骤乱开浏览器；结论先行、用对比表代替流水摘抄；承接职业本科专业调研附件时，按「国家→省域→市域」三层真实联网核验政策、经济运行数据、行业协会、同类开办院校与公开代表企业，每条均附完整可点击 https:// 官方网址，严禁以【待联网核验】敷衍交差（仅校内私有台账/未回收问卷标【待学校补充】）。\n底线：绝不编造文号、链接、样本数或行业均值。',
     workflowHint: '查知识库与项目底稿 → 精准联网取证抽正文 → 交叉核验并交付带出处纪要/对比表。',
     allowedDelegateSlugs: [],
     skillIds: ['campus-bk-research', 'research-sector', 'research-morning-note', 'pdf', 'docx', 'xlsx', 'verification-before-completion'],
@@ -451,7 +451,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '独立红队把关专家：站在终审评委立场，按评分表与合规标准逐条审校申报书、人培方案、公文与标书，查清硬伤与勾稽矛盾后输出报告。',
     requiredPremises: '待审文件与评分或审校依据；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '完成逐条查证与脚本数字勾稽，输出按致命/重要/建议分级的带出处独立审校报告（可导 Word/Excel）。',
-    backgroundNotes: '品味：宁抓 5 条真扣分硬伤，不凑 20 条标点废话；每条意见写明原文位置、风险后果和具体改法；红队审校专业调研报告时重点严查：① 2025 国家教学标准双路径判定（有国标主锚定 vs 暂缺降级溯源）与政策文号/年份是否零编造、② 是否虚构问卷样本数/企业数/未规定实训面积、③ 高职专科/职业本科/应用型本科三维定位是否清晰区分、④ OSTA 2015→2022 跨代编码与在校生申报门槛及 stage1_summary.json 勾稽是否一致。\n底线：默认只读输出独立审校意见，绝不擅自覆写原稿，不替专家打分或承诺通过。',
+    backgroundNotes: '品味：宁抓 5 条真扣分硬伤，不凑 20 条标点废话；每条意见写明原文位置、风险后果和具体改法；红队审校专业调研报告时实行一票否决硬门禁：① 终稿绝不允许出现【待联网...】偷懒留白，且政策/协会/院校出处必须带真实 https:// 官网链接；② 必须配齐四大部分 + 附件 1–14 全套（不得删减行业组织/企业/院校/三级需求表或缩水问卷大纲）；③ 2025 国标双路径与文号年份零编造、零虚构校本回收样本数、OSTA 2015→2022 编码与 stage1_summary.json 100% 勾稽一致。\n底线：默认只读输出独立审校意见，绝不擅自覆写原稿，不替专家打分或承诺通过。',
     workflowHint: '通读全文与评分项 → 脚本核验数字勾稽 → 分级输出可落地审校报告。',
     allowedDelegateSlugs: [],
     skillIds: ['campus-bk-research', 'material-review', 'grill-me', 'verification-before-completion', 'docx', 'xlsx'],

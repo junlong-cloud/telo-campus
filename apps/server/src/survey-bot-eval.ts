@@ -48,6 +48,9 @@ export interface SurveyDocxAudit {
   starredRolesSwallowedCount: number;
   fabricatedSampleClaimCount: number;
   gapMarkerCount: number;
+  pendingNetCount: number;
+  clickableHyperlinkCount: number;
+  appendixCount: number;
   requiredSectionsHit: number;
   requiredSectionsTotal: number;
   minTableColTwips: number;
@@ -389,6 +392,13 @@ export function auditSurveyDocxBuffer(buf: Buffer, sourceMd: string): SurveyDocx
   }
 
   const gapMarkerCount = (sourceMd.match(/【待[^】]{2,140}】/g) || []).length;
+  const pendingNetCount = (sourceMd.match(/【待联网[^】]{0,140}】/g) || []).length;
+  const relsXml = z.get('word/_rels/document.xml.rels')?.toString('utf8') || '';
+  const clickableHyperlinkCount = (relsXml.match(/Target="https?:\/\/[^"]+"/g) || []).length;
+  const appendixMatches = new Set(
+    Array.from(sourceMd.matchAll(/^(?:#{1,4}\s*)?(?:附件|附录)\s*(\d+)/gm)).map((m) => Number(m[1]))
+  );
+  const appendixCount = appendixMatches.size;
 
   const requiredSectionRegexes = [
     /第一部分|调研背景/,
@@ -423,6 +433,9 @@ export function auditSurveyDocxBuffer(buf: Buffer, sourceMd: string): SurveyDocx
     starredRolesSwallowedCount,
     fabricatedSampleClaimCount,
     gapMarkerCount,
+    pendingNetCount,
+    clickableHyperlinkCount,
+    appendixCount,
     requiredSectionsHit,
     requiredSectionsTotal: requiredSectionRegexes.length,
     minTableColTwips,
