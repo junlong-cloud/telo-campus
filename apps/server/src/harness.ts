@@ -102,7 +102,15 @@ export const ALL_TOOL_CATALOG: ToolCatalogItemDTO[] = [
     name: 'export_office',
     label: '导出 Word / Excel 成品',
     group: 'campus-safe',
-    description: '在安全沙箱内生成可直接下载打开的标准 .docx 文档或 .xlsx 电子表格。',
+    description: '在安全沙箱内生成可直接下载打开的标准 .docx 文档或 .xlsx 电子表格（支持从项目内 Markdown 文件零拷贝直出 .docx 与原生页底脚注）。',
+    isWrite: true
+  },
+  {
+    id: 'assemble_survey_report',
+    name: 'assemble_survey_report',
+    label: '调研终稿确定性拼装与问卷回填',
+    group: 'campus-safe',
+    description: '由程序把强模型撰写的正文（1–4部分）与前三批已审定附件（1–14）及 evidence_sources.json 页底脚注无损拼装并一键导 Word；并支持阶段 1.5 上传回收问卷 Excel/CSV 自动重算统计、替换【待学校补充】并生成实证图表配置。',
     isWrite: true
   },
   {
@@ -389,6 +397,7 @@ export const DEFAULT_HARNESS_BUDGET: HarnessBudgetConfig = {
 const PHASE_BOUNDARY_TOOLS = new Set([
   'delegate_to_bot',
   'export_office_document',
+  'assemble_survey_report',
   'create_pptx_deck',
   'edit_pptx_deck',
   'patch_docx_section',
@@ -401,6 +410,7 @@ const PHASE_BOUNDARY_TOOLS = new Set([
 const PHASE_BOUNDARY_LABELS: Record<string, string> = {
   delegate_to_bot: '专职委派收回',
   export_office_document: 'Word/Excel 导出完成',
+  assemble_survey_report: '调研终稿拼装与回填完成',
   create_pptx_deck: 'PPTX 生成完成',
   edit_pptx_deck: 'PPTX 改页完成',
   patch_docx_section: 'Word 局部改稿完成',

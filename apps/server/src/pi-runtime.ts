@@ -70,6 +70,11 @@ import {
   type ProXlsxSheetInput
 } from './office-engine.js';
 import {
+  assembleSurveyReport,
+  parseTabularBuffer,
+  refillSurveyDataFromTables
+} from './survey-report-assembler.js';
+import {
   formatDeliverableQaNotice,
   inspectAndAutoRepairDeliverable,
   inspectDeliverableBuffer,
@@ -398,6 +403,7 @@ const WRITE_TOOLS = new Set([
   'edit_project_file',
   'rename_project_file',
   'export_office_document',
+  'assemble_survey_report',
   'create_pptx_deck',
   'edit_pptx_deck',
   'patch_docx_section',
@@ -2381,9 +2387,13 @@ export class PiRuntimeManager {
       if (isToolDisabledByCapabilityPolicy(bot.capabilityPolicy, toolName)) {
         return false;
       }
-      if (toolName === 'patch_docx_section') {
+      if (toolName === 'patch_docx_section' || toolName === 'assemble_survey_report') {
         if (bot.roleType === 'coordinator') return false;
-        return bot.toolMode === 'all' || bot.toolIds.includes('export_office_document') || bot.toolIds.includes('patch_docx_section');
+        return (
+          bot.toolMode === 'all' ||
+          bot.toolIds.includes('export_office_document') ||
+          bot.toolIds.includes(toolName)
+        );
       }
       if (toolName === 'inspect_office_deliverable') {
         return (
@@ -4391,7 +4401,11 @@ export class PiRuntimeManager {
               type: 'string',
               description: 'docx 可选套版模板文件名（须为项目内已有 .docx，原样保留红头/页眉页脚/样式，替换 {{CONTENT}}/{{正文}} 或追加正文）'
             },
-            content: { type: 'string', description: 'docx 正文（支持 Markdown 标题、加粗、列表、引用、代码块、管道表格与项目内本地图片）' },
+            sourceFileName: {
+              type: 'string',
+              description: 'docx 可选：直接读取项目内已有 Markdown 文件作为正文导出（零 Token 重抄，优先级高于 content，特别适合长篇调研报告与方案直出 Word）'
+            },
+            content: { type: 'string', description: 'docx 正文（支持 Markdown 标题、页底脚注 [^n]、加粗、列表、引用、代码块、管道表格与项目内本地图片；若已提供 sourceFileName 可省略）' },
             headers: { type: 'array', items: { type: 'string' }, description: '单表 xlsx 表头列名数组' },
             rows: {
               type: 'array',
@@ -4432,6 +4446,7 @@ export class PiRuntimeManager {
             includeCover?: boolean;
             includeToc?: boolean;
             templateFileName?: string;
+            sourceFileName?: string;
             content?: string;
             headers?: string[];
             rows?: Array<Array<string | number>>;
@@ -4483,10 +4498,29 @@ export class PiRuntimeManager {
                 templateBuffer = foundTpl.buffer;
                 templateNotice = `（已套用模板「${foundTpl.file.name}」并保留原红头与页眉页脚）`;
               }
+              let markdownBody = params.content || '';
+              if (params.sourceFileName && params.sourceFileName.trim()) {
+                const srcName = params.sourceFileName.trim();
+                const foundSrc = readProjectFileBufferByNameForUser(
+                  this.appDb,
+                  user.tenantId,
+                  user.id,
+                  projectId,
+                  srcName
+                );
+                if (!foundSrc) {
+                  return {
+                    content: [{ type: 'text', text: `未在当前项目中找到 Markdown 源文件「${srcName}」，请先用 list_project_files 核对文件名。` }],
+                    details: {},
+                    isError: true
+                  };
+                }
+                markdownBody = foundSrc.buffer.toString('utf8');
+              }
               const projectDir = projectId ? getProjectWorkspaceDir(this.appDb, user.tenantId, projectId) : undefined;
               const built = await buildProDocxWithQa({
                 title: params.title || safeFile.replace(/\.docx$/i, ''),
-                markdownBody: params.content || '',
+                markdownBody,
                 subtitle: params.subtitle,
                 organization: params.organization,
                 docNumber: params.docNumber,
@@ -4529,6 +4563,396 @@ export class PiRuntimeManager {
           } catch (err) {
             return {
               content: [{ type: 'text', text: err instanceof Error ? `导出成品文档失败：${err.message}` : '导出成品文档失败' }],
+              details: {},
+              isError: true
+            };
+          }
+        }
+      });
+    }
+
+    // V7 Campus Survey Report Deterministic Assembler + Stage 1.5 Empirical Refill Tool
+    if (projectId && allowTool('assemble_survey_report')) {
+      tools.push({
+        name: 'assemble_survey_report',
+        label: '调研终稿确定性拼装与问卷回填',
+        description:
+          '职业本科/高职专业调研专用确定性引擎：① mode="assemble"：只让强模型撰写正文（第一至四部分 .md），由程序直接从项目内已审定的 A1–C2 附件、evidence_sources.json 与标准问卷模板无损拼装附件 1–14 及原生 Word 页底脚注并可选一键导出 .docx（省约一半强模型耗时与 Token、零抄错）；② mode="refill_survey"：阶段 1.5 读取学校回收的企业/院校/毕业生问卷 .xlsx/.csv 自动实算样本量、回收率与分布占比，替换正文【待学校补充】并输出 4 张实证图表配置与刷新后的 .docx。',
+        parameters: {
+          type: 'object',
+          properties: {
+            mode: {
+              type: 'string',
+              enum: ['assemble', 'refill_survey'],
+              description: '执行模式：assemble（终稿拼装+脚注编译+可选导Word）或 refill_survey（阶段1.5一手问卷Excel/CSV回填统计与刷新）'
+            },
+            mainBodyFileName: {
+              type: 'string',
+              description: 'assemble 模式：项目内仅含第一至四部分正文的 Markdown 文件名（如 报告正文_1至4部分.md）'
+            },
+            mainBodyMd: {
+              type: 'string',
+              description: 'assemble 模式可选：若未先落盘文件，也可直接传入第一至四部分正文 Markdown'
+            },
+            evidenceSourcesFileName: {
+              type: 'string',
+              description: 'assemble 模式可选：证据账本文件名（默认 evidence_sources.json）'
+            },
+            majorCode: { type: 'string', description: 'assemble 模式：专业代码（如 280402）' },
+            majorName: { type: 'string', description: 'assemble 模式：专业名称（如 服装工程技术）' },
+            educationLevel: { type: 'string', description: 'assemble 模式可选：办学层次（默认 职业本科）' },
+            studyYears: { type: 'number', description: 'assemble 模式可选：学制年限（默认 4）' },
+            degree: { type: 'string', description: 'assemble 模式可选：授予学位（如 工学学士）' },
+            serviceProvince: { type: 'string', description: 'assemble 模式可选：服务省份（如 山东省）' },
+            serviceCity: { type: 'string', description: 'assemble 模式可选：服务地市（如 潍坊市）' },
+            organization: { type: 'string', description: '可选：封面落款单位（如 服装工程技术专业建设调研组）' },
+            date: { type: 'string', description: '可选：封面日期（如 2026年12月）' },
+            outputMdFileName: {
+              type: 'string',
+              description: '输出完整 Markdown 文件名（默认 <专业名>职业本科专业人才需求调研报告.md）'
+            },
+            exportDocxFileName: {
+              type: 'string',
+              description: '可选：若提供则同步导出规范 .docx（含封面、带页码目录、原生当页底部脚注、图表与 14 附件）'
+            },
+            reportFileName: {
+              type: 'string',
+              description: 'refill_survey 模式：待回填的已有调研报告 .md 文件名'
+            },
+            enterpriseSurveyFile: {
+              type: 'string',
+              description: 'refill_survey 模式可选：项目内回收的企业调研问卷明细文件（.xlsx / .csv / .json）'
+            },
+            enterpriseIssuedCount: { type: 'number', description: 'refill_survey 模式可选：企业问卷发放总份数' },
+            collegeSurveyFile: {
+              type: 'string',
+              description: 'refill_survey 模式可选：项目内回收的同类院校问卷明细文件（.xlsx / .csv / .json）'
+            },
+            collegeIssuedCount: { type: 'number', description: 'refill_survey 模式可选：院校问卷发放总份数' },
+            graduateSurveyFile: {
+              type: 'string',
+              description: 'refill_survey 模式可选：项目内回收的毕业生跟踪问卷明细文件（.xlsx / .csv / .json）'
+            },
+            graduateIssuedCount: { type: 'number', description: 'refill_survey 模式可选：毕业生问卷发放总份数' }
+          },
+          required: ['mode'],
+          additionalProperties: false
+        },
+        execute: async (
+          _id,
+          params: {
+            mode: 'assemble' | 'refill_survey';
+            mainBodyFileName?: string;
+            mainBodyMd?: string;
+            evidenceSourcesFileName?: string;
+            majorCode?: string;
+            majorName?: string;
+            educationLevel?: string;
+            studyYears?: number;
+            degree?: string;
+            serviceProvince?: string;
+            serviceCity?: string;
+            organization?: string;
+            date?: string;
+            outputMdFileName?: string;
+            exportDocxFileName?: string;
+            reportFileName?: string;
+            enterpriseSurveyFile?: string;
+            enterpriseIssuedCount?: number;
+            collegeSurveyFile?: string;
+            collegeIssuedCount?: number;
+            graduateSurveyFile?: string;
+            graduateIssuedCount?: number;
+          }
+        ) => {
+          try {
+            const projectDir = getProjectWorkspaceDir(this.appDb, user.tenantId, projectId) || undefined;
+            if (params.mode === 'assemble') {
+              let mainBody = params.mainBodyMd || '';
+              if (params.mainBodyFileName && params.mainBodyFileName.trim()) {
+                const foundMain = readProjectFileBufferByNameForUser(
+                  this.appDb,
+                  user.tenantId,
+                  user.id,
+                  projectId,
+                  params.mainBodyFileName.trim()
+                );
+                if (!foundMain) {
+                  return {
+                    content: [{ type: 'text', text: `未在项目中找到正文文件「${params.mainBodyFileName}」，请先落盘正文 1–4 部分 .md 后重试。` }],
+                    details: {},
+                    isError: true
+                  };
+                }
+                mainBody = foundMain.buffer.toString('utf8');
+              }
+              if (!mainBody.trim()) {
+                return {
+                  content: [{ type: 'text', text: 'assemble 模式必须提供 mainBodyFileName 或 mainBodyMd（第一至四部分正文）。' }],
+                  details: {},
+                  isError: true
+                };
+              }
+
+              // Load evidence_sources.json & all markdown batch attachments from project directory
+              const evFileName = (params.evidenceSourcesFileName || 'evidence_sources.json').trim();
+              const evFound = readProjectFileBufferByNameForUser(this.appDb, user.tenantId, user.id, projectId, evFileName);
+              const evidenceRaw = evFound ? evFound.buffer.toString('utf8') : undefined;
+
+              const allProjectFiles = listProjectFilesForUser(this.appDb, user.tenantId, user.id, projectId);
+              const attachmentFiles: Record<string, string> = {};
+              for (const pf of allProjectFiles) {
+                if (!/\.md$/i.test(pf.name)) continue;
+                if (params.mainBodyFileName && pf.name === params.mainBodyFileName.trim()) continue;
+                if (params.outputMdFileName && pf.name === params.outputMdFileName.trim()) continue;
+                const readBuf = readProjectFileBufferByNameForUser(this.appDb, user.tenantId, user.id, projectId, pf.name);
+                if (readBuf) {
+                  attachmentFiles[pf.name] = readBuf.buffer.toString('utf8');
+                }
+              }
+
+              const majorName = (params.majorName || '目标专业').trim();
+              const majorCode = (params.majorCode || '').trim();
+              const level = (params.educationLevel || '职业本科').trim();
+              const assembled = assembleSurveyReport({
+                mainBodyMd: mainBody,
+                evidenceSources: evidenceRaw,
+                attachmentFiles,
+                meta: {
+                  majorCode,
+                  majorName,
+                  educationLevel: level,
+                  studyYears: params.studyYears ?? 4,
+                  degree: params.degree,
+                  serviceProvince: params.serviceProvince,
+                  serviceCity: params.serviceCity,
+                  organization: params.organization
+                }
+              });
+
+              const mdName =
+                (params.outputMdFileName || `${majorName}${level}专业人才需求调研报告.md`).trim();
+              const savedMd = upsertProjectFileForUser(
+                this.appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                mdName,
+                Buffer.from(assembled.assembledMarkdown, 'utf8'),
+                undefined,
+                `${bot?.name || 'Telo'} 确定性拼装调研报告终稿`,
+                artifactSourceMeta
+              );
+              upsertAttachment({
+                fileId: savedMd.id,
+                projectId,
+                name: savedMd.name,
+                ext: savedMd.ext,
+                sizeBytes: savedMd.sizeBytes
+              });
+
+              let docxLine = '';
+              if (params.exportDocxFileName && params.exportDocxFileName.trim()) {
+                const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
+                  ? params.exportDocxFileName.trim()
+                  : `${params.exportDocxFileName.trim()}.docx`;
+                const subtitleParts = [
+                  `${majorName}专业`,
+                  majorCode ? `专业代码：${majorCode}` : '',
+                  params.studyYears ? `${params.studyYears === 4 ? '四年制' : `${params.studyYears}年制`}${params.degree || ''}` : params.degree || ''
+                ].filter(Boolean);
+                const built = await buildProDocxWithQa({
+                  title: `${level}专业人才需求调研报告`,
+                  subtitle: subtitleParts.join(' · '),
+                  organization: params.organization || `${majorName}专业建设调研组`,
+                  date: params.date || `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`,
+                  includeCover: true,
+                  includeToc: true,
+                  headerText: `${majorName}${majorCode ? `（${majorCode}）` : ''}${level}专业人才需求调研报告`,
+                  projectDir,
+                  markdownBody: assembled.assembledMarkdown,
+                  fileName: safeDocx,
+                  autoRepair: true,
+                  enableVisualRender: false
+                });
+                const savedDocx = upsertProjectFileForUser(
+                  this.appDb,
+                  user.tenantId,
+                  user.id,
+                  projectId,
+                  safeDocx,
+                  built.buffer,
+                  undefined,
+                  `${bot?.name || 'Telo'} 确定性拼装导出正式 Word 报告`,
+                  artifactSourceMeta
+                );
+                upsertAttachment({
+                  fileId: savedDocx.id,
+                  projectId,
+                  name: savedDocx.name,
+                  ext: savedDocx.ext,
+                  sizeBytes: savedDocx.sizeBytes
+                });
+                const qaNotice = formatDeliverableQaNotice(built.qaReport);
+                docxLine = `\n- 同步导出 Word 成品：「${savedDocx.name}」（${savedDocx.sizeBytes} 字节）${qaNotice ? `\n${qaNotice}` : ''}`;
+              }
+
+              emit('project_files_changed', { projectId });
+              const gateAlerts: string[] = [];
+              if (assembled.gate.missingFootnoteIds.length > 0) {
+                gateAlerts.push(`⚠️ 存在未在 ${evFileName} 定义的孤立脚注：${assembled.gate.missingFootnoteIds.join(', ')}`);
+              }
+              if (assembled.gate.inlineBareUrlInProseCount > 0) {
+                gateAlerts.push(`⚠️ 正文散文存在 ${assembled.gate.inlineBareUrlInProseCount} 处裸露网址，请改用页底脚注 [^id]`);
+              }
+              if (assembled.gate.aiMetaJargonHits.length > 0) {
+                gateAlerts.push(`⚠️ 检测到 AI 元话术：${assembled.gate.aiMetaJargonHits.join('、')}，请立即去除`);
+              }
+              if (assembled.gate.pendingNetCount > 0) {
+                gateAlerts.push(`⚠️ 仍残留 ${assembled.gate.pendingNetCount} 处【待联网】，终稿须清零`);
+              }
+
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: [
+                      `已完成调研报告确定性拼装并落盘「${savedMd.name}」（总计 ${assembled.stats.totalChars} 字：正文 ${assembled.stats.mainBodyChars} 字 + 程序直拼 14 附件与脚注 ${assembled.stats.appendicesChars + assembled.stats.footnotesChars} 字，节省强模型输出约 ${assembled.stats.strongModelOutputSavedPct}%）。`,
+                      `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${docxLine}`,
+                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 AI 元话术、0 待联网）。'
+                    ].join('\n')
+                  }
+                ],
+                details: { file: savedMd, stats: assembled.stats, gate: assembled.gate }
+              };
+            }
+
+            // mode === 'refill_survey' (Stage 1.5 empirical Excel/CSV refill)
+            const targetMdName = (params.reportFileName || params.outputMdFileName || '').trim();
+            if (!targetMdName) {
+              return {
+                content: [{ type: 'text', text: 'refill_survey 模式必须提供 reportFileName（待回填的调研报告 .md 文件名）。' }],
+                details: {},
+                isError: true
+              };
+            }
+            const foundReport = readProjectFileBufferByNameForUser(this.appDb, user.tenantId, user.id, projectId, targetMdName);
+            if (!foundReport) {
+              return {
+                content: [{ type: 'text', text: `未在项目中找到待回填的报告文件「${targetMdName}」。` }],
+                details: {},
+                isError: true
+              };
+            }
+
+            const readSurveyTable = (fileName?: string, issuedCount?: number) => {
+              if (!fileName || !fileName.trim()) return undefined;
+              const f = readProjectFileBufferByNameForUser(this.appDb, user.tenantId, user.id, projectId, fileName.trim());
+              if (!f) throw new Error(`未在项目中找到问卷回收表「${fileName.trim()}」`);
+              return { rows: parseTabularBuffer(f.buffer, f.file.name), issuedCount };
+            };
+
+            const refilled = refillSurveyDataFromTables({
+              reportMd: foundReport.buffer.toString('utf8'),
+              enterpriseSurvey: readSurveyTable(params.enterpriseSurveyFile, params.enterpriseIssuedCount),
+              collegeSurvey: readSurveyTable(params.collegeSurveyFile, params.collegeIssuedCount),
+              graduateSurvey: readSurveyTable(params.graduateSurveyFile, params.graduateIssuedCount)
+            });
+
+            const outMdName = (params.outputMdFileName || targetMdName).trim();
+            const savedMd = upsertProjectFileForUser(
+              this.appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              outMdName,
+              Buffer.from(refilled.refilledMarkdown, 'utf8'),
+              undefined,
+              `${bot?.name || 'Telo'} 阶段1.5问卷实测回填`,
+              artifactSourceMeta
+            );
+            const savedStats = upsertProjectFileForUser(
+              this.appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              'survey_empirical_stats.json',
+              Buffer.from(JSON.stringify(refilled.empiricalStats, null, 2), 'utf8'),
+              undefined,
+              `${bot?.name || 'Telo'} 问卷实测统计结果`,
+              artifactSourceMeta
+            );
+            const savedCharts = upsertProjectFileForUser(
+              this.appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              'survey_empirical_charts.json',
+              Buffer.from(JSON.stringify(refilled.chartSpecs, null, 2), 'utf8'),
+              undefined,
+              `${bot?.name || 'Telo'} 问卷实证图表配置`,
+              artifactSourceMeta
+            );
+            upsertAttachment({ fileId: savedMd.id, projectId, name: savedMd.name, ext: savedMd.ext, sizeBytes: savedMd.sizeBytes });
+            upsertAttachment({ fileId: savedStats.id, projectId, name: savedStats.name, ext: savedStats.ext, sizeBytes: savedStats.sizeBytes });
+            upsertAttachment({ fileId: savedCharts.id, projectId, name: savedCharts.name, ext: savedCharts.ext, sizeBytes: savedCharts.sizeBytes });
+
+            let docxLine = '';
+            if (params.exportDocxFileName && params.exportDocxFileName.trim()) {
+              const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
+                ? params.exportDocxFileName.trim()
+                : `${params.exportDocxFileName.trim()}.docx`;
+              const built = await buildProDocxWithQa({
+                title: `${params.educationLevel || '职业本科'}专业人才需求调研报告`,
+                subtitle: params.majorName ? `${params.majorName}专业（${params.majorCode || ''}）` : undefined,
+                organization: params.organization || (params.majorName ? `${params.majorName}专业建设调研组` : undefined),
+                date: params.date || `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`,
+                includeCover: true,
+                includeToc: true,
+                projectDir,
+                markdownBody: refilled.refilledMarkdown,
+                fileName: safeDocx,
+                autoRepair: true,
+                enableVisualRender: false
+              });
+              const savedDocx = upsertProjectFileForUser(
+                this.appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                safeDocx,
+                built.buffer,
+                undefined,
+                `${bot?.name || 'Telo'} 回填问卷后重导 Word`,
+                artifactSourceMeta
+              );
+              upsertAttachment({ fileId: savedDocx.id, projectId, name: savedDocx.name, ext: savedDocx.ext, sizeBytes: savedDocx.sizeBytes });
+              docxLine = `\n- 已重新导出 Word 成品：「${savedDocx.name}」（${savedDocx.sizeBytes} 字节）`;
+            }
+
+            emit('project_files_changed', { projectId });
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `已完成阶段 1.5 问卷实测回填：自动替换 ${refilled.replacedGapCount} 处问卷类【待学校补充】（仍保留 ${refilled.remainingGapCount} 处非问卷类校内缺口），落盘「${savedMd.name}」「survey_empirical_stats.json」及「survey_empirical_charts.json」（含 ${refilled.chartSpecs.length} 组实证图数据，可直接出图嵌入）。${docxLine}`
+                }
+              ],
+              details: {
+                file: savedMd,
+                replacedGapCount: refilled.replacedGapCount,
+                remainingGapCount: refilled.remainingGapCount,
+                chartSpecsCount: refilled.chartSpecs.length
+              }
+            };
+          } catch (err) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: err instanceof Error ? `调研终稿拼装/问卷回填失败：${err.message}` : '调研终稿拼装/问卷回填失败'
+                }
+              ],
               details: {},
               isError: true
             };
@@ -5954,6 +6378,8 @@ export class PiRuntimeManager {
       edit_project_file: `局部改稿${fileLabel}`,
       rename_project_file: `重命名文件「${String(argObj.oldName || '')}」→「${String(argObj.newName || '')}」`,
       export_office_document: `导出成品文档${fileLabel}`,
+      assemble_survey_report:
+        argObj.mode === 'refill_survey' ? `回填问卷实测数据并刷新报告${fileLabel}` : `确定性拼装调研终稿与 14 附件${fileLabel}`,
       create_pptx_deck: `制作可编辑 PPT${fileLabel}`,
       edit_pptx_deck: `局部修改 PPT${fileLabel}`,
       patch_docx_section: `局部修改 Word${fileLabel}`,
@@ -6816,6 +7242,10 @@ export class PiRuntimeManager {
           find_project_files: `查找「${String(argObj.pattern || '*')}」`,
           rename_project_file: `${String(argObj.oldName || '')} → ${String(argObj.newName || '')}`,
           export_office_document: `生成 ${String(argObj.fileName || '成品文档')}`,
+          assemble_survey_report:
+            argObj.mode === 'refill_survey'
+              ? `回填一手问卷并刷新 ${String(argObj.outputMdFileName || argObj.reportFileName || '调研报告')}`
+              : `确定性拼装调研报告与 14 附件 ${String(argObj.exportDocxFileName || argObj.outputMdFileName || '')}`,
           create_pptx_deck: `制作 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           read_pptx_deck: `读取 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           edit_pptx_deck: `局部修改 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,

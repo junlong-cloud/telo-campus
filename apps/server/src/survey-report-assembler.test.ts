@@ -1,0 +1,564 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import type { AddressInfo } from 'node:net';
+import * as XLSX from 'xlsx';
+import { createServer } from './app.js';
+import { getBotByIdOrSlug } from './bots.js';
+import { listProjectFilesForUser, readProjectFileBufferByNameForUser, upsertProjectFileForUser } from './files.js';
+import { buildProDocxBuffer } from './office-engine.js';
+import { readZipArchive } from './pptx-studio.js';
+import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
+import {
+  assembleSurveyReport,
+  parseTabularBuffer,
+  refillSurveyDataFromTables,
+  type EvidenceSourceItem
+} from './survey-report-assembler.js';
+
+function makeXlsxBuffer(rows: Array<Record<string, unknown>>): Buffer {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+  return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+}
+
+function makeOpenAiToolSse(toolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown> }>): string {
+  const chunks = toolCalls.map((tc, idx) =>
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-v7-test',
+      object: 'chat.completion.chunk',
+      created: 1700000000,
+      model: 'mock-strong',
+      choices: [
+        {
+          index: 0,
+          delta: {
+            role: idx === 0 ? 'assistant' : undefined,
+            tool_calls: [
+              {
+                index: idx,
+                id: tc.id,
+                type: 'function',
+                function: { name: tc.name, arguments: JSON.stringify(tc.arguments) }
+              }
+            ]
+          },
+          finish_reason: null
+        }
+      ]
+    })}\n\n`
+  );
+  chunks.push(
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-v7-test',
+      object: 'chat.completion.chunk',
+      created: 1700000000,
+      model: 'mock-strong',
+      choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]
+    })}\n\n`
+  );
+  chunks.push('data: [DONE]\n\n');
+  return chunks.join('');
+}
+
+function makeOpenAiTextSse(text: string): string {
+  return [
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-v7-test',
+      object: 'chat.completion.chunk',
+      created: 1700000000,
+      model: 'mock-strong',
+      choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }]
+    })}\n\n`,
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-v7-test',
+      object: 'chat.completion.chunk',
+      created: 1700000000,
+      model: 'mock-strong',
+      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+    })}\n\n`,
+    'data: [DONE]\n\n'
+  ].join('');
+}
+
+test('V7 assembleSurveyReport: deterministically splices 14 appendices, compiles footnotes, upgrades App 8/10/11 & passes Word audit', async () => {
+  const evidenceSources: EvidenceSourceItem[] = [
+    {
+      id: '1',
+      tier: 1,
+      agency: '国家统计局',
+      title: '2026年装备制造业规上工业运行公报',
+      url: 'https://www.stats.gov.cn/'
+    },
+    {
+      id: '2',
+      tier: 1,
+      agency: '中华人民共和国教育部',
+      title: '758项新版职业教育专业教学标准（2025年2月）',
+      url: 'http://www.moe.gov.cn/jyb_xwfb/gzdt_gzdt/s5987/202502/t20250211_1178746.html'
+    },
+    {
+      id: '3',
+      tier: 4,
+      agency: '山东省教育招生考试院',
+      title: '2022—2026年山东省智能制造类本科招生计划',
+      url: 'https://www.sdzk.cn/'
+    }
+  ];
+
+  const mainBodyMd = [
+    '# 第一部分 调研背景及目标',
+    '',
+    '## 一、调研背景',
+    '2026 年全国装备制造业增加值保持稳健增长[^1]，依据教育部 2025 版职业本科专业教学标准[^2]及山东省近五年招生供给核算[^3]，开设智能制造工程技术（`260102`）专业具备现实紧迫性。',
+    '',
+    '## 二、调研目标',
+    '1. 摸清区域智能制造产业趋势与人才缺口。',
+    '2. 论证专业设置与核心课程模块合理性。',
+    '',
+    '# 第二部分 调研基本情况',
+    '',
+    '围绕行业、企业与院校三轨开展文献查阅、访谈与问卷调研【待学校补充：三类问卷实际发放与回收份数】，同步核查本校师资现状【待学校补充：人事处专兼职师资花名册】。',
+    '',
+    '# 第三部分 调研分析',
+    '',
+    '## 一、行业与政策标准分析',
+    '对照职业分类大典 2-02-38-05S 与 6-31-07-03S，清晰区分高职专科与职业本科层次边界。',
+    '',
+    '## 二、企业岗位与院校供给算账',
+    '面向智能产线集成与数字化运维岗位群，本省本科年度供给远低于区域缺口[^3]。企业一线数字化阶段与岗位缺口待回收校本问卷进一步核验【待学校补充：企业问卷回收统计】。',
+    '',
+    '# 第四部分 调研结论与人才培养转化路径',
+    '',
+    '基于“项目工作室 + 教学工厂 + 科研平台”载体与三阶递进模式构建模块化课程体系。'
+  ].join('\n');
+
+  const attachmentFiles: Record<string, string> = {
+    'A2-国家与区域产教政策清单.md': [
+      '## 附件 1：相关政策文件与国家标准明细表',
+      '',
+      '表A1-1 核心政策与标准明细表',
+      '',
+      '| 序号 | 文件名称 | 官方网址 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 758项新版职业教育专业教学标准 | http://www.moe.gov.cn/jyb_xwfb/gzdt_gzdt/s5987/202502/t20250211_1178746.html |'
+    ].join('\n'),
+    'A3-同类院校建设对标表.md': [
+      '## 附件 4：同类调研院校明细表',
+      '',
+      '表A4-1 同类院校对标表',
+      '',
+      '| 序号 | 院校名称 | 办学类型 | 官方网址 |',
+      '| :-: | :--- | :-: | :--- |',
+      '| 1 | 山东科技职业大学 | 职业本科 | https://www.sdvcst.edu.cn/ |'
+    ].join('\n'),
+    'B1-区域产业发展与技术升级分析.md': [
+      '## 附件 2：调研行业组织明细表',
+      '',
+      '| 序号 | 组织名称 | 官网 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 中国机械工业联合会 | http://www.cmif.org.cn/ |',
+      '',
+      '## 附件 3：代表性调研企业信息表',
+      '',
+      '| 序号 | 企业名称 | 官网 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 潍柴动力股份有限公司 | https://www.weichai.com/ |',
+      '',
+      '## 附件 5：全国各地代表性龙头企业高端技能岗位需求情况',
+      '',
+      '| 序号 | 企业 | 核心岗位 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 汇川技术 | 智能产线集成工程师* |',
+      '',
+      '## 附件 6：本省重点龙头与产教融合企业高端技能岗位需求情况',
+      '',
+      '| 序号 | 企业 | 核心岗位 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 海尔卡奥斯 | 工业互联网运维工程师* |',
+      '',
+      '## 附件 7：本市特色集群代表企业高端技能岗位需求情况',
+      '',
+      '| 序号 | 企业 | 核心岗位 |',
+      '| :-: | :--- | :--- |',
+      '| 1 | 潍柴动力 | 数字孪生与MES现场工程师* |'
+    ].join('\n'),
+    'C2-下游人培能力项与课程建议清单.md': [
+      '## 附件 8：应用型本科、职业本科与高职专科三维对比分析表',
+      '',
+      '| 维度 | 高职专科 | 职业本科 | 应用型本科 |',
+      '| :--- | :--- | :--- | :--- |',
+      '| 1. 工程问题分析 | 常规设备运维 | **复杂产线故障诊断与优化** | 机理建模与科研分析 |'
+    ].join('\n')
+  };
+
+  const result = assembleSurveyReport({
+    mainBodyMd,
+    evidenceSources,
+    attachmentFiles,
+    meta: {
+      majorCode: '260102',
+      majorName: '智能制造工程技术',
+      educationLevel: '职业本科',
+      studyYears: 4,
+      degree: '工学学士',
+      serviceProvince: '山东省',
+      serviceCity: '潍坊市',
+      coreCourseExamples: {
+        zk: ['PLC 基础应用', '常规数控加工'],
+        bk: ['工业机器人系统集成', '数字孪生与智能产线运维', 'MES/APS 生产调度'],
+        ug: ['机械设计原理', '控制工程基础']
+      }
+    }
+  });
+
+  assert.equal(result.gate.passed, true, `assembly gate should pass: ${JSON.stringify(result.gate)}`);
+  assert.equal(result.stats.appendicesCount, 14);
+  assert.equal(result.stats.footnotesCompiled, 3);
+  assert.ok(result.stats.strongModelOutputSavedPct >= 50, `expected >=50% strong model output saved, got ${result.stats.strongModelOutputSavedPct}%`);
+  assert.ok(result.assembledMarkdown.includes('代表性核心课程对比'), 'Appendix 8 must auto-include representative core courses comparison row');
+  assert.ok(result.assembledMarkdown.includes('表A10-1 同类院校现行专业课程类别及学时分配填报表'), 'Appendix 10 must include 6-category theory/practice hours table');
+  assert.ok(
+    result.assembledMarkdown.includes('第一次岗位变迁') && result.assembledMarkdown.includes('第二次岗位变迁'),
+    'Appendix 11 must separate 3-stage career progression questions'
+  );
+  assert.ok(!result.assembledMarkdown.includes('`260102`'), 'inline code backticks must be stripped from formal prose');
+
+  // Verify native Word export passes full audit
+  const buf = await buildProDocxBuffer({
+    title: '职业本科专业人才需求调研报告',
+    subtitle: '智能制造工程技术（260102）',
+    includeCover: true,
+    includeToc: true,
+    markdownBody: result.assembledMarkdown
+  });
+  const audit = auditSurveyDocxBuffer(buf, result.assembledMarkdown);
+  assert.equal(audit.footnoteRefCount, 4);
+  assert.equal(audit.footnoteDefCount, 4);
+  assert.equal(audit.rawFootnoteLeakCount, 0);
+  assert.equal(audit.rawMarkdownLeakCount, 0);
+  assert.equal(audit.inlineBareUrlInProseCount, 0);
+  assert.equal(audit.aiMetaJargonCount, 0);
+  assert.equal(audit.appendixCount, 14);
+});
+
+test('V7 assembleSurveyReport: gate fails closed on orphan footnotes, prose bare URLs, AI meta-jargon & 【待联网】', () => {
+  const res = assembleSurveyReport({
+    mainBodyMd: [
+      '# 第一部分 调研背景',
+      '据官网 https://example.com 统计，产量增长 3%[^99]，本底稿严格执行零待联网与 L0 底座核验状态一览表，另有一项【待联网核验：某数据】。'
+    ].join('\n'),
+    evidenceSources: [{ id: '1', agency: '国家统计局', title: '运行公报', url: 'https://www.stats.gov.cn/' }],
+    meta: { majorCode: '280402', majorName: '服装工程技术' }
+  });
+  assert.equal(res.gate.passed, false);
+  assert.deepEqual(res.gate.missingFootnoteIds, ['99']);
+  assert.equal(res.gate.inlineBareUrlInProseCount, 1);
+  assert.ok(res.gate.aiMetaJargonHits.length >= 3);
+  assert.equal(res.gate.pendingNetCount, 1);
+});
+
+test('V7 Stage 1.5 refillSurveyDataFromTables: parses real .xlsx buffers, calculates exact stats, preserves non-survey gaps & builds 4 chartSpecs', () => {
+  const entBuf = makeXlsxBuffer([
+    { 企业名称: '企业A', 数字化阶段: '已建成智能工厂', 紧缺岗位: '3D产品设计、智能制造IE', 初任月薪: '6500-8000元' },
+    { 企业名称: '企业B', 数字化阶段: '已建成智能工厂', 紧缺岗位: '智能制造IE、数字工艺师', 初任月薪: '8000-10000元' },
+    { 企业名称: '企业C', 数字化阶段: '核心环节已改造', 紧缺岗位: '智能样板建模师', 初任月薪: '6500-8000元' },
+    { 企业名称: '企业D', 数字化阶段: '筹备规划阶段', 紧缺岗位: '3D产品设计', 初任月薪: '5000-6500元' }
+  ]);
+  const colBuf = makeXlsxBuffer([
+    {
+      院校名称: '院校A',
+      实训条件评价: '基本满足常规教学但缺数智升级装备',
+      公共必修理论学时: 600,
+      公共必修实践学时: 200,
+      专业核心理论学时: 400,
+      专业核心实践学时: 600
+    },
+    {
+      院校名称: '院校B',
+      实训条件评价: '装备先进且充足',
+      公共必修理论学时: 580,
+      公共必修实践学时: 220,
+      专业核心理论学时: 360,
+      专业核心实践学时: 640
+    }
+  ]);
+  const gradBuf = makeXlsxBuffer([
+    {
+      毕业年份: 2024,
+      初就业岗位: '制版助理',
+      一次变迁岗位: '智能样板建模师',
+      专业对口度: '完全对口',
+      实验实训设备满意度: '好',
+      教师授课水平满意度: '较好',
+      课程改进建议: '增加企业真实项目实践、强化数字化设计能力'
+    },
+    {
+      毕业年份: 2025,
+      初就业岗位: '工艺跟单',
+      一次变迁岗位: '无',
+      专业对口度: '比较对口',
+      实验实训设备满意度: '较好',
+      教师授课水平满意度: '好',
+      课程改进建议: '增加企业真实项目实践'
+    }
+  ]);
+
+  const baseMd = [
+    '二、调研方法：三类问卷回收情况【待学校补充：三类问卷实际发放份数与回收份数】。',
+    '企业一线统计【待学校补充：发放附件 9 企业问卷统计汇总】。',
+    '同类院校问卷【待学校补充：发放附件 10 院校问卷统计】。',
+    '毕业生反馈【待学校补充：招就处毕业生问卷回收统计】。',
+    '师资核验【待学校补充：人事处专兼职师资花名册】。',
+    '实地照片【待学校补充：替换实拍照片】。'
+  ].join('\n');
+
+  const refilled = refillSurveyDataFromTables({
+    reportMd: baseMd,
+    enterpriseSurvey: { rows: parseTabularBuffer(entBuf, 'ent.xlsx'), issuedCount: 5 },
+    collegeSurvey: { rows: parseTabularBuffer(colBuf, 'col.xlsx'), issuedCount: 2 },
+    graduateSurvey: { rows: parseTabularBuffer(gradBuf, 'grad.xlsx'), issuedCount: 2 }
+  });
+
+  assert.equal(refilled.empiricalStats.enterprise?.recoveryRatePct, 80);
+  assert.equal(refilled.empiricalStats.enterprise?.digitalStages[0]?.pct, 50);
+  assert.equal(refilled.empiricalStats.college?.avgCourseHours.find((x) => x.category === '专业核心课')?.practiceHours, 620);
+  assert.equal(refilled.empiricalStats.graduate?.jobMatchGoodPct, 100);
+  assert.equal(refilled.empiricalStats.graduate?.careerMobilityTrackedCount, 2);
+  assert.equal(refilled.chartSpecs.length, 4, 'must produce all 4 empirical chart specs');
+  assert.equal(refilled.replacedGapCount, 4, 'must replace all 4 questionnaire-type gaps');
+  assert.equal(refilled.remainingGapCount, 2, 'must preserve non-questionnaire gaps (faculty roster & field photos)');
+  assert.ok(refilled.refilledMarkdown.includes('【待学校补充：人事处专兼职师资花名册】'));
+  assert.ok(refilled.refilledMarkdown.includes('有效回收率 80%'));
+});
+
+test('V7 server runtime integration: assemble_survey_report (assemble + refill_survey) & export_office_document(sourceFileName) while keeping telo-bot <= 18 tools', async () => {
+  let mockTurn = 0;
+  const mockLlm = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      mockTurn += 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      if (mockTurn === 1) {
+        res.end(
+          makeOpenAiToolSse([
+            {
+              id: 'call_v7_assemble',
+              name: 'assemble_survey_report',
+              arguments: {
+                mode: 'assemble',
+                mainBodyFileName: '报告正文_1至4部分.md',
+                majorCode: '260102',
+                majorName: '智能制造工程技术',
+                outputMdFileName: '智能制造调研终稿.md',
+                exportDocxFileName: '智能制造调研终稿.docx'
+              }
+            }
+          ])
+        );
+        return;
+      }
+      if (mockTurn === 2) {
+        res.end(
+          makeOpenAiToolSse([
+            {
+              id: 'call_v7_refill',
+              name: 'assemble_survey_report',
+              arguments: {
+                mode: 'refill_survey',
+                reportFileName: '智能制造调研终稿.md',
+                enterpriseSurveyFile: '企业问卷回收.xlsx',
+                enterpriseIssuedCount: 4,
+                outputMdFileName: '智能制造调研终稿_回填版.md',
+                exportDocxFileName: '智能制造调研终稿_回填版.docx'
+              }
+            }
+          ])
+        );
+        return;
+      }
+      if (mockTurn === 3) {
+        res.end(
+          makeOpenAiToolSse([
+            {
+              id: 'call_v7_zero_copy',
+              name: 'export_office_document',
+              arguments: {
+                format: 'docx',
+                fileName: '零拷贝直出.docx',
+                title: '零拷贝直出报告',
+                includeCover: true,
+                includeToc: true,
+                sourceFileName: '智能制造调研终稿_回填版.md'
+              }
+            }
+          ])
+        );
+        return;
+      }
+      res.end(makeOpenAiTextSse('已完成确定性拼装、问卷回填与零拷贝导出。'));
+    });
+  });
+
+  await new Promise<void>((resolve) => mockLlm.listen(0, '127.0.0.1', resolve));
+  const mockAddr = mockLlm.address() as AddressInfo;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v7-runtime-'));
+  const bundle = createServer({ dataDir });
+  const httpServer = await new Promise<http.Server>((resolve, reject) => {
+    const srv = bundle.app.listen(0, '127.0.0.1', () => resolve(srv));
+    srv.once('error', reject);
+  });
+  const addr = httpServer.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Login as default admin
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: process.env.TEACHCUB_ADMIN_PASSWORD || 'admin123' })
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0]!;
+    const loginJson = (await loginRes.json()) as any;
+    const user = loginJson.user;
+
+    // Verify telo-bot tool count stays strictly <= 18
+    const chief = getBotByIdOrSlug(bundle.appDb, user.tenantId, 'telo-bot')!;
+    assert.ok(chief.toolIds.length <= 18, `telo-bot must stay lean (<=18), got ${chief.toolIds.length}`);
+
+    // 2. Configure mock provider
+    const provRes = await fetch(`${baseUrl}/api/providers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        name: 'V7RuntimeMock',
+        baseUrl: `http://127.0.0.1:${mockAddr.port}/v1`,
+        apiKey: 'sk-test',
+        models: ['mock-strong'],
+        isDefault: true
+      })
+    });
+    assert.equal(provRes.status, 201);
+
+    // 3. Create project & seed strong-model prose + evidence_sources.json + A2 + enterprise survey xlsx
+    const projRes = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'V7拼装实测项目' })
+    });
+    const proj = ((await projRes.json()) as any).project;
+    const seed = (name: string, buf: Buffer | string) =>
+      upsertProjectFileForUser(bundle.appDb, user.tenantId, user.id, proj.id, name, typeof buf === 'string' ? Buffer.from(buf, 'utf8') : buf);
+
+    seed(
+      '报告正文_1至4部分.md',
+      [
+        '# 第一部分 调研背景及目标',
+        '2026年装备制造增速稳健[^1]。',
+        '# 第二部分 调研基本情况',
+        '企业调研回收情况【待学校补充：企业问卷回收统计】；师资【待学校补充：人事处花名册】。',
+        '# 第三部分 调研分析',
+        '高职专科与职业本科区分，对接职业分类大典 6-31-07-03S。',
+        '# 第四部分 调研结论与人才培养转化路径',
+        '提出模块化课程建议。'
+      ].join('\n')
+    );
+    seed(
+      'evidence_sources.json',
+      JSON.stringify({ sources: [{ id: '1', agency: '国家统计局', title: '2026运行数据', url: 'https://www.stats.gov.cn/' }] })
+    );
+    seed(
+      'A2-国家与区域产教政策清单.md',
+      '## 附件 1：相关政策文件与国家标准明细表\n\n| 序号 | 政策 | 网址 |\n| :-: | :--- | :--- |\n| 1 | 2025教学标准 | https://www.moe.gov.cn/ |'
+    );
+    seed(
+      '企业问卷回收.xlsx',
+      makeXlsxBuffer([
+        { 企业名称: '潍柴', 数字化阶段: '已建成智能工厂', 紧缺岗位: '智能产线集成工程师', 初任月薪: '8000-10000元' },
+        { 企业名称: '歌尔', 数字化阶段: '核心环节已改造', 紧缺岗位: 'MES运维工程师', 初任月薪: '8000-10000元' }
+      ])
+    );
+
+    // 4. Open doc-writer DM channel, bind to project & run 1 turn executing all 3 V7 tools
+    const docBot = getBotByIdOrSlug(bundle.appDb, user.tenantId, 'doc-writer')!;
+    assert.ok(docBot, 'doc-writer bot must exist');
+    const dmRes = await fetch(`${baseUrl}/api/channels/dm/${docBot.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({})
+    });
+    assert.ok(dmRes.ok, `expected /api/channels/dm/${docBot.id} to succeed, got ${dmRes.status}`);
+    const docDm = ((await dmRes.json()) as { channel: { id: string } }).channel;
+    assert.ok(docDm?.id, '文档助手 DM channel must be created');
+    bundle.appDb.db.prepare('UPDATE chat_channels SET project_id = ? WHERE id = ?').run(proj.id, docDm.id);
+
+    const msgRes = await fetch(`${baseUrl}/api/channels/${docDm.id}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ content: '请执行确定性拼装、问卷回填并用零拷贝导出Word', model: 'mock-strong' })
+    });
+    assert.equal(msgRes.status, 200);
+    await msgRes.text();
+
+    const files = listProjectFilesForUser(bundle.appDb, user.tenantId, user.id, proj.id).map((f) => f.name);
+    for (const expected of [
+      '智能制造调研终稿.md',
+      '智能制造调研终稿.docx',
+      '智能制造调研终稿_回填版.md',
+      '智能制造调研终稿_回填版.docx',
+      'survey_empirical_stats.json',
+      'survey_empirical_charts.json',
+      '零拷贝直出.docx'
+    ]) {
+      assert.ok(files.includes(expected), `expected output file ${expected} in project, got ${files.join(', ')}`);
+    }
+
+    const refilledMd = readProjectFileBufferByNameForUser(
+      bundle.appDb,
+      user.tenantId,
+      user.id,
+      proj.id,
+      '智能制造调研终稿_回填版.md'
+    )!.buffer.toString('utf8');
+    const statsJson = readProjectFileBufferByNameForUser(
+      bundle.appDb,
+      user.tenantId,
+      user.id,
+      proj.id,
+      'survey_empirical_stats.json'
+    )!.buffer.toString('utf8');
+    assert.ok(
+      refilledMd.includes('有效回收率 50%'),
+      `refilled markdown must inject real 2/4 = 50% recovery rate; stats=${statsJson}; head=${refilledMd.slice(0, 260)}`
+    );
+    assert.ok(refilledMd.includes('【待学校补充：人事处花名册】'), 'non-survey gap must stay intact');
+
+    const zeroCopyDocx = readProjectFileBufferByNameForUser(
+      bundle.appDb,
+      user.tenantId,
+      user.id,
+      proj.id,
+      '零拷贝直出.docx'
+    )!.buffer;
+    const z = readZipArchive(zeroCopyDocx);
+    assert.ok(z.has('word/footnotes.xml'), 'zero-copy exported docx must contain native word/footnotes.xml');
+    const audit = auditSurveyDocxBuffer(zeroCopyDocx, refilledMd);
+    assert.equal(audit.footnoteRefCount, 1);
+    assert.equal(audit.footnoteDefCount, 1);
+    assert.equal(audit.appendixCount, 14);
+    assert.equal(audit.rawMarkdownLeakCount, 0);
+  } finally {
+    httpServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    mockLlm.closeAllConnections?.();
+    await new Promise<void>((resolve) => mockLlm.close(() => resolve()));
+    bundle.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

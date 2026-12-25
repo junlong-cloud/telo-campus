@@ -1,0 +1,1070 @@
+import * as XLSX from 'xlsx';
+
+// ============================================================================
+// Vocational-Bachelor Survey Report Deterministic Assembler & Empirical Refill
+// (V7 Base Engineering: Strong LLM writes Parts 1–4 prose ONLY; program splices
+//  locked Appendices 1–14 + compiles evidence_sources.json footnotes + supports
+//  Stage 1.5 empirical questionnaire Excel/CSV refill with zero hallucination.)
+// ============================================================================
+
+export interface EvidenceSourceItem {
+  id: string;
+  tier?: number;
+  dimension?: string;
+  agency: string;
+  title: string;
+  period?: string;
+  url?: string;
+  usedIn?: string[];
+}
+
+export interface SurveyReportMeta {
+  majorCode: string;
+  majorName: string;
+  educationLevel?: string;
+  studyYears?: number;
+  degree?: string;
+  serviceProvince?: string;
+  serviceCity?: string;
+  organization?: string;
+  postClusters?: string[];
+  coreCourseExamples?: {
+    zk?: string[];
+    bk?: string[];
+    ug?: string[];
+  };
+}
+
+export interface AssembleSurveyReportInput {
+  mainBodyMd: string;
+  evidenceSources?: EvidenceSourceItem[] | string;
+  attachmentFiles?: Record<string, string>;
+  meta: SurveyReportMeta;
+  options?: {
+    stripBackticks?: boolean;
+    appendStandardQuestionnaires?: boolean;
+  };
+}
+
+export interface AssembleSurveyReportGate {
+  usedFootnoteIds: string[];
+  missingFootnoteIds: string[];
+  unusedSourceIds: string[];
+  inlineBareUrlInProseCount: number;
+  aiMetaJargonHits: string[];
+  pendingNetCount: number;
+  appendicesResolved: number[];
+  appendicesFromTemplates: number[];
+  passed: boolean;
+}
+
+export interface AssembleSurveyReportResult {
+  assembledMarkdown: string;
+  stats: {
+    mainBodyChars: number;
+    appendicesChars: number;
+    footnotesChars: number;
+    totalChars: number;
+    strongModelOutputSavedPct: number;
+    footnotesCompiled: number;
+    appendicesCount: number;
+  };
+  gate: AssembleSurveyReportGate;
+}
+
+export interface TabularSurveyInput {
+  rows: Array<Record<string, unknown>>;
+  issuedCount?: number;
+}
+
+export interface RefillSurveyInput {
+  reportMd: string;
+  enterpriseSurvey?: TabularSurveyInput;
+  collegeSurvey?: TabularSurveyInput;
+  graduateSurvey?: TabularSurveyInput;
+}
+
+export interface EmpiricalChartSpec {
+  id: string;
+  title: string;
+  chartType: 'bar' | 'hbar' | 'stacked-bar';
+  unit: string;
+  sourceLabel: string;
+  series: Array<{ label: string; value: number; count?: number }>;
+}
+
+export interface RefillSurveyResult {
+  refilledMarkdown: string;
+  empiricalStats: {
+    enterprise?: {
+      issuedCount: number;
+      validCount: number;
+      recoveryRatePct: number;
+      digitalStages: Array<{ label: string; count: number; pct: number }>;
+      scarcePostClusters: Array<{ label: string; count: number; pct: number }>;
+      salaryBands: Array<{ label: string; count: number; pct: number }>;
+    };
+    college?: {
+      issuedCount: number;
+      validCount: number;
+      recoveryRatePct: number;
+      labRatings: Array<{ label: string; count: number; pct: number }>;
+      avgCourseHours: Array<{ category: string; theoryHours: number; practiceHours: number }>;
+    };
+    graduate?: {
+      issuedCount: number;
+      validCount: number;
+      recoveryRatePct: number;
+      jobMatchGoodPct: number;
+      careerMobilityTrackedCount: number;
+      satisfactionGoodPctByDim: Array<{ dimension: string; goodPct: number }>;
+      topImprovementSuggestions: Array<{ label: string; count: number; pct: number }>;
+    };
+  };
+  chartSpecs: EmpiricalChartSpec[];
+  replacedGapCount: number;
+  remainingGapCount: number;
+}
+
+const AI_META_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: 'L0底座', re: /L0\s*底座/g },
+  { label: '零待联网', re: /零待联网/g },
+  { label: '铁律声明', re: /铁律声明/g },
+  { label: '核验状态一览表', re: /核验状态一览表/g },
+  { label: '脚本实算回填', re: /脚本实算回填/g },
+  { label: '多源官方联网核验法', re: /多源官方联网核验法/g },
+  { label: '已配齐标准化量表', re: /已配齐\s*\d+\s*题标准化量表/g },
+  { label: '本底稿严格执行', re: /本底稿严格执行/g }
+];
+
+const APPENDIX_TITLES: Record<number, string> = {
+  1: '相关政策文件与国家标准明细表',
+  2: '调研行业组织明细表',
+  3: '代表性调研企业信息表',
+  4: '同类调研院校明细表',
+  5: '全国各地代表性龙头企业高端技能岗位需求情况',
+  6: '本省重点龙头与产教融合企业高端技能岗位需求情况',
+  7: '本市特色集群代表企业高端技能岗位需求情况',
+  8: '应用型本科、职业本科与高职专科三维对比分析表',
+  9: '行业、企业人才需求调研问卷',
+  10: '同类院校专业建设调研问卷',
+  11: '毕业生就业与职业发展跟踪调研问卷',
+  12: '同类院校深度访谈大纲',
+  13: '行业企业深度访谈大纲',
+  14: '实地调研与专家论证现场照片归档页'
+};
+
+export function parseEvidenceSourcesInput(raw?: EvidenceSourceItem[] | string): EvidenceSourceItem[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.filter((x) => x && String(x.id || '').trim().length > 0 && String(x.agency || '').trim().length > 0);
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parseEvidenceSourcesInput(parsed);
+    if (parsed && Array.isArray(parsed.sources)) return parseEvidenceSourcesInput(parsed.sources);
+  } catch {
+    // ignore malformed json
+  }
+  return [];
+}
+
+function stripInlineBackticksOutsideCodeFences(md: string): string {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  let inCode = false;
+  return lines
+    .map((line) => {
+      if (line.trim().startsWith('```')) {
+        inCode = !inCode;
+        return line;
+      }
+      if (inCode) return line;
+      return line.replace(/`([^`\n]+)`/g, '$1');
+    })
+    .join('\n');
+}
+
+function stripExistingFootnoteDefs(md: string): { body: string; inlineDefs: Map<string, string> } {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const kept: string[] = [];
+  const inlineDefs = new Map<string, string>();
+  let inCode = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inCode = !inCode;
+      kept.push(line);
+      continue;
+    }
+    if (!inCode) {
+      const m = /^\[\^([^\s\]]+)\]:\s*(.+)$/.exec(trimmed);
+      if (m) {
+        inlineDefs.set(m[1]!.trim(), m[2]!.trim());
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+  return { body: kept.join('\n').trimEnd(), inlineDefs };
+}
+
+function extractExplicitAppendixSection(md: string, num: number): string | null {
+  const normalized = md.replace(/\r\n/g, '\n');
+  // 1) Explicit HTML comment marker <!-- APPENDIX:N --> ... <!-- /APPENDIX:N -->
+  const markerRe = new RegExp(`<!--\\s*APPENDIX:${num}\\s*-->([\\s\\S]*?)<!--\\s*/APPENDIX:${num}\\s*-->`, 'i');
+  const markerHit = markerRe.exec(normalized);
+  if (markerHit && markerHit[1]?.trim()) {
+    return markerHit[1].trim();
+  }
+  // 2) Heading "## 附件 N：..." or "### 附件 N：..."
+  const headingRe = new RegExp(`^(#{1,3})\\s*(?:附件|附录)\\s*${num}(?:[:：\\s][^\\n]*)?$`, 'm');
+  const startMatch = headingRe.exec(normalized);
+  if (!startMatch) return null;
+  const headingLevel = startMatch[1]!.length;
+  const startIdx = startMatch.index;
+  const afterStart = normalized.slice(startIdx + startMatch[0].length);
+  const nextHeadingRe = new RegExp(`^#{1,${headingLevel}}\\s+`, 'm');
+  const nextMatch = nextHeadingRe.exec(afterStart);
+  const block = nextMatch
+    ? normalized.slice(startIdx, startIdx + startMatch[0].length + nextMatch.index)
+    : normalized.slice(startIdx);
+  // Normalize heading level to ## 附件 N：...
+  return block.replace(/^#{1,3}\s*/, '## ').trim();
+}
+
+function extractFirstMarkdownTableBlock(md: string, keywordPattern?: RegExp): string | null {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const blocks: Array<{ caption: string; table: string; heading: string }> = [];
+  let currentHeading = '';
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      currentHeading = trimmed;
+      continue;
+    }
+    if (trimmed.includes('|') && i + 1 < lines.length && /^\|?\s*:?-{1,}:?\s*\|/.test(lines[i + 1]!.trim())) {
+      const prevLine = i > 0 ? lines[i - 1]!.trim() : '';
+      const prev2Line = i > 1 && !prevLine ? lines[i - 2]!.trim() : '';
+      const caption = /^表\s*\S+/.test(prevLine) ? prevLine : /^表\s*\S+/.test(prev2Line) ? prev2Line : '';
+      const tblLines = [lines[i]!, lines[i + 1]!];
+      let j = i + 2;
+      while (j < lines.length && lines[j]!.trim().includes('|')) {
+        tblLines.push(lines[j]!);
+        j++;
+      }
+      blocks.push({ caption, table: tblLines.join('\n'), heading: currentHeading });
+      i = j - 1;
+    }
+  }
+  if (blocks.length === 0) return null;
+  const chosen = keywordPattern
+    ? blocks.find((b) => keywordPattern.test(`${b.heading}\n${b.caption}\n${b.table}`)) || blocks[0]!
+    : blocks[0]!;
+  return chosen.caption ? `${chosen.caption}\n\n${chosen.table}` : chosen.table;
+}
+
+function findBatchFileContent(files: Record<string, string>, pattern: RegExp): string | null {
+  for (const [name, content] of Object.entries(files)) {
+    if (pattern.test(name) && content && content.trim()) {
+      return content;
+    }
+  }
+  return null;
+}
+
+function ensureAppendix8CourseRow(sectionMd: string, meta: SurveyReportMeta): string {
+  if (/代表性(?:核心)?课程|专业核心课程对比|主干课程对比/.test(sectionMd)) {
+    return sectionMd;
+  }
+  const zkCourses =
+    meta.coreCourseExamples?.zk?.join('、') ||
+    `${meta.majorName}基础实务、常规工艺与操作实训、基础软件绘图与生产跟单`;
+  const bkCourses =
+    meta.coreCourseExamples?.bk?.join('、') ||
+    `${meta.majorName}数字化设计、智能建模与参数化技术、数字化工艺优化、智能化生产管理（IE/MES）与真实订单综合实训`;
+  const ugCourses =
+    meta.coreCourseExamples?.ug?.join('、') ||
+    `${meta.majorName}工程基础理论、材料理化性能实验、工程系统建模与学科综合设计`;
+
+  const lines = sectionMd.split('\n');
+  let lastTableIdx = -1;
+  let colCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i]!.trim();
+    if (t.startsWith('|') && t.endsWith('|')) {
+      lastTableIdx = i;
+      colCount = t.split('|').length - 2;
+    }
+  }
+  if (lastTableIdx !== -1 && colCount === 4) {
+    const row = `| 8. 代表性核心课程对比 | ${zkCourses} | **${bkCourses}** | ${ugCourses} |`;
+    lines.splice(lastTableIdx + 1, 0, row);
+    return lines.join('\n');
+  }
+  if (lastTableIdx !== -1 && colCount === 3) {
+    const row = `| 代表性核心课程对比 | ${ugCourses} | **${bkCourses}** |`;
+    lines.splice(lastTableIdx + 1, 0, row);
+    return lines.join('\n');
+  }
+  return sectionMd;
+}
+
+function buildStandardAppendix9(meta: SurveyReportMeta): string {
+  const mLabel = `${meta.majorName}（${meta.majorCode}）`;
+  const level = meta.educationLevel || '职业本科';
+  const posts =
+    meta.postClusters && meta.postClusters.length > 0
+      ? meta.postClusters.join(' / ')
+      : '产品设计与数字化研发 / 核心技术建模 / 工艺优化与品控 / 智能生产与现场管理';
+
+  return [
+    `## 附件 9：行业、企业人才需求调研问卷（标准可印发版）`,
+    '',
+    `> 致行业、企业各位专家与人力资源负责人：您好！为精准对接产业数智化与绿色化升级对高层次技术技能人才的需求，科学论证${mLabel}${level}专业设置与课程体系，特开展本次专项调研。本问卷数据仅用于专业建设研究，严格保密。衷心感谢您的支持！`,
+    '',
+    '### 模块一：企业基本情况（第 1–5 题）',
+    '1. **企业全称（选填）及所在省市**：企业名称 ________________ ｜ 所在省市 ____________',
+    '2. **企业性质与资质类型（可多选）**：□ 规模以上骨干企业  □ 上市公司  □ 国家级/省级制造业单项冠军  □ 产教融合型企业  □ 专精特新“小巨人”/中小企业  □ 其他 ________',
+    '3. **企业员工总规模（单选）**：□ 100 人以下  □ 100–499 人  □ 500–1999 人  □ 2000–4999 人  □ 5000 人及以上',
+    '4. **企业主营业务与核心产品/服务领域**：________________________________',
+    '5. **企业当前数字化、智能化转型所处阶段（单选）**：□ 已建成智能工厂/数字化车间并全链贯通  □ 核心业务环节已数字化改造  □ 正在试点建设中  □ 筹备规划阶段  □ 尚未启动',
+    '',
+    '### 模块二：高端技术技能人才需求规模与结构（第 6–11 题）',
+    `6. **贵企业对${meta.majorName}相关技术岗位当前紧缺程度（单选）**：□ 非常紧缺  □ 较为紧缺  □ 基本平衡  □ 相对饱和`,
+    `7. **未来 3 年贵企业年均计划招聘本领域技术技能人才约 ____ 人**；最倾向招聘的学历层次（多选）：□ 高职专科  □ 职业本科（四年制）  □ 应用型普通本科  □ 硕士及以上`,
+    `8. **贵企业目前紧缺的核心岗位群（多选，参考范围：${posts}）**：________________________________`,
+    '9. **贵企业认为过去录用的高职专科生与普通本科生在生产一线最突出的短板分别是（多选）**：',
+    '   - 高职专科生短板：□ 复杂工程问题分析深度不足  □ 数字化/智能化工具应用弱  □ 跨部门协同与技术改进能力不足  □ 其他 ________',
+    '   - 普通本科生短板：□ 生产一线实操与工艺脱节、上手慢  □ 基层产线留存意愿偏低  □ 缺乏标准工时/成本/现场管理实战经验  □ 其他 ________',
+    `10. **面向${mLabel}${level}毕业生，贵企业给出的初任税前月薪区间（单选）**：□ 5000 元以下  □ 5000–6500 元  □ 6500–8000 元  □ 8000–10000 元  □ 10000 元以上`,
+    '11. **入职 3 年成长为骨干工程师后的预期月薪区间（单选）**：□ 6000–8000 元  □ 8000–10000 元  □ 10000–15000 元  □ 15000 元以上',
+    '',
+    '### 模块三：岗位核心技能、工具栈与评价方式（第 12–17 题）',
+    '12. **贵企业一线研发、工艺与生产环节高频使用的核心工业软件、系统或智能装备**：________________________________',
+    '13. **贵企业对本专业职业本科毕业生最看重的 5–6 项核心能力（简选或列出）**：________________________________',
+    '14. **除专业技能外，贵企业最看重的综合职业素养（多选）**：□ 解决现场突发复杂问题的抗压与分析能力  □ 精益降耗与质量合规意识  □ 持续学习新软件/AI 工具的能力  □ 团队沟通与带教能力  □ 工匠精神与安全生产意识',
+    '15. **贵企业招聘或晋升时高度认可的国家职业技能等级证书（OSTA）或行业认证**：________________________________',
+    '16. **贵企业是否认可高校以“企业真实工艺改进方案、新产品样机研发、产线优化报告或专利”替代传统学术毕业论文？（单选）**：□ 非常认可  □ 比较认可  □ 一般  □ 仍看重传统论文',
+    '17. **未来 3–5 年，贵企业哪些新技术落地将最显著改变一线岗位要求（简答）**：________________________________',
+    '',
+    '### 模块四：校企合作与课程共建建议（第 18–22 题）',
+    '18. **贵企业愿意与职业本科院校开展哪类深度合作（多选）**：□ 参与专业建设与人培论证  □ 联合开设订单班/现场工程师班  □ 派出高工/技能大师担任兼职教师  □ 共编活页式/工作手册式/数字教材  □ 接纳 6 个月岗位实习  □ 提供真实工程难题作为毕业设计课题  □ 共建教学工厂或研发中心',
+    '19. **贵企业接纳学生开展 6 个月岗位实习时，最希望学校前置强化哪项准备（多选）**：□ 工业级软件熟练度  □ 真实订单质量与节拍意识  □ 安全生产与职场沟通  □ 工艺文件读图与成本核算基础',
+    '20. **贵企业认为高校现有课程中最急需增开或强化的 3 门核心课程**：________________________________',
+    '21. **贵企业是否愿意每年提供脱敏后的真实企业项目、工艺单或数据案例用于课程教学？（单选）**：□ 非常愿意  □ 视保密协议而定  □ 暂不方便',
+    `22. **对${mLabel}${level}人才培养的其他宝贵意见与建议**：________________________________`
+  ].join('\n');
+}
+
+function buildStandardAppendix10(meta: SurveyReportMeta): string {
+  const mLabel = `${meta.majorName}（${meta.majorCode}）`;
+  const level = meta.educationLevel || '职业本科';
+  return [
+    `## 附件 10：同类院校专业建设调研问卷（含 6 类课程学时填报表）`,
+    '',
+    `> 致各兄弟院校专业负责人与骨干教师：您好！为全面了解同类院校在${meta.majorName}及相关专业建设中的课程结构、实践学时、实训条件与产教融合经验，特设计本问卷，烦请拨冗填答！`,
+    '',
+    '### 模块一：院校与专业基本情况（第 1–4 题）',
+    '1. **贵校办学类型（单选）**：□ 研究型/综合本科  □ 应用型普通本科  □ 职业技术大学（职业本科）  □ 高职专科院校',
+    '2. **贵校开设的相关专业全称、代码、修业年限及授予学位**：____________________________',
+    '3. **贵校本专业近 3 年年度招生计划与实际报到率**：2024年 ____ 人（报到率 ____%）；2025年 ____ 人（报到率 ____%）；2026年 ____ 人（报到率 ____%）',
+    '4. **您的职务与从教年限**：□ 学院/系负责人  □ 专业带头人  □ 骨干专任教师  □ 实训中心主任 ｜ 从教 ____ 年',
+    '',
+    '### 模块二：培养目标、课程学时结构与实践教学（第 5–10 题）',
+    '5. **贵校本专业现行人才培养方案总学分与总学时**：总学分 ____ 学分；总学时 ____ 学时（每学分折合 ____ 学时）',
+    '6. **贵校现行方案 6 类课程理论与实践学时分布填报表**（请按实填写，用于同类院校课程结构对比）：',
+    '',
+    '表A10-1 同类院校现行专业课程类别及学时分配填报表',
+    '',
+    '| 学时类别 | 公共必修课 | 公共选修课 | 专业基础课 | 专业核心课 | 专业拓展/选修课 | 集中实践环节 |',
+    '| :--- | :-: | :-: | :-: | :-: | :-: | :-: |',
+    '| 理论学时（节） |  |  |  |  |  |  |',
+    '| 实践学时（节） |  |  |  |  |  |  |',
+    '',
+    '7. **贵校现行实践性教学学时占总学时比例（单选）**：□ >65%  □ 60%–65%  □ 50%–59%  □ 不足 50%',
+    '8. **贵校近 3 年新开设或重点升级的数智化专业课程名称**：________________________________',
+    '9. **贵校在“课证融通”与学分置换方面对接的国家职业技能等级证书（OSTA）或行业证书**：________________________________',
+    '10. **贵校毕业设计/毕业论文改革现状（单选）**：□ 已全面推行工艺改进/新产品样机/工程优化等非论文型毕业设计  □ 论文与工程设计双轨并行  □ 仍以传统学术毕业论文为主',
+    '',
+    '### 模块三：实训条件与“双师”师资队伍（第 11–14 题）',
+    '11. **贵校现有校内核心专业实训室清单及数智化装备情况**：________________________________',
+    '12. **您对贵校现有校内实训条件和校外实训基地的总体评价（单选）**：□ 满意，装备先进且支撑科研实践  □ 基本满足常规教学但缺数智升级装备  □ 工位或面积偏紧  □ 设备陈旧不足急需更新',
+    '13. **贵校本专业师资队伍结构**：专业生师比约 ____:1；双师型占比约 ____%；博士占比约 ____%；企业兼职教师承担专业课时占比约 ____%',
+    '14. **贵校专任教师下企实践与企业兼职导师聘任中遇到的主要难点（多选）**：□ 教学任务重脱产难  □ 兼职课酬与企业高工预期有差距  □ 企业导师教学能力需系统培训  □ 校企科研转化激励不足',
+    '',
+    '### 模块四：就业出口与职业本科特色建议（第 15–18 题）',
+    '15. **贵校本专业近 3 届毕业生毕业去向落实率、专业对口率及升学率**：去向落实率 ____%；专业对口率 ____%；升学/考研占比 ____%',
+    '16. **毕业生主要就业区域与核心岗位去向**：________________________________',
+    `17. **您认为${mLabel}${level}相对普通本科与高职专科最应打造的 2–3 项不可替代特色（简答）**：________________________________`,
+    '18. **对本专业模块化课程重构、教材开发与产教融合建设的其他建议**：________________________________'
+  ].join('\n');
+}
+
+function buildStandardAppendix11(meta: SurveyReportMeta): string {
+  const mLabel = `${meta.majorName}（${meta.majorCode}）`;
+  const level = meta.educationLevel || '职业本科';
+  return [
+    `## 附件 11：毕业生就业与职业发展跟踪调研问卷（含三阶段岗位迁徙追踪）`,
+    '',
+    `> 亲爱的校友：您好！母校正推进${mLabel}${level}专业建设与课程体系改革，您的真实岗位迁徙轨迹和职场反馈对优化人才培养至关重要。本问卷约需 3 分钟，数据严格匿名，衷心感谢支持！`,
+    '',
+    '1. **毕业年份与毕业专业**：____ 届 ｜ 专业名称 ________________',
+    '2. **当前工作所在省市**：________ 省 ________ 市',
+    '3. **当前工作单位性质（单选）**：□ 国有企业  □ 民营龙头/规上制造企业  □ 科技/研发/软件企业  □ 外资/合资企业  □ 自主创业  □ 攻读硕士研究生  □ 其他',
+    '4. **初次就业岗位名称、工作年限及主要工作任务**：初任岗位 ________________ ｜ 任职 ____ 年 ｜ 主要任务 ________________',
+    '5. **第一次岗位变迁（晋升或转岗）名称、年限及新增能力要求**（未换岗填“无”）：一次变迁岗位 ________________ ｜ 任职 ____ 年 ｜ 新增要求 ________________',
+    '6. **第二次岗位变迁（晋升或转岗）名称、年限及新增能力要求**（未换岗填“无”）：二次变迁岗位 ________________ ｜ 任职 ____ 年 ｜ 新增要求 ________________',
+    '7. **当前岗位所属工作领域与现职岗位名称**：________________________________',
+    '8. **当前工作与所学专业对口度（单选）**：□ 完全对口  □ 比较对口  □ 有一定相关性  □ 基本不对口',
+    '9. **当前税前月均薪酬区间（单选）**：□ 4000 元以下  □ 4000–5500 元  □ 5500–7000 元  □ 7000–9000 元  □ 9000–12000 元  □ 12000 元以上',
+    '10. **刚入职前 6 个月，您感到在校期间最欠缺的 3 项实战能力（多选，限选 3 项）**：□ 专业数智软件/AI 工具应用  □ 复杂工程问题分析与实战经验  □ 先进装备/自动化工艺实操  □ 成本/工时核算与质量管控  □ 现场生产管理与 MES/IE 系统应用  □ 跨部门沟通与项目管理能力',
+    '11. **在校期间所学的专业知识与实践技能能否快速胜任岗位要求（单选）**：□ 完全胜任  □ 基本胜任  □ 有所涉及但需企业二次培训  □ 差距较大',
+    '12. **您在校期间考取的哪类职业技能等级证书或行业认证对求职或晋升帮助最大**：________________________________',
+    '13. **对母校专业培养 5 个维度的满意度评价（请逐行单选：好 / 较好 / 一般 / 差）**：',
+    '    - 实验实训设备与软件先进度：□ 好  □ 较好  □ 一般  □ 差',
+    '    - 专业理论课程实用性与前沿性：□ 好  □ 较好  □ 一般  □ 差',
+    '    - 校内实践项目与企业真任务贴合度：□ 好  □ 较好  □ 一般  □ 差',
+    '    - 岗位实习组织与企业导师指导质量：□ 好  □ 较好  □ 一般  □ 差',
+    '    - 专任教师与企业兼职教师授课水平：□ 好  □ 较好  □ 一般  □ 差',
+    '14. **您认为专业课程最应该在哪方面改进（多选）**：□ 提升教学内容与数智转型的适用性  □ 增强课程与企业岗位需求的针对性  □ 强化数字化/智能化工程能力培养  □ 增加企业真实项目任务实践环节  □ 加强技术创新与综合分析能力培养',
+    '15. **您在当前工作中高频使用的 2–3 款核心专业软件、系统或装备名称**：________________________________',
+    '16. **结合职场感受，您认为职业本科毕业生相对高职专科生最需要强化哪些高阶能力**：________________________________',
+    '17. **您认为母校课程中最应精简或更新改造的内容**：________________________________',
+    '18. **如果重读一次大学，您最希望在校内增加哪类实战项目（单选）**：□ 完整走完企业真实生产订单全流程  □ 参与企业技术改造横向课题  □ 全国职业技能大赛集训  □ 提前进入企业现场工程师班',
+    `19. **对母校${mLabel}${level}人才培养的一句核心建议**：________________________________`
+  ].join('\n');
+}
+
+function buildStandardAppendix12(meta: SurveyReportMeta): string {
+  const mLabel = `${meta.majorName}（${meta.majorCode}）`;
+  const level = meta.educationLevel || '职业本科';
+  return [
+    `## 附件 12：同类院校深度访谈大纲`,
+    '',
+    '### 一、访谈目的与对象分层',
+    `- **访谈目的**：深入获取兄弟院校未公开的专业建设经验、课程学时博弈逻辑、实践学时（≥60%）落地路径、双师师资达标策略与毕业设计改革实效。`,
+    `- **访谈对象**：分层覆盖全国已开设同类${level}高校、本省普通/应用型本科高校及本省高水平高职专科院校（共 6–9 所）的二级学院院长、专业带头人或实训中心主任。`,
+    '',
+    '### 二、核心深度访谈提纲（10 题）',
+    `1. 贵校${meta.majorName}（或相近专业）设立/升格时的产业论证主线是什么？近 3 年生源结构与招生计划发生了哪些变化？`,
+    '2. 在人才培养方案制订中，贵校如何从课程内容与能力评价上真正拉开职业本科与高职专科、普通本科的差距？',
+    '3. 面对职业本科实践性教学学时原则上 ≥60% 的刚性要求，贵校如何统筹理实一体课程、校内教学工厂与 6 个月岗位实习的学时配比？',
+    '4. 行业前沿数字化工具、人工智能与智能化生产管理分别以何种课程载体融入教学？遇到了哪些师资或软件授权瓶颈？',
+    '5. 贵校推行工艺改进、新产品样机或产线优化类非论文型毕业设计时，答辩评分标准与上级抽检合规是如何把关的？',
+    '6. 对照教职成厅〔2021〕1号博士占比 ≥15%、双师 ≥50%、兼职承担专业课 ≥20% 等要求，贵校有哪些切实可行的引才与激励机制？',
+    '7. 在对接国家职业分类大典与 OSTA 职业技能等级证书方面，贵校如何落地“课证融通”与学分认定？',
+    '8. 贵校校内生产性实训基地或教学工厂如何解决设备折旧快、运维成本高与真实订单导入难三大痛点？',
+    '9. 贵校近 3 届毕业生在龙头企业的初任岗位、起薪区间、岗位迁徙路径及用人单位核心反馈是什么？',
+    `10. 结合教职成〔2026〕1号关键要素改革与能力图谱要求，对推进${mLabel}专业建设最关键的 3 条避坑建议是什么？`,
+    '',
+    '### 三、实施流程与纪要归档',
+    '- 会前 3 个工作日发送提纲并预研受访院校官网公开简介；会中 45–60 分钟半结构化访谈并追问具体制度与量化案例；会后 24 小时形成《院校访谈纪要》经受访者核对归档。'
+  ].join('\n');
+}
+
+function buildStandardAppendix13(meta: SurveyReportMeta): string {
+  const mLabel = `${meta.majorName}（${meta.majorCode}）`;
+  const level = meta.educationLevel || '职业本科';
+  return [
+    `## 附件 13：行业企业深度访谈大纲`,
+    '',
+    '### 一、访谈目的与受访角色',
+    `- **访谈目的**：穿透企业真实研发中心与生产线，核实${mLabel}面向岗位群的最新技术迭代、年度编制缺口、薪资定档及校企协同育人诉求。`,
+    '- **建议访谈对象（10–15 家）**：覆盖本市及本省规上龙头、上市、产教融合型与专精特新企业的三类角色——① 研发/技术总监；② 工艺/生产/现场工程主管；③ 人力资源总监。',
+    '',
+    '### 二、分角色深度访谈提纲（12 题）',
+    '**（一）研发与技术总监**',
+    '1. 贵企业近 2 年在数字化设计、智能装备与绿色工艺上的最大突破与当前最卡脖子的工程难题是什么？',
+    '2. 从产品企划研发到批量投产，哪些环节已全面数字化？哪些环节仍依赖资深技术骨干经验？',
+    '3. 面向未来 3–5 年，贵企业对新入职技术工程师的核心工业软件工具链有哪些刚性熟练度要求？',
+    '',
+    '**（二）工艺与智能制造/现场工程主管**',
+    '4. 批量试产与柔性快反切换中最常出现的复杂工艺或质量瓶颈有哪些？需要怎样的工程分析能力？',
+    '5. 贵企业数字化车间、自动化专机与 MES/APS 系统的实际覆盖率如何？现场最缺哪类既懂工艺又懂流程优化的工程师？',
+    '6. 职业本科高年级学生进厂开展 6 个月岗位实习时，入厂前 30 天最容易暴露哪 3 个实操短板？',
+    '7. 贵企业是否愿意开放脱敏后的真实企业工艺规程、标准工时或产线改进案例，联合高校共编项目工单式活页教材？',
+    '',
+    '**（三）人力资源总监**',
+    '8. 未来 3 年贵企业在核心技术岗位群上的年均招聘编制是多少？对高职专科、职业本科、普通本科在定岗、起薪与 3 年晋升上有哪些实质差异？',
+    '9. 过去录用的高校毕业生在贵企业 1 年内留存率如何？留不住或上手慢的主要原因是什么？',
+    '10. 面试招聘时，贵企业更看重哪些证明材料（真实项目作品集、核心软件实操、OSTA 技能证书、企业实习经历）？',
+    `11. 贵企业参与${level}“三组长”专业建设、派高工担任兼职教师（承担 ≥20% 专业课时）及共建现场工程师班的核心合作条件是什么？`,
+    '12. 贵企业能否每年提供 5–10 个真实工程改进课题作为职业本科学生的毕业设计真题？',
+    '',
+    '### 三、企业产线实地观察清单（走访必记 5 项）',
+    '1. 研发设计区核心工业软件与数字资产管理运行现状；2. 关键工序智能装备与自动化专机配置；3. 现场工艺标准卡（电子 SOP）与节拍平衡看板；4. MES/APS 生产执行与质量溯源监测界面；5. 绿色节能、环保检测与安全生产合规现场。'
+  ].join('\n');
+}
+
+function buildStandardAppendix14(meta: SurveyReportMeta): string {
+  return [
+    `## 附件 14：实地调研与专家论证现场照片归档页`,
+    '',
+    '### 一、实地调研与专家论证现场照片归档区（待学校实地走访后替换占位框）',
+    '',
+    `表A14-1 ${meta.majorName}专业实地调研与专家论证现场照片归档清单`,
+    '',
+    '| 照片编号 | 归档类别 | 建议拍摄/归档场景说明 | 拍摄时间与地点 | 照片归档状态 |',
+    '| :-: | :--- | :--- | :--- | :--- |',
+    '| PHOTO-01 | 龙头企业实地走访 | 赴本市/本省代表性龙头企业智能车间考察与技术座谈现场 | 【待学校补充：走访日期与企业名称】 | 【待学校补充：替换实拍照片】 |',
+    '| PHOTO-02 | 企业技术专家访谈 | 与企业研发总监、工艺及现场工程主管深度访谈合影 | 【待学校补充：访谈日期与受访企业】 | 【待学校补充：替换实拍照片】 |',
+    '| PHOTO-03 | 同类院校考察交流 | 赴同类职业本科/普通本科/高职院校实训中心考察与课程研讨现场 | 【待学校补充：考察日期与兄弟院校】 | 【待学校补充：替换实拍照片】 |',
+    '| PHOTO-04 | 行业协会与专家论证会 | 专业建设指导委员会（“三组长”团队）对本调研报告论证评审现场 | 【待学校补充：论证会日期与会议室】 | 【待学校补充：替换实拍照片】 |',
+    '',
+    '### 二、校本待补充数据分部门采集台账',
+    '',
+    '表A14-2 校本待补充数据分部门采集责任台账',
+    '',
+    '| 序号 | 缺口编号 | 涉及章节/附件 | 校内待补数据口径 | 责任部门 | 建议采集路径与交付件 |',
+    '| :-: | :-: | :--- | :--- | :--- | :--- |',
+    '| 1 | GAP-SCHOOL-01 | 第三部分、附件 3/5/6/7 | 本校自有合作企业台账、年度校招编制数与企业问卷（附件 9）回收统计 | 专业所在院系 + 产教融合处 | 发放附件 9 企业问卷，导出回收 Excel 后执行阶段 1.5 自动回填与增图 |',
+    '| 2 | GAP-SCHOOL-02 | 第三部分、附件 4/10 | 兄弟院校未公开内部课程学时填报表及近 3 年报到细账 | 招生就业处 + 专业教研室 | 发放附件 10 院校问卷并结合附件 12 访谈纪要回填 |',
+    '| 3 | GAP-SCHOOL-03 | 第三部分（三） | 本校现有专业实训室面积、工位数、设备原值与软件并发授权台账 | 资产处 + 实训中心 | 导出固定资产与实训室台账回填实训对标表 |',
+    '| 4 | GAP-SCHOOL-04 | 第三部分（四） | 本校专兼职师资花名册（生师比、高职称、博士、双师、兼职课时占比与下企实践） | 人事处 + 教务处 + 院系 | 导出师资结构表对照教职成厅〔2021〕1号逐项核算达标情况 |',
+    '| 5 | GAP-SCHOOL-05 | 第三部分（四）、附件 11/14 | 本校近 3 届毕业生跟踪问卷（附件 11）回收统计及实地调研/论证会现场照片（附件 14） | 招生就业处 + 院系 | 回收附件 11 问卷执行阶段 1.5 自动统计回填，并替换附件 14 现场照片定稿 |'
+  ].join('\n');
+}
+
+function buildAppendixPlaceholder(num: number, meta: SurveyReportMeta): string {
+  const title = APPENDIX_TITLES[num] || `支撑附件 ${num}`;
+  return [
+    `## 附件 ${num}：${title}`,
+    '',
+    `【待补充：请先完成对应分批附件（A1–C2）并在其中落盘「${title}」结构化表格后重新拼装（专业：${meta.majorName} ${meta.majorCode}）】`
+  ].join('\n');
+}
+
+function resolveAppendixSection(
+  num: number,
+  attachmentFiles: Record<string, string>,
+  meta: SurveyReportMeta,
+  appendStandardQuestionnaires: boolean
+): { markdown: string; fromTemplate: boolean } {
+  // 1. Direct file match (e.g. appendix_01.md or 附件1-xxx.md)
+  const padded = String(num).padStart(2, '0');
+  const directFile = findBatchFileContent(
+    attachmentFiles,
+    new RegExp(`^(?:appendix[_-]?0?${num}|附件\\s*0?${num}|附录\\s*0?${num})(?:[^0-9]|\\.|$)`, 'i')
+  );
+  if (directFile) {
+    let md = directFile.trim();
+    if (!/^#{1,2}\s*(?:附件|附录)\s*\d+/.test(md)) {
+      md = `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${md}`;
+    }
+    if (num === 8) md = ensureAppendix8CourseRow(md, meta);
+    return { markdown: md, fromTemplate: false };
+  }
+
+  // 2. Explicit "## 附件 N" or "<!-- APPENDIX:N -->" inside any A1-C2 batch file
+  for (const content of Object.values(attachmentFiles)) {
+    const extracted = extractExplicitAppendixSection(content, num);
+    if (extracted) {
+      return {
+        markdown: num === 8 ? ensureAppendix8CourseRow(extracted, meta) : extracted,
+        fromTemplate: false
+      };
+    }
+  }
+
+  // 3. Smart fallback extraction from standard A1-C2 files for Appendices 1–8
+  if (num === 1) {
+    const a2 = findBatchFileContent(attachmentFiles, /^A2[-_]|政策清单/i);
+    if (a2) {
+      const tbl = extractFirstMarkdownTableBlock(a2, /政策|文件|文号/);
+      if (tbl) return { markdown: `## 附件 1：${APPENDIX_TITLES[1]}\n\n${tbl}`, fromTemplate: false };
+    }
+  } else if (num === 2) {
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展/i);
+    if (b1) {
+      const tbl = extractFirstMarkdownTableBlock(b1, /协会|行业组织|联合会/);
+      if (tbl) return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${tbl}`, fromTemplate: false };
+    }
+  } else if (num === 3) {
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展/i);
+    if (b1) {
+      const tbl = extractFirstMarkdownTableBlock(b1, /企业名称|代表性.*企业|龙头/);
+      if (tbl) return { markdown: `## 附件 3：${APPENDIX_TITLES[3]}\n\n${tbl}`, fromTemplate: false };
+    }
+  } else if (num === 4) {
+    const a3 = findBatchFileContent(attachmentFiles, /^A3[-_]|院校/i);
+    if (a3) {
+      const tbl = extractFirstMarkdownTableBlock(a3, /院校|学校名称|本科|高职/);
+      if (tbl) return { markdown: `## 附件 4：${APPENDIX_TITLES[4]}\n\n${tbl}`, fromTemplate: false };
+    }
+  } else if (num === 5 || num === 6 || num === 7) {
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展/i);
+    if (b1) {
+      const kw = num === 5 ? /全国|跨省|典型龙头/ : num === 6 ? /本省|省内|省域|山东/ : /本市|市域|县域|集群|潍坊/;
+      const tbl = extractFirstMarkdownTableBlock(b1, kw);
+      if (tbl) return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${tbl}`, fromTemplate: false };
+    }
+  } else if (num === 8) {
+    const c2 = findBatchFileContent(attachmentFiles, /^C2[-_]|能力项|课程建议/i);
+    if (c2) {
+      const tbl = extractFirstMarkdownTableBlock(c2, /三维|高职专科|职业本科|应用型本科/);
+      if (tbl) {
+        const md = ensureAppendix8CourseRow(`## 附件 8：${APPENDIX_TITLES[8]}\n\n${tbl}`, meta);
+        return { markdown: md, fromTemplate: false };
+      }
+    }
+  }
+
+  // 4. Standardized V7 questionnaires & archival templates for Appendices 9–14
+  if (appendStandardQuestionnaires) {
+    if (num === 9) return { markdown: buildStandardAppendix9(meta), fromTemplate: true };
+    if (num === 10) return { markdown: buildStandardAppendix10(meta), fromTemplate: true };
+    if (num === 11) return { markdown: buildStandardAppendix11(meta), fromTemplate: true };
+    if (num === 12) return { markdown: buildStandardAppendix12(meta), fromTemplate: true };
+    if (num === 13) return { markdown: buildStandardAppendix13(meta), fromTemplate: true };
+    if (num === 14) return { markdown: buildStandardAppendix14(meta), fromTemplate: true };
+  }
+
+  return { markdown: buildAppendixPlaceholder(num, meta), fromTemplate: true };
+}
+
+export function assembleSurveyReport(input: AssembleSurveyReportInput): AssembleSurveyReportResult {
+  const stripBackticks = input.options?.stripBackticks !== false;
+  const appendStandardQuestionnaires = input.options?.appendStandardQuestionnaires !== false;
+  const sources = parseEvidenceSourcesInput(input.evidenceSources);
+  const sourceMap = new Map<string, EvidenceSourceItem>();
+  for (const s of sources) {
+    sourceMap.set(String(s.id).trim(), s);
+  }
+
+  // Keep ONLY Parts 1-4 from strong-model mainBodyMd (strip any accidentally appended # 附件 tail)
+  const rawMain = (input.mainBodyMd || '').replace(/\r\n/g, '\n');
+  const strippedTail = rawMain.split(/^\s*#\s+附\s*[录件]/m)[0] || rawMain;
+  const { body: bodyWithoutDefs, inlineDefs } = stripExistingFootnoteDefs(strippedTail);
+  const cleanMainBody = stripBackticks ? stripInlineBackticksOutsideCodeFences(bodyWithoutDefs) : bodyWithoutDefs;
+
+  // Assemble Appendices 1-14 deterministically from approved batch files + V7 templates
+  const attachmentFiles = input.attachmentFiles || {};
+  const appendixSections: string[] = [];
+  const appendicesResolved: number[] = [];
+  const appendicesFromTemplates: number[] = [];
+
+  for (let num = 1; num <= 14; num++) {
+    const resolved = resolveAppendixSection(num, attachmentFiles, input.meta, appendStandardQuestionnaires);
+    const cleanedSection = stripBackticks
+      ? stripInlineBackticksOutsideCodeFences(resolved.markdown)
+      : resolved.markdown;
+    appendixSections.push(cleanedSection.trim());
+    appendicesResolved.push(num);
+    if (resolved.fromTemplate) appendicesFromTemplates.push(num);
+  }
+
+  const appendicesBlock = [
+    '# 附件 全套支撑文件、名录、标准化调研工具与归档页（附件 1–14）',
+    '',
+    ...appendixSections.flatMap((sec) => [sec, ''])
+  ]
+    .join('\n')
+    .trimEnd();
+
+  // Deterministic Footnote Compilation (sn-prepare-citations discipline)
+  const combinedWithoutDefs = `${cleanMainBody}\n\n${appendicesBlock}`;
+  const usedOrder: string[] = [];
+  const usedSet = new Set<string>();
+  for (const m of combinedWithoutDefs.matchAll(/\[\^([^\s\]]+)\]/g)) {
+    const key = m[1]!.trim();
+    if (!usedSet.has(key)) {
+      usedSet.add(key);
+      usedOrder.push(key);
+    }
+  }
+
+  const footnoteLines: string[] = [];
+  const missingFootnoteIds: string[] = [];
+  for (const key of usedOrder) {
+    const src = sourceMap.get(key);
+    if (src) {
+      const agencyText = src.url ? `[${src.agency}](${src.url})` : src.agency;
+      const titlePart = src.title ? `（${src.title}）` : '';
+      footnoteLines.push(`[^${key}]: 数据来源：${agencyText}${titlePart}`);
+    } else if (inlineDefs.has(key)) {
+      footnoteLines.push(`[^${key}]: ${inlineDefs.get(key)!}`);
+    } else {
+      missingFootnoteIds.push(key);
+    }
+  }
+
+  const unusedSourceIds = sources
+    .map((s) => String(s.id).trim())
+    .filter((id) => !usedSet.has(id));
+
+  const footnotesBlock = footnoteLines.join('\n');
+  const assembledMarkdown = footnotesBlock
+    ? `${combinedWithoutDefs}\n\n${footnotesBlock}\n`
+    : `${combinedWithoutDefs}\n`;
+
+  // Audit prose hygiene (bare URLs in narrative prose, AI meta-jargon, 【待联网】)
+  let inlineBareUrlInProseCount = 0;
+  for (const rawLine of cleanMainBody.split('\n')) {
+    const t = rawLine.trim();
+    if (!t || t.startsWith('|') || t.startsWith('[^') || t.startsWith('![')) continue;
+    const withoutMdLinks = t.replace(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g, '');
+    const bareUrls = withoutMdLinks.match(/https?:\/\/[^\s<>"'，。；、）】\]]+/g) || [];
+    inlineBareUrlInProseCount += bareUrls.length;
+  }
+
+  const aiMetaJargonHits: string[] = [];
+  for (const pat of AI_META_PATTERNS) {
+    if (pat.re.test(assembledMarkdown)) {
+      aiMetaJargonHits.push(pat.label);
+    }
+    pat.re.lastIndex = 0;
+  }
+
+  const pendingNetCount = (assembledMarkdown.match(/【待联网[^】]{0,140}】/g) || []).length;
+  const mainBodyChars = cleanMainBody.length;
+  const appendicesChars = appendicesBlock.length;
+  const footnotesChars = footnotesBlock.length;
+  const totalChars = assembledMarkdown.length;
+  const strongModelOutputSavedPct =
+    totalChars > 0 ? Math.round(((appendicesChars + footnotesChars) / totalChars) * 100) : 0;
+
+  const passed =
+    missingFootnoteIds.length === 0 &&
+    inlineBareUrlInProseCount === 0 &&
+    aiMetaJargonHits.length === 0 &&
+    pendingNetCount === 0;
+
+  return {
+    assembledMarkdown,
+    stats: {
+      mainBodyChars,
+      appendicesChars,
+      footnotesChars,
+      totalChars,
+      strongModelOutputSavedPct,
+      footnotesCompiled: footnoteLines.length,
+      appendicesCount: appendicesResolved.length
+    },
+    gate: {
+      usedFootnoteIds: usedOrder,
+      missingFootnoteIds,
+      unusedSourceIds,
+      inlineBareUrlInProseCount,
+      aiMetaJargonHits,
+      pendingNetCount,
+      appendicesResolved,
+      appendicesFromTemplates,
+      passed
+    }
+  };
+}
+
+// ============================================================================
+// Stage 1.5: Empirical Questionnaire Tabular Parsing & Deterministic Refill
+// ============================================================================
+
+export function parseTabularBuffer(buffer: Buffer, fileName: string): Array<Record<string, unknown>> {
+  const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.json')) {
+    const parsed = JSON.parse(buffer.toString('utf8'));
+    if (Array.isArray(parsed)) return parsed as Array<Record<string, unknown>>;
+    if (parsed && Array.isArray(parsed.rows)) return parsed.rows as Array<Record<string, unknown>>;
+    return [];
+  }
+  const wb = XLSX.read(buffer, { type: 'buffer' });
+  const firstSheetName = wb.SheetNames[0];
+  if (!firstSheetName) return [];
+  const sheet = wb.Sheets[firstSheetName];
+  if (!sheet) return [];
+  return XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+}
+
+function pickColumnValue(row: Record<string, unknown>, pattern: RegExp): string {
+  for (const [k, v] of Object.entries(row)) {
+    if (pattern.test(k)) {
+      return String(v ?? '').trim();
+    }
+  }
+  return '';
+}
+
+function pickNumericValue(row: Record<string, unknown>, pattern: RegExp): number | null {
+  const raw = pickColumnValue(row, pattern);
+  if (!raw) return null;
+  const n = Number(raw.replace(/[^\d.-]/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+function countDistribution(
+  values: string[],
+  denominator: number,
+  splitMulti = false
+): Array<{ label: string; count: number; pct: number }> {
+  const map = new Map<string, number>();
+  for (const raw of values) {
+    if (!raw) continue;
+    const parts = splitMulti
+      ? raw
+          .split(/[、，,;；/|]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [raw.trim()];
+    for (const p of parts) {
+      map.set(p, (map.get(p) || 0) + 1);
+    }
+  }
+  const denom = Math.max(1, denominator);
+  return Array.from(map.entries())
+    .map(([label, count]) => ({
+      label,
+      count,
+      pct: Math.round((count / denom) * 1000) / 10
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export function refillSurveyDataFromTables(input: RefillSurveyInput): RefillSurveyResult {
+  let md = (input.reportMd || '').replace(/\r\n/g, '\n');
+  const empiricalStats: RefillSurveyResult['empiricalStats'] = {};
+  const chartSpecs: EmpiricalChartSpec[] = [];
+  let replacedGapCount = 0;
+
+  const replaceMatchingGap = (pattern: RegExp, replacementText: string) => {
+    md = md.replace(pattern, () => {
+      replacedGapCount += 1;
+      return replacementText;
+    });
+  };
+
+  // 1. Enterprise empirical survey
+  if (input.enterpriseSurvey && input.enterpriseSurvey.rows.length > 0) {
+    const rows = input.enterpriseSurvey.rows;
+    const validCount = rows.length;
+    const issuedCount = Math.max(validCount, input.enterpriseSurvey.issuedCount || validCount);
+    const recoveryRatePct = Math.round((validCount / issuedCount) * 1000) / 10;
+
+    const digitalStages = countDistribution(
+      rows.map((r) => pickColumnValue(r, /数字化|转型阶段|digital/i)),
+      validCount,
+      false
+    );
+    const scarcePostClusters = countDistribution(
+      rows.map((r) => pickColumnValue(r, /紧缺岗位|岗位群|岗位需求|post/i)),
+      validCount,
+      true
+    );
+    const salaryBands = countDistribution(
+      rows.map((r) => pickColumnValue(r, /初任月薪|起薪|薪酬|salary/i)),
+      validCount,
+      false
+    );
+
+    empiricalStats.enterprise = {
+      issuedCount,
+      validCount,
+      recoveryRatePct,
+      digitalStages,
+      scarcePostClusters,
+      salaryBands
+    };
+
+    if (digitalStages.length > 0) {
+      chartSpecs.push({
+        id: 'chart_emp_1_digital_stage',
+        title: `受访企业数字化转型实施阶段分布（N=${validCount}）`,
+        chartType: 'bar',
+        unit: '%',
+        sourceLabel: `企业调研回收统计（发放 ${issuedCount} 份，有效回收 ${validCount} 份）`,
+        series: digitalStages.map((d) => ({ label: d.label, value: d.pct, count: d.count }))
+      });
+    }
+    if (scarcePostClusters.length > 0) {
+      chartSpecs.push({
+        id: 'chart_emp_2_scarce_posts',
+        title: `企业转型升级重点紧缺岗位群占比（N=${validCount}）`,
+        chartType: 'hbar',
+        unit: '%',
+        sourceLabel: `企业调研回收统计（有效样本 N=${validCount}）`,
+        series: scarcePostClusters.slice(0, 8).map((d) => ({ label: d.label, value: d.pct, count: d.count }))
+      });
+    }
+
+    const stageSummary = digitalStages.map((d) => `${d.label}占 ${d.pct}%（${d.count} 家）`).join('，');
+    const postSummary = scarcePostClusters
+      .slice(0, 4)
+      .map((d) => `${d.label}（${d.pct}%）`)
+      .join('、');
+    const salarySummary = salaryBands
+      .slice(0, 3)
+      .map((d) => `${d.label}占 ${d.pct}%`)
+      .join('、');
+
+    replaceMatchingGap(
+      /【待学校补充：[^】]*(?:企业[^】]*(?:问卷|回收|家数)|附件\s*9)[^】]*】/g,
+      `（本次共发放企业调研问卷 ${issuedCount} 份，回收有效问卷 ${validCount} 份，有效回收率 ${recoveryRatePct}%${stageSummary ? `；其中数字化转型情况为${stageSummary}` : ''}${postSummary ? `；最紧缺岗位集中在${postSummary}` : ''}${salarySummary ? `；初任月薪集中于${salarySummary}` : ''}）`
+    );
+  }
+
+  // 2. College empirical survey
+  if (input.collegeSurvey && input.collegeSurvey.rows.length > 0) {
+    const rows = input.collegeSurvey.rows;
+    const validCount = rows.length;
+    const issuedCount = Math.max(validCount, input.collegeSurvey.issuedCount || validCount);
+    const recoveryRatePct = Math.round((validCount / issuedCount) * 1000) / 10;
+
+    const labRatings = countDistribution(
+      rows.map((r) => pickColumnValue(r, /实训评价|实训条件|实训满意度|labRating/i)),
+      validCount,
+      false
+    );
+
+    const courseCategories: Array<{ label: string; theoryRe: RegExp; practiceRe: RegExp }> = [
+      { label: '公共必修课', theoryRe: /公共必修.*理论/i, practiceRe: /公共必修.*实践/i },
+      { label: '公共选修课', theoryRe: /公共选修.*理论/i, practiceRe: /公共选修.*实践/i },
+      { label: '专业基础课', theoryRe: /专业基础.*理论/i, practiceRe: /专业基础.*实践/i },
+      { label: '专业核心课', theoryRe: /专业核心.*理论/i, practiceRe: /专业核心.*实践/i },
+      { label: '专业拓展课', theoryRe: /专业(?:拓展|选修).*理论/i, practiceRe: /专业(?:拓展|选修).*实践/i },
+      { label: '集中实践环节', theoryRe: /(?:集中)?实践环节.*理论/i, practiceRe: /(?:集中)?实践环节.*(?:实践|学时)/i }
+    ];
+    const avgCourseHours: Array<{ category: string; theoryHours: number; practiceHours: number }> = [];
+    for (const cat of courseCategories) {
+      const thVals = rows.map((r) => pickNumericValue(r, cat.theoryRe)).filter((n): n is number => n !== null);
+      const prVals = rows.map((r) => pickNumericValue(r, cat.practiceRe)).filter((n): n is number => n !== null);
+      if (thVals.length > 0 || prVals.length > 0) {
+        avgCourseHours.push({
+          category: cat.label,
+          theoryHours: thVals.length > 0 ? Math.round((thVals.reduce((a, b) => a + b, 0) / thVals.length) * 10) / 10 : 0,
+          practiceHours: prVals.length > 0 ? Math.round((prVals.reduce((a, b) => a + b, 0) / prVals.length) * 10) / 10 : 0
+        });
+      }
+    }
+
+    empiricalStats.college = {
+      issuedCount,
+      validCount,
+      recoveryRatePct,
+      labRatings,
+      avgCourseHours
+    };
+
+    if (labRatings.length > 0) {
+      chartSpecs.push({
+        id: 'chart_emp_3_lab_rating',
+        title: `同类院校实习实训条件评价分布（N=${validCount}）`,
+        chartType: 'bar',
+        unit: '%',
+        sourceLabel: `同类院校问卷统计（发放 ${issuedCount} 份，有效回收 ${validCount} 份）`,
+        series: labRatings.map((d) => ({ label: d.label, value: d.pct, count: d.count }))
+      });
+    }
+
+    const labSummary = labRatings.map((d) => `${d.label}占 ${d.pct}%`).join('，');
+    replaceMatchingGap(
+      /【待学校补充：[^】]*(?:院校[^】]*(?:问卷|回收|学时)|附件\s*10)[^】]*】/g,
+      `（本次共发放同类院校调研问卷 ${issuedCount} 份，回收有效问卷 ${validCount} 份，有效回收率 ${recoveryRatePct}%${labSummary ? `；实训条件评价分布为${labSummary}` : ''}）`
+    );
+  }
+
+  // 3. Graduate empirical survey
+  if (input.graduateSurvey && input.graduateSurvey.rows.length > 0) {
+    const rows = input.graduateSurvey.rows;
+    const validCount = rows.length;
+    const issuedCount = Math.max(validCount, input.graduateSurvey.issuedCount || validCount);
+    const recoveryRatePct = Math.round((validCount / issuedCount) * 1000) / 10;
+
+    const goodMatchCount = rows.filter((r) =>
+      /完全对口|比较对口|联系密切/i.test(pickColumnValue(r, /对口|match/i))
+    ).length;
+    const jobMatchGoodPct = Math.round((goodMatchCount / validCount) * 1000) / 10;
+
+    const careerMobilityTrackedCount = rows.filter((r) => {
+      const init = pickColumnValue(r, /初任|初就业/i);
+      const m1 = pickColumnValue(r, /一次变迁|首次变迁/i);
+      return Boolean(init) || (Boolean(m1) && m1 !== '无');
+    }).length;
+
+    const satDims: Array<{ label: string; re: RegExp }> = [
+      { label: '实验实训设备', re: /实训设备|实验.*设备/i },
+      { label: '专业理论内容', re: /理论内容|理论课程/i },
+      { label: '校内实践项目', re: /实践项目|实践内容/i },
+      { label: '岗位实习指导', re: /岗位实习|实习指导/i },
+      { label: '教师授课水平', re: /教师.*水平|授课水平/i }
+    ];
+    const satisfactionGoodPctByDim: Array<{ dimension: string; goodPct: number }> = [];
+    for (const d of satDims) {
+      const nonEmpty = rows.map((r) => pickColumnValue(r, d.re)).filter(Boolean);
+      if (nonEmpty.length > 0) {
+        const good = nonEmpty.filter((v) => /^(?:好|较好|非常满意|比较满意|满意)$/.test(v)).length;
+        satisfactionGoodPctByDim.push({
+          dimension: d.label,
+          goodPct: Math.round((good / nonEmpty.length) * 1000) / 10
+        });
+      }
+    }
+
+    const topImprovementSuggestions = countDistribution(
+      rows.map((r) => pickColumnValue(r, /改进建议|课程改进|教学建议|suggestion/i)),
+      validCount,
+      true
+    );
+
+    empiricalStats.graduate = {
+      issuedCount,
+      validCount,
+      recoveryRatePct,
+      jobMatchGoodPct,
+      careerMobilityTrackedCount,
+      satisfactionGoodPctByDim,
+      topImprovementSuggestions
+    };
+
+    if (topImprovementSuggestions.length > 0) {
+      chartSpecs.push({
+        id: 'chart_emp_4_grad_feedback',
+        title: `毕业生对专业课程与实践改进建议占比（N=${validCount}）`,
+        chartType: 'hbar',
+        unit: '%',
+        sourceLabel: `毕业生跟踪问卷统计（有效样本 N=${validCount}）`,
+        series: topImprovementSuggestions.slice(0, 6).map((d) => ({ label: d.label, value: d.pct, count: d.count }))
+      });
+    }
+
+    const sugSummary = topImprovementSuggestions
+      .slice(0, 3)
+      .map((s) => `${s.label}（${s.pct}%）`)
+      .join('、');
+    replaceMatchingGap(
+      /【待学校补充：[^】]*(?:毕业生|校友|附件\s*11)[^】]*】/g,
+      `（本次共回收近三届毕业生有效跟踪问卷 ${validCount} 份，有效回收率 ${recoveryRatePct}%，专业对口及比较对口比例达 ${jobMatchGoodPct}%${sugSummary ? `；毕业生呼声最高的教学改进方向依次为${sugSummary}` : ''}）`
+    );
+  }
+
+  // Combined questionnaire gap in Part 2 (when >=1 survey dataset provided)
+  if (empiricalStats.enterprise || empiricalStats.college || empiricalStats.graduate) {
+    const parts: string[] = [];
+    if (empiricalStats.enterprise) {
+      parts.push(
+        `行业企业问卷发放 ${empiricalStats.enterprise.issuedCount} 份、有效回收 ${empiricalStats.enterprise.validCount} 份（有效回收率 ${empiricalStats.enterprise.recoveryRatePct}%）`
+      );
+    }
+    if (empiricalStats.college) {
+      parts.push(
+        `同类院校问卷发放 ${empiricalStats.college.issuedCount} 份、有效回收 ${empiricalStats.college.validCount} 份（有效回收率 ${empiricalStats.college.recoveryRatePct}%）`
+      );
+    }
+    if (empiricalStats.graduate) {
+      parts.push(
+        `毕业生跟踪问卷发放 ${empiricalStats.graduate.issuedCount} 份、有效回收 ${empiricalStats.graduate.validCount} 份（有效回收率 ${empiricalStats.graduate.recoveryRatePct}%）`
+      );
+    }
+    replaceMatchingGap(
+      /【待学校补充：[^】]*三类问卷[^】]*】/g,
+      `（实测回收统计：${parts.join('；')}）`
+    );
+  }
+
+  const remainingGapCount = (md.match(/【待[^】]{2,140}】/g) || []).length;
+
+  return {
+    refilledMarkdown: md,
+    empiricalStats,
+    chartSpecs,
+    replacedGapCount,
+    remainingGapCount
+  };
+}
