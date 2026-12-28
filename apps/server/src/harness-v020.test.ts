@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { DEFAULT_TENANT_ID, initDatabase } from './db.js';
+import { listExperts, listSkillsForUser, resolveBuiltinSkillTier, runRoleValidatorScript } from './catalog.js';
 import {
   listRegisteredWorkspaceToolModules,
   registerWorkspaceToolModule
@@ -247,4 +248,36 @@ test('Pillar 2 — Pluggable Tool Registry & Campus Web Edition Policy Isolation
   assert.equal(policy.edition, 'campus-web');
   assert.equal(typeof policy.localShellEnabled, 'boolean');
   assert.equal(typeof policy.personalWechatEnabled, 'boolean');
+});
+
+test('Pillar 3 — Single-Track Skills (assets/roles retired), Skill Tiering & Migrated Validators', async () => {
+  const repoRoot = path.resolve(process.cwd(), '..', '..');
+  assert.equal(fs.existsSync(path.join(repoRoot, 'assets', 'roles')), false, 'legacy assets/roles directory must be retired');
+  assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'talent-plan', 'scripts', 'check_plan.py')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'talent-plan', 'scripts', 'check_provincial_7tables.py')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'courseware-design', 'scripts', 'deck_check.py')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'instructional-design', 'scripts', 'lesson_check.py')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'material-review', 'scripts', 'review_check.py')));
+
+  assert.equal(resolveBuiltinSkillTier('campus-bk-research'), 'campus-core');
+  assert.equal(resolveBuiltinSkillTier('talent-plan'), 'campus-core');
+  assert.equal(resolveBuiltinSkillTier('docx'), 'office-general');
+  assert.equal(resolveBuiltinSkillTier('bid-rfp-breakdown'), 'extended');
+
+  const experts = listExperts(repoRoot);
+  assert.ok(experts.some((e) => e.validatorName === 'check_plan' && e.hasValidatorScript));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-p3-skills-'));
+  const appDb = initDatabase({ dataDir: tmpDir, repoRoot });
+  try {
+    const admin = appDb.db.prepare('SELECT id, tenant_id FROM users LIMIT 1').get() as { id: string; tenant_id: string };
+    const skills = listSkillsForUser(appDb, admin.tenant_id, admin.id);
+    assert.ok(skills.length >= 70, `expected >=70 unified skills, got ${skills.length}`);
+    assert.equal(skills[0]?.tier, 'campus-core', 'campus-core skills must sort ahead of office/extended skills');
+    const badRes = await runRoleValidatorScript(repoRoot, 'check_plan', path.join(tmpDir, 'nonexistent.csv'), []);
+    assert.ok(badRes.exitCode !== 0 && !badRes.output.includes('未找到离线校验脚本'), 'validator script must resolve from assets/skills');
+  } finally {
+    appDb.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
