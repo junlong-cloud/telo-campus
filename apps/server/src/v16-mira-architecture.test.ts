@@ -635,7 +635,7 @@ test('Task 4.1: Batch 2 (12 skills + 3 refs) pass budget/license/native-PPT rule
     // 3 reference enrichments exist
     assert.ok(fs.existsSync(path.join(REPO_ROOT, 'assets', 'skills', 'quiz-grading-review', 'references', 'question-import-formats.md')));
     assert.ok(fs.existsSync(path.join(REPO_ROOT, 'assets', 'skills', 'quiz-grading-review', 'references', 'grading-rubric-templates.md')));
-    assert.ok(fs.existsSync(path.join(REPO_ROOT, 'assets', 'roles', 'teachcub-data-analyst', 'references', 'data-profiling-checklist.md')));
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, 'assets', 'skills', 'data-analysis-sop', 'references', 'data-profiling-checklist.md')));
 
     // Bot bindings
     const dev = bots.find((b) => b.slug === 'product-dev')!;

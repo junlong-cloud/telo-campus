@@ -18,6 +18,7 @@ export interface HealthResponse {
   brand?: string;
   edition?: 'campus' | 'personal';
   dbDriver?: 'mysql' | 'sqlite';
+  dbMode?: CampusDbMode;
   mysqlReady?: boolean;
   version: string;
   piEngine: string;
@@ -317,6 +318,8 @@ export interface TokenStatsDTO {
   promptTokens?: number;
   completionTokens?: number;
   totalTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 
 export interface MessageDTO {
@@ -427,12 +430,15 @@ export type SkillKind = 'skill' | 'plugin' | 'mcp';
 
 export type SkillSourceType = 'builtin' | 'user' | 'linked';
 
+export type SkillTier = 'campus-core' | 'office-general' | 'extended';
+
 export interface SkillDTO {
   id: string;
   slug: string;
   name: string;
   label: string;
   kind: SkillKind;
+  tier?: SkillTier;
   version: string;
   tag: string;
   desc: string;
@@ -2526,8 +2532,51 @@ export interface AiAuditLogDTO {
   createdAt: string;
 }
 
+export type CampusDbMode = 'sqlite' | 'mysql-mirror' | 'mysql-primary';
+
+export interface HarnessPolicyDTO {
+  prefixCacheOptimization: boolean;
+  toolPruneEnabled: boolean;
+  toolPruneKeepRecent: number;
+  toolPruneMaxChars: number;
+  contextCompactTriggerChars: number;
+  maxTurnsDefault: number;
+  updatedAt?: string;
+}
+
+export interface HarnessModelObservabilityItemDTO {
+  model: string;
+  runs: number;
+  successRatePct: number;
+  avgSteps: number;
+  avgDurationMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens: number;
+  prefixCacheHitPct: number;
+}
+
+export interface HarnessObservabilityResponse {
+  windowDays: number;
+  totalRuns: number;
+  successRatePct: number;
+  avgStepsPerRun: number;
+  avgDurationMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  prefixCacheHitPct: number;
+  toolPruningEvents: number;
+  compactionEvents: number;
+  loopBreakerEvents: number;
+  byModel: HarnessModelObservabilityItemDTO[];
+  policy: HarnessPolicyDTO;
+}
+
 export interface CampusAdminOverviewResponse {
   dbDriver: 'mysql' | 'sqlite';
+  dbMode?: CampusDbMode;
   mysqlReady: boolean;
   kpis: {
     totalDepartments: number;

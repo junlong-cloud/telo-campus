@@ -53,8 +53,8 @@ test('Suite 50-C: deck_check.py recognizes ### P1｜, ## 第 1 页：, and ## Sl
     '..',
     '..',
     'assets',
-    'roles',
-    'teachcub-courseware-design',
+    'skills',
+    'courseware-design',
     'scripts',
     'deck_check.py'
   );

@@ -455,6 +455,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   channel_id VARCHAR(64) NULL,
   task_session_id VARCHAR(64) NULL,
   hidden_in_notes TINYINT NOT NULL DEFAULT 0,
+  cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+  cache_write_tokens BIGINT NOT NULL DEFAULT 0,
   error_message TEXT NOT NULL,
   started_at VARCHAR(40) NOT NULL,
   finished_at VARCHAR(40) NULL,

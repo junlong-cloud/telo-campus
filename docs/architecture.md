@@ -49,9 +49,10 @@
 - **全终态与暂停态 HMAC Webhook**：`completed`（`campus.task.finished`）、`failed`、`timed_out`、`cancelled`、`waiting_clarification`、`waiting_approval` 均推送 `X-Telo-Event`、`X-Telo-Delivery-Id`（5xx 退避重试 1 次保持幂等）、`X-Telo-Timestamp` 与 `X-Telo-Signature`（`sha256=HMAC_SHA256(serviceKey, timestamp + "." + rawBody)`），失败写入任务日志 `callback_failed` 与 `ai_audit_logs`。
 
 ### 4.2 高校治理后台（`/api/admin/campus/*`，均强制 `requireAdmin`）
-- `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型统计与近期审计。
-- `GET /api/admin/campus/db-health`：MySQL 连接池、镜像队列与 18 表对账/修复快照（普通教师 `403`）。
-- `GET/POST/DELETE /api/admin/campus/org/departments`、`/org/majors`、`/org/members` 及 **`DELETE /api/admin/campus/org/members/:id`**：全量写穿镜像 MySQL 与审计留痕；院系/专业删前若仍关联专业或成员归属返回 `409 Conflict` 精确中文提示。
+- `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型统计与近期审计（附 `dbMode` 存储模式）。
+- `GET /api/admin/campus/db-health`：MySQL 连接池、`mysql-primary` 权威主库启动回填状态（`primaryAuthoritative` / `primaryBootstrap`）、镜像队列与 18 表对账/修复快照（普通教师 `403`）。
+- `GET/PUT /api/admin/campus/harness-metrics` & `/harness-policy`：独立 Harness 运行观测（近 N 天前缀缓存命中率、分模型步数/耗时/成功率、旧工具裁剪与配对安全压缩计数）及热更新运行策略（`tenant_governance.config_json.harnessPolicy`）。
+- `GET/POST/DELETE /api/admin/campus/org/departments`、`/org/majors`、`/org/members` 及 **`DELETE /api/admin/campus/org/members/:id`**：统一经 `CampusDataStore`（`apps/server/src/db/campus-store.ts`）在 `mysql-primary` 模式下直读 MySQL 并同步写穿（支持 `TELO_MYSQL_STRICT=1` 严禁静默降级）；院系/专业删前若仍关联专业或成员归属返回 `409 Conflict` 精确中文提示。
 - `GET/PUT/DELETE /api/admin/campus/quotas` & `GET /api/admin/campus/ledger`：支持 `campus / dept / major / user` × `daily / weekly / monthly` 四级额度池与全入口消费账本（覆盖对话、开放任务、`/prompt/enhance`、`/prompt/predict-next`、`/btw`、IM、定时任务、微信，以及 `delegate_subrun`、`auto_title`、`memory_extract`、`bot_quick_create`、`kb_vlm_ocr` 5 类专项入口；`delegate_to_bot` 子运行前执行原子预检/预占并在成功或异常部分消耗后幂等结算，`auto_title`/`memory_extract` 超额自动回退本地规则标题或优雅跳过）。
 - `GET/POST/DELETE /api/admin/campus/resources/distribute`：统一分发 `model`、`skill`、`bot`、`connector`、`kb` 五类资产，**五类资产全部在运行时真生效**；共享知识库撤销授权后受 `visibility / dept_id / major_id` 硬兜底保护，**绝不 Fail-Open**（退回 `personal` 自动清理旧授权）。
 - `GET /api/admin/campus/audit` & `GET /api/admin/campus/tasks`：全校 AI 审计日志与开放任务排障监控。
@@ -62,13 +63,14 @@
 
 - **多 Bot 与专家团体系**：内置总协调者 `Telo Bot`、可复用专职助手与专业协作团（首推 `renpei-research-team` 职业本科专业调研与人培编审团），支持 `POST /api/bots`、`PATCH /api/bots/:id`、`DELETE /api/bots/:id`、`POST /api/bots/quick-create`、`POST /api/bots/teams/:slug/install` 及 `GET /api/bots/runs`；非管理员禁止改写内置或全局助手，新建助手默认归属创建者。
 - **`BackgroundRunManager` 后台流式续传**：会话与频道执行由 `apps/server/src/run-manager.ts` 托管在服务端后台运行，支持浏览器刷新/断线后通过活动任务列表重新挂载 SSE 流继续接收输出，支持 `POST /api/channels/:id/steer` / `/sessions/:id/steer` 流中插话与 `/abort` 中止。
-- **生产级 Pi Harness 护栏（`apps/server/src/harness.ts` + `pi-runtime.ts`）**：
-  - `HarnessGuard` 支持最大 48 步及人工确认节点自动重置阶段步数与时钟（`resetPhaseBudget`）、超时熔断、Token 预算守卫、同工具连续报错防循环熔断与上下文摘要压缩；
-  - `delegate_to_bot` 支持并行扇出、`compactReturn` 关键事实保真瘦身（保留文号/编码/量化红线/缺口）、`modelTier`（`fast / default / strong`）分级选模、`delegation_steps` 落库与失败单步原地重试；
-  - 工作台前端配套分阶段审定卡片（`PhasedReviewCard`）、协作进度状态栏（`WorkingStatusBar`）、交付成品与草稿分层（`DeliverableFilesCard`）与个人偏好学习闭环（`PreferenceLearningBar`）。
-- **内置资产规模与确定性校验器**：
-  - **12 个内置高校角色包**（`assets/roles/`）与 **63 项内置技能**（`assets/skills/`，含 `campus-bk-research` 职业本科三批分步调研与附件生成），全部通过 `read_skill_reference` 按需加载；
-  - `run_role_validator` 异步执行白名单校验脚本（`apps/server/src/catalog.ts`，经 `detectPythonRuntime()` 自动适配 Linux `python3` / Windows `python`/`py -3`，严格收窄子进程环境变量白名单），覆盖全部 5 个校验器：
+- **独立模块化 Harness 子系统（`apps/server/src/harness/`）与可插拔工具注册表（`apps/server/src/tools/`）**：
+  - `harness/` 拆分为 `policy.ts`（租户级热调优策略）、`protocol.ts`（前缀缓存规范化与 DeepSeek 思考模式协议适配）、`prompt-builder.ts`（静态可缓存前缀 + 动态每轮后缀两区系统提示词）、`context-manager.ts`（DSH 风格旧工具结果自动裁剪 + `toolCall/toolResult` 成对安全压缩）、`guard.ts`（`HarnessGuard` 步数/超时/Token/防循环守卫 + `beforeToolCall/afterToolCall` 轻量 Hook 注册表）、`telemetry.ts`（`cache_read_tokens / cache_write_tokens` 持久化与分模型观测聚合）；
+  - 35 项内置工作区工具已从 `pi-runtime.ts` 彻底拆分为 `tools/` 下 5 个按域解耦模块（`knowledge-tools`、`interaction-tools`、`file-tools`、`office-tools`、`web-tools`），通过 `registerWorkspaceToolModule` 插件式装配；
+  - `edition-policy.ts` 提供高校 Web 生产版/个人桌面版能力边界策略，避免个人微信/本地浏览器桥在严格高校集群模式越界拉起；
+  - 前端提供「人才培养数字员工协作空间（`MessagesView`）」+「AI 创作任务工作台（`StudioWorkbench`，前台任务模式直连专职 Bot 跳过总管协调）」+「高校治理与 Harness 观测台（`CampusAdminConsole`）」三入口布局，样式按 8 个领域 CSS 模块拆分维护。
+- **单轨统一资产目录与技能分层（`assets/skills/`）**：
+  - 历史 `assets/roles/` 目录已彻底退役合并至单轨真源 `assets/skills/`（全量 75 项内置技能与专业角色包，全部通过 `read_skill_reference` 按需加载），按 `campus-core`（高校核心必装）、`office-general`（通用办公）、`extended`（扩展技能）三级分层呈现与筛选；
+  - `run_role_validator` 异步执行白名单校验脚本（`apps/server/src/catalog.ts` 直接指向 `assets/skills/<slug>/scripts/`，经 `detectPythonRuntime()` 自动适配 Linux `python3` / Windows `python`/`py -3`，严格收窄子进程环境变量白名单），覆盖全部 5 个校验器：
     - `check_plan.py`：高职专科默认模式 + `--profile vocational-bachelor` 职业本科五大硬红线（实践 `>60%`、选修 `>10%`、公基 `>25%`、专业拓展双性质、三维守恒 + `BK` 12/14 位编码 + 有效统计集合 `S_eff`）；
     - **`check_provincial_7tables.py`**：省厅 7 张职业本科导入表（`TPL-01 ~ TPL-07`）零依赖校验（内置 `--stdlib-xlsx` 纯 `zipfile + xml` 解析器，无 `openpyxl` 容器直接可用）；
     - `deck_check.py`、`lesson_check.py`、`review_check.py`；
@@ -107,8 +109,8 @@
 | 设置与模型 | `/api/settings`、`/api/providers` | 全局指令重置（`assets/presets/AGENT.md`）、OpenAI/Anthropic 服务商管理、模型在线扫描、运行时模型分发过滤 |
 | 项目与预览 | `/api/projects/*`、`/api/project-groups/*` | 四档高校可见性、项目文件上传/下载、多模态预览（含 `.html` 沙箱）、划词/单元格/图片批注、快照 Diff 与一键回退 |
 | 对话与多 Bot 频道 | `/api/sessions/*`、`/api/channels/*`、`/api/bots/*` | SSE 流式对话、后台续传、流中插话 `/steer`、`@助手` 路由、委派重试、`/compact`、`/export`、`/btw`、`/prompt/enhance`、`/prompt/predict-next` |
-| 角色、技能与插件 | `/api/experts/*`、`/api/skills/*`、`/api/plugins/*`、`/api/connectors/*` | 12 角色 + 63 技能目录、运行时分发过滤、HTTP MCP 连接器与共享搜索连接器 |
+| 角色、技能与插件 | `/api/experts/*`、`/api/skills/*`、`/api/plugins/*`、`/api/connectors/*` | 单轨 `assets/skills/` 75 项技能与分层筛选、运行时分发过滤、HTTP MCP 连接器与共享搜索连接器 |
 | 知识库与记忆 | `/api/knowledge-bases/*`、`/api/memories/*` | 知识库 CRUD、项目文件一键沉淀、WeKnora 并发熔断检索、严格私有个人记忆 |
 | 定时任务与 IM | `/api/scheduled-tasks/*`、`/api/im/*` | 周期调度试跑与日志、微信/钉钉/飞书/企微/QQ 回调网关（均接入配额结算） |
 | 开放任务 API | `/api/v1/tasks/*` | 异步任务提交、个人/院系/全校范围查询、SSE 续传、`/confirm` 守卫、`/cancel`、`/retry`、HMAC Webhook |
-| 系统与高校治理台 | `/api/admin/*`、`/api/admin/campus/*` | 用户/SSO 治理、全校概览、`db-health` 18 表对账、院系/专业/成员（含解除归属）、四级额度池与账本、五类资产分发、审计与任务监控 |
+| 系统与高校治理台 | `/api/admin/*`、`/api/admin/campus/*` | 用户/SSO 治理、全校概览、`db-health` 主库/对账状态、`harness-metrics`/`harness-policy` 观测调优、院系/专业/成员、四级额度池与账本、五类资产分发、审计与任务监控 |

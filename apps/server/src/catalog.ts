@@ -16,7 +16,8 @@ import type {
   SkillDetailResponse,
   SkillDTO,
   SkillKind,
-  SkillSourceType
+  SkillSourceType,
+  SkillTier
 } from '@teachcub/shared';
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
@@ -936,6 +937,75 @@ function buildCustomSkillEntry(opts: {
   };
 }
 
+const CAMPUS_CORE_SKILL_SLUGS = new Set([
+  'campus-bk-research',
+  'talent-plan',
+  'instructional-design',
+  'courseware-design',
+  'course-syllabus-handout',
+  'quiz-grading-review',
+  'material-review',
+  'research-grant',
+  'sci-literature',
+  'sci-review',
+  'sci-writing',
+  'sci-rebuttal',
+  'sci-journal',
+  'learning-coach',
+  'career-coach',
+  'campus-butler',
+  'research-sector',
+  'research-morning-note'
+]);
+
+const OFFICE_GENERAL_SKILL_SLUGS = new Set([
+  'docx',
+  'xlsx',
+  'pptx',
+  'pdf',
+  'official-writing',
+  'speechwriting',
+  'meeting-minutes',
+  'humanizer-chinese',
+  'data-analysis-sop',
+  'data-check',
+  'data-sql',
+  'ppt-outline',
+  'ppt-data-slide',
+  'to-questionnaire',
+  'frontend-design',
+  'verification-before-completion',
+  'grill-me',
+  'code-engineering',
+  'pc-and-incident-fix'
+]);
+
+const ROLE_SLUG_TO_SKILL_SLUG: Record<string, string> = {
+  'teachcub-official-writing': 'official-writing',
+  'teachcub-speechwriting': 'speechwriting',
+  'teachcub-meeting-minutes': 'meeting-minutes',
+  'teachcub-data-analyst': 'data-analysis-sop',
+  'teachcub-courseware-design': 'courseware-design',
+  'teachcub-material-reviewer': 'material-review',
+  'teachcub-talent-plan': 'talent-plan',
+  'teachcub-instructional-design': 'instructional-design',
+  'teachcub-research-grant': 'research-grant',
+  'teachcub-learning-coach': 'learning-coach',
+  'teachcub-career-coach': 'career-coach',
+  'teachcub-teachcub-butler': 'campus-butler'
+};
+
+export function resolveBuiltinSkillTier(slug: string): SkillTier {
+  const s = slug.toLowerCase();
+  if (CAMPUS_CORE_SKILL_SLUGS.has(s)) return 'campus-core';
+  if (OFFICE_GENERAL_SKILL_SLUGS.has(s)) return 'office-general';
+  return 'extended';
+}
+
+const DOMAIN_SKILL_META_BY_SLUG = new Map<string, DomainRoleSkillMeta>(
+  DOMAIN_ROLE_SKILLS.map((d) => [d.slug.toLowerCase(), d])
+);
+
 function resolveAllSkillsForUser(
   appDb: AppDatabase,
   tenantId: string,
@@ -950,7 +1020,7 @@ function resolveAllSkillsForUser(
   const builtinSlugs = new Set<string>();
   const userSlugs = new Set<string>();
 
-  // Layer 1: Built-in universal skills (assets/skills)
+  // Layer 1: Single-track Built-in Skills (assets/skills — unified universal + migrated domain skills)
   const skillsDir = path.join(appDb.repoRoot, 'assets', 'skills');
   if (fs.existsSync(skillsDir)) {
     const dirs = fs
@@ -960,17 +1030,20 @@ function resolveAllSkillsForUser(
       .sort((a, b) => a.localeCompare(b));
 
     for (const slug of dirs) {
-      const id = `sk-${slug}`;
+      if (slug === 'campus-butler') continue; // Internal compatibility asset for teachcub-teachcub-butler
+      const key = slug.toLowerCase();
+      const dom = DOMAIN_SKILL_META_BY_SLUG.get(key);
+      const id = dom ? dom.id : `sk-${slug}`;
       const assetDir = path.join(skillsDir, slug);
       const skillMdPath = path.join(assetDir, 'SKILL.md');
       const hasScripts = hasSubdirFiles(assetDir, 'scripts');
       const override = SKILL_OVERRIDES[slug];
-      let desc = override?.desc || '';
+      let desc = dom?.desc || override?.desc || '';
       if (!desc && fs.existsSync(skillMdPath)) {
         desc = parseFrontmatterDescription(fs.readFileSync(skillMdPath, 'utf8')).slice(0, 120);
       }
       const defaultEnabled = override?.defaultEnabled ?? true;
-      const key = slug.toLowerCase();
+      const tier = resolveBuiltinSkillTier(slug);
       builtinSlugs.add(key);
       bySlug.set(key, {
         assetDir,
@@ -978,49 +1051,22 @@ function resolveAllSkillsForUser(
           id,
           slug,
           name: slug,
-          label: override?.label || slug,
+          label: dom?.label || override?.label || slug,
           kind: 'skill',
-          version: override?.version || 'v1.0',
-          tag: '通用技能',
+          tier,
+          version: dom?.version || override?.version || 'v1.0',
+          tag: dom ? '领域技能' : tier === 'campus-core' ? '高校核心' : '通用技能',
           desc: desc || '高校与办公通用技能规范包。',
           enabled: toggleMap.has(id) ? toggleMap.get(id)! : defaultEnabled,
           hasScripts,
-          group: 'universal',
-          domainLabel: UNIVERSAL_SKILL_DOMAINS[slug] || '通用能力',
+          group: dom ? 'domain' : 'universal',
+          domainLabel: dom?.domainLabel || UNIVERSAL_SKILL_DOMAINS[slug] || '通用能力',
           source: 'builtin',
           sourceLabel: '官方内置',
           removable: false
         }
       });
     }
-  }
-
-  // Layer 1b: Built-in domain skills (assets/roles)
-  for (const dom of DOMAIN_ROLE_SKILLS) {
-    const assetDir = path.join(appDb.repoRoot, 'assets', 'roles', dom.roleAssetSlug);
-    const hasScripts = hasSubdirFiles(assetDir, 'scripts');
-    const key = dom.slug.toLowerCase();
-    builtinSlugs.add(key);
-    bySlug.set(key, {
-      assetDir,
-      skill: {
-        id: dom.id,
-        slug: dom.slug,
-        name: dom.slug,
-        label: dom.label,
-        kind: 'skill',
-        version: dom.version,
-        tag: '领域技能',
-        desc: dom.desc,
-        enabled: toggleMap.has(dom.id) ? toggleMap.get(dom.id)! : true,
-        hasScripts,
-        group: 'domain',
-        domainLabel: dom.domainLabel,
-        source: 'builtin',
-        sourceLabel: '官方内置',
-        removable: false
-      }
-    });
   }
 
   // Layer 2: User persistent skills directory (highest priority — survives Telo upgrades!)
@@ -1094,13 +1140,13 @@ function resolveAllSkillsForUser(
 
   const allEntries = Array.from(bySlug.values());
   const sourceRank = (s?: SkillSourceType) => (s === 'user' ? 0 : s === 'linked' ? 1 : 2);
+  const tierRank = (t?: SkillTier) => (t === 'campus-core' ? 0 : t === 'office-general' ? 1 : 2);
   allEntries.sort((a, b) => {
     const rankDiff = sourceRank(a.skill.source) - sourceRank(b.skill.source);
     if (rankDiff !== 0) return rankDiff;
     if (a.skill.source === 'builtin' && b.skill.source === 'builtin') {
-      const gA = a.skill.group === 'domain' ? 1 : 0;
-      const gB = b.skill.group === 'domain' ? 1 : 0;
-      if (gA !== gB) return gA - gB;
+      const tDiff = tierRank(a.skill.tier) - tierRank(b.skill.tier);
+      if (tDiff !== 0) return tDiff;
     }
     return a.skill.slug.localeCompare(b.skill.slug);
   });
@@ -1110,18 +1156,18 @@ function resolveAllSkillsForUser(
 
 function getValidatorScriptPath(repoRoot: string, validator: string): string | null {
   const map: Record<string, string> = {
-    check_plan: path.join(repoRoot, 'assets', 'roles', 'teachcub-talent-plan', 'scripts', 'check_plan.py'),
+    check_plan: path.join(repoRoot, 'assets', 'skills', 'talent-plan', 'scripts', 'check_plan.py'),
     check_provincial_7tables: path.join(
       repoRoot,
       'assets',
-      'roles',
-      'teachcub-talent-plan',
+      'skills',
+      'talent-plan',
       'scripts',
       'check_provincial_7tables.py'
     ),
-    deck_check: path.join(repoRoot, 'assets', 'roles', 'teachcub-courseware-design', 'scripts', 'deck_check.py'),
-    lesson_check: path.join(repoRoot, 'assets', 'roles', 'teachcub-instructional-design', 'scripts', 'lesson_check.py'),
-    review_check: path.join(repoRoot, 'assets', 'roles', 'teachcub-material-reviewer', 'scripts', 'review_check.py')
+    deck_check: path.join(repoRoot, 'assets', 'skills', 'courseware-design', 'scripts', 'deck_check.py'),
+    lesson_check: path.join(repoRoot, 'assets', 'skills', 'instructional-design', 'scripts', 'lesson_check.py'),
+    review_check: path.join(repoRoot, 'assets', 'skills', 'material-review', 'scripts', 'review_check.py')
   };
   const target = map[validator];
   if (!target || !fs.existsSync(target)) return null;
@@ -1154,7 +1200,8 @@ export function getExpertDetail(repoRoot: string, idOrSlug: string): ExpertDetai
   const meta = ROLE_CATALOG.find(r => r.id === idOrSlug || r.slug === idOrSlug);
   if (!meta) return null;
 
-  const roleDir = path.join(repoRoot, 'assets', 'roles', meta.slug);
+  const mappedSkillSlug = ROLE_SLUG_TO_SKILL_SLUG[meta.slug] || meta.slug;
+  const roleDir = path.join(repoRoot, 'assets', 'skills', mappedSkillSlug);
   const skillMdPath = path.join(roleDir, 'SKILL.md');
   const skillMd = fs.existsSync(skillMdPath) ? fs.readFileSync(skillMdPath, 'utf8') : '';
 

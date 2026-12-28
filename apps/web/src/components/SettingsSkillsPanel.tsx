@@ -4,7 +4,8 @@ import type {
   LocalSkillSourceDirDTO,
   LocalSkillsScanResponse,
   SkillDetailResponse,
-  SkillDTO
+  SkillDTO,
+  SkillTier
 } from '@teachcub/shared';
 import {
   AlertCircle,
@@ -72,6 +73,7 @@ export const SettingsSkillsPanel: React.FC<SettingsSkillsPanelProps> = ({ onNoti
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<SkillCategoryKey>('all');
+  const [tierFilter, setTierFilter] = useState<'all' | SkillTier>('all');
   const [search, setSearch] = useState('');
   const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -449,6 +451,7 @@ export const SettingsSkillsPanel: React.FC<SettingsSkillsPanelProps> = ({ onNoti
   const filteredSkills = useMemo(() => {
     const q = search.trim().toLowerCase();
     return skills.filter((item) => {
+      if (tierFilter !== 'all' && item.tier !== tierFilter) return false;
       if (category !== 'all' && getSkillCategory(item) !== category) return false;
       if (!q) return true;
       return (
@@ -457,7 +460,7 @@ export const SettingsSkillsPanel: React.FC<SettingsSkillsPanelProps> = ({ onNoti
         item.desc.toLowerCase().includes(q)
       );
     });
-  }, [skills, category, search]);
+  }, [skills, tierFilter, category, search]);
 
   const filteredScanned = useMemo(() => {
     if (!scanData) return [];
@@ -541,6 +544,27 @@ export const SettingsSkillsPanel: React.FC<SettingsSkillsPanelProps> = ({ onNoti
             <RefreshCw size={13} className={loading ? 'spin' : ''} />
           </button>
         </div>
+      </div>
+
+      {/* Tier & Category Filter Pills */}
+      <div className="wb-cat-pills" role="group" aria-label="技能分级">
+        {(
+          [
+            { key: 'all', label: '全部层级' },
+            { key: 'campus-core', label: '高校核心必装' },
+            { key: 'office-general', label: '通用办公' },
+            { key: 'extended', label: '扩展技能' }
+          ] as Array<{ key: 'all' | SkillTier; label: string }>
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            className={`wb-cat-pill ${tierFilter === t.key ? 'active' : ''}`}
+            onClick={() => setTierFilter(t.key)}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
 
       {/* Category Filter Pills */}
