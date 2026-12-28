@@ -37,7 +37,8 @@ import type {
   WikiPageDTO,
   WorkspaceUpdateScope
 } from '@teachcub/shared';
-import { AlertCircle, Loader2, RefreshCw } from 'lucide-react';
+import { AlertCircle, Bell, Loader2, RefreshCw, X } from 'lucide-react';
+import { FeedbackModal } from './components/FeedbackModal';
 import { api, ApiError, onUnauthorizedApiResponse } from './api/client';
 import { ChatWorkspace, type StreamingDraft } from './components/ChatWorkspace';
 import type { SlashCommandKey } from './components/Composer';
@@ -189,6 +190,14 @@ export const App: React.FC = () => {
   const [focusReadDocName, setFocusReadDocName] = useState<string | null>(null);
   const [clarities, setClarities] = useState<ClarityRequestDTO[]>([]);
   const [resolvingClarityIds, setResolvingClarityIds] = useState<Record<string, boolean>>({});
+  // v0.21: Global campus notice banner & user feedback modal
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [noticeBanner, setNoticeBanner] = useState<{
+    enabled: boolean;
+    text: string;
+    tone: 'info' | 'warn';
+  } | null>(null);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
 
   // Support chromeless embedding inside Campus RuoYi admin via `?embed=campus-admin`
   const embedCampusAdmin = useMemo(() => {
@@ -964,6 +973,13 @@ export const App: React.FC = () => {
       void refreshBotsAndTeams();
       void refreshChannels();
       void refreshWiki();
+      void api
+        .getCampusNoticeBanner()
+        .then((b) => {
+          setNoticeBanner({ enabled: b.enabled, text: b.text, tone: b.tone });
+          setNoticeDismissed(false);
+        })
+        .catch(() => {});
 
       setSettings(settingsRes.settings);
       setProviders(providersRes.providers);
@@ -3044,13 +3060,38 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className={`app-shell telo-dual-shell ${sidebarCollapsed && route === 'chat' ? 'sidebar-collapsed' : ''}`}>
+    <div className="app-root-frame">
+      {!embedCampusAdmin && noticeBanner?.enabled && noticeBanner.text && !noticeDismissed && (
+        <div
+          className={`campus-notice-banner ${noticeBanner.tone === 'warn' ? 'is-warn' : ''}`}
+          role="status"
+          data-testid="campus-notice-banner"
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <Bell size={14} style={{ flexShrink: 0 }} />
+            <span>{noticeBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn xs"
+            aria-label="关闭通知横幅"
+            onClick={() => setNoticeDismissed(true)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+      <div
+        className={`app-shell telo-dual-shell ${sidebarCollapsed && route === 'chat' ? 'sidebar-collapsed' : ''}`}
+        style={{ flex: 1, height: 'auto', minHeight: 0 }}
+      >
       {!embedCampusAdmin && <NavRail
         user={user}
         route={route}
         runningCount={runningBotCount}
         hasUpdateBadge={Boolean(desktopUpdateAvailable)}
         resolvedTheme={resolvedTheme}
+        onOpenFeedback={() => setFeedbackOpen(true)}
         onToggleTheme={() => {
           const nextMode: 'light' | 'dark' = resolvedTheme === 'dark' ? 'light' : 'dark';
           setSettings((prev) => ({ ...prev, themeMode: nextMode }));
@@ -3799,7 +3840,15 @@ export const App: React.FC = () => {
         }}
       />
 
+      <FeedbackModal
+        open={feedbackOpen}
+        pageContext={route}
+        onClose={() => setFeedbackOpen(false)}
+        onNotify={notify}
+      />
+
       <Toast toast={toast} />
+      </div>
     </div>
   );
 };

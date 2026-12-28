@@ -515,9 +515,20 @@ export interface KnowledgeBaseDTO {
   name: string;
   description: string;
   scope: KbScope;
+  visibility?: ResourceVisibility;
+  deptId?: string | null;
+  deptName?: string;
+  majorId?: string | null;
+  majorName?: string;
+  majorCode?: string;
   fileCount: number;
   engine: 'weknora' | 'local';
   isOfficial?: boolean;
+  readonlyBuiltin?: boolean;
+  hasOntology?: boolean;
+  ontologyEntityCount?: number;
+  wikiPageCount?: number;
+  pendingProposalCount?: number;
   isOwner?: boolean;
   vectorChunkCount?: number;
   totalChunkCount?: number;
@@ -541,9 +552,138 @@ export interface KbFileDTO {
   ext: string;
   sizeBytes: number;
   uploaderName: string;
+  folderPath?: string;
+  tags?: string[];
   chunkCount: number;
   status: 'ready' | 'indexing' | 'error';
   updatedAt: string;
+}
+
+export interface KbFolderDTO {
+  id: string;
+  kbId: string;
+  path: string;
+  name: string;
+  parentPath: string;
+  fileCount: number;
+  createdAt: string;
+}
+
+export type KbWikiPageType = 'summary' | 'concept' | 'entity' | 'comparison' | 'synthesis';
+
+export interface KbWikiPageDTO {
+  id: string;
+  kbId: string;
+  slug: string;
+  title: string;
+  pageType: KbWikiPageType;
+  folder: string;
+  content: string;
+  sourceFileIds: string[];
+  linkedSlugs: string[];
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KbGraphNodeDTO {
+  id: string;
+  label: string;
+  nodeType: string;
+  summary?: string;
+  status?: OntologyVerificationStatus;
+  slug?: string;
+  fileId?: string;
+  weknoraDocId?: string | null;
+  properties?: Record<string, unknown>;
+  confidence?: number;
+}
+
+export interface KbGraphEdgeDTO {
+  id: string;
+  from: string;
+  to: string;
+  relType: string;
+  label: string;
+  status?: OntologyVerificationStatus;
+  evidenceDocId?: string | null;
+}
+
+export interface KbSemanticGraphResponse {
+  kbId: string;
+  source: 'weknora' | 'local-wiki';
+  nodes: KbGraphNodeDTO[];
+  edges: KbGraphEdgeDTO[];
+}
+
+export type OntologyVerificationStatus =
+  | 'confirmed'
+  | 'proposed'
+  | 'suggestion'
+  | 'historical'
+  | 'needs_review';
+
+export interface OntologyEntityDTO {
+  id: string;
+  kbId: string;
+  entityKey: string;
+  entityType: string;
+  name: string;
+  aliases: string[];
+  summary: string;
+  properties: Record<string, unknown>;
+  verificationStatus: OntologyVerificationStatus;
+  sourceDocIds: string[];
+  weknoraDocId: string | null;
+  confidence: number;
+  version: number;
+  updatedAt: string;
+}
+
+export interface OntologyRelationDTO {
+  id: string;
+  kbId: string;
+  fromEntityKey: string;
+  relType: string;
+  toEntityKey: string;
+  label: string;
+  verificationStatus: OntologyVerificationStatus;
+  evidenceDocId: string | null;
+  properties: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export interface OntologyGraphResponse {
+  kbId: string;
+  kbName: string;
+  readonly: boolean;
+  entityTypes: string[];
+  nodes: KbGraphNodeDTO[];
+  edges: KbGraphEdgeDTO[];
+  entities: OntologyEntityDTO[];
+  relations: OntologyRelationDTO[];
+  pendingProposalCount: number;
+}
+
+export interface OntologyProposalDTO {
+  id: string;
+  kbId: string;
+  kbName?: string;
+  sourceTrack: 'structured' | 'document' | 'manual';
+  actionType: 'create_entity' | 'update_entity' | 'create_relation' | 'deprecate_entity';
+  targetEntityKey: string;
+  targetName: string;
+  reason: string;
+  diffSummary: string;
+  beforeData: Record<string, unknown> | null;
+  afterData: Record<string, unknown> | null;
+  evidenceDocId: string | null;
+  status: 'pending' | 'approved' | 'rejected' | 'rolled_back';
+  submittedBy: string;
+  reviewedBy: string | null;
+  reviewNote: string;
+  createdAt: string;
+  reviewedAt: string | null;
 }
 
 export interface KbEngineStatusDTO {
@@ -2609,6 +2749,140 @@ export interface CampusAdminOverviewResponse {
     successRate: number;
   }>;
   recentAudits: AiAuditLogDTO[];
+}
+
+export interface AdminAnalyticsResponse {
+  windowDays: number;
+  kpis: {
+    totalTokens: number;
+    totalSessions: number;
+    todayNewSessions: number;
+    activeSessions: number;
+    totalTasks: number;
+    taskSuccessRate: number;
+    activeTeachers: number;
+    runningNowCount: number;
+  };
+  dailyTrend: Array<{
+    date: string;
+    tokens: number;
+    sessions: number;
+    tasks: number;
+  }>;
+  deptRanking: Array<{
+    deptId: string;
+    deptName: string;
+    sessions: number;
+    tasks: number;
+    totalTokens: number;
+    activeUsers: number;
+  }>;
+  memberRanking: Array<{
+    userId: string;
+    displayName: string;
+    username: string;
+    deptName: string;
+    sessions: number;
+    runs: number;
+    totalTokens: number;
+  }>;
+  resourceDistribution: {
+    byModel: Array<{ model: string; runCount: number; totalTokens: number; successRate: number }>;
+    bySource: Array<{ source: string; label: string; count: number; totalTokens: number }>;
+    topSkills: Array<{ skillSlug: string; runs: number; successRate: number }>;
+    topBots: Array<{ botName: string; runs: number; successRate: number }>;
+    kbCount: { officialOntology: number; shared: number; personal: number };
+  };
+  liveRunning: Array<{
+    id: string;
+    kind: 'agent_run' | 'campus_task';
+    title: string;
+    actorName: string;
+    model: string;
+    startedAt: string;
+  }>;
+}
+
+export interface AdminUsageRecordDTO {
+  id: string;
+  kind: 'agent_run' | 'campus_task';
+  sourceType: string;
+  title: string;
+  userId: string;
+  actorName: string;
+  deptName: string;
+  botName: string;
+  model: string;
+  status: string;
+  totalTokens: number;
+  durationMs: number;
+  toolSummary: string;
+  transcriptPreview?: string | null;
+  createdAt: string;
+}
+
+export interface CampusGovernanceSettingsDTO {
+  rules: {
+    defaultGlobalInstructions: string;
+    complianceNotice: string;
+    callbackAllowlist: string;
+  };
+  security: {
+    sensitiveWords: string[];
+    allowAdminTranscriptInspection: boolean;
+    frameAncestors: string;
+    enforceMajorOntologyIsolation: boolean;
+  };
+  notices: {
+    bannerEnabled: boolean;
+    bannerText: string;
+    bannerTone: 'info' | 'warn';
+    quotaAlertEnabled: boolean;
+    quotaAlertThresholdPct: number;
+  };
+  serviceStatus: {
+    dbDriver: 'mysql' | 'sqlite';
+    dbMode: CampusDbMode;
+    dbHealthy: boolean;
+    weknoraMode: 'weknora' | 'local-fallback';
+    weknoraHealthy: boolean;
+    ontologyEngineReady: boolean;
+    externalOntologyUrl: string;
+  };
+}
+
+export interface CampusReviewItemDTO {
+  id: string;
+  kind: 'ontology_proposal' | 'shared_resource';
+  kbId?: string;
+  kbName?: string;
+  targetName: string;
+  summary: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'rolled_back';
+  submittedBy: string;
+  reviewedBy: string | null;
+  reviewNote: string;
+  beforeData?: Record<string, unknown> | null;
+  afterData?: Record<string, unknown> | null;
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface CampusFeedbackDTO {
+  id: string;
+  userId: string;
+  userName: string;
+  deptName: string;
+  category: 'bug' | 'suggestion' | 'content' | 'permission';
+  title: string;
+  content: string;
+  pageContext: string;
+  status: 'open' | 'in_progress' | 'resolved' | 'closed';
+  adminReply: string;
+  repliedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export * from './bot-collab-ux.js';

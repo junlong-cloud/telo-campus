@@ -5,31 +5,46 @@ import type {
   AdminUserDTO,
   CampusSsoProtocol,
   ExpertDTO,
+  OrgDepartmentDTO,
+  OrgMajorDTO,
   SkillDTO,
   UserDTO,
   UserRole
 } from '@teachcub/shared';
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
+  BarChart3,
+  Bell,
   BookOpen,
+  Bot,
   Building2,
+  ClipboardCheck,
+  Coins,
   Cpu,
+  FileCheck,
   KeyRound,
+  Link2,
   Loader2,
+  MessageSquareHeart,
   PanelLeftOpen,
-  Plus,
   RefreshCw,
+  Scale,
   Shield,
+  ShieldCheck,
   Sliders,
   Trash2,
   UserPlus,
-  Users,
   X
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { ExpertAvatar, SkillLogo } from './ExpertAvatar';
 import { CampusAdminConsole } from './CampusAdminConsole';
+import { AdminAnalyticsPanel } from './admin/AdminAnalyticsPanel';
+import { AdminUsageRecordsPanel } from './admin/AdminUsageRecordsPanel';
+import { AdminResourceExtrasPanel } from './admin/AdminResourceExtrasPanel';
+import { AdminSystemExtrasPanel } from './admin/AdminSystemExtrasPanel';
 
 interface AdminPageProps {
   currentUser: UserDTO;
@@ -41,13 +56,40 @@ interface AdminPageProps {
   onNotify: (msg: string, type?: 'info' | 'error') => void;
 }
 
-type AdminTab = 'campus' | 'users' | 'catalog' | 'shared-kbs' | 'models' | 'sso';
+type AdminSection =
+  | 'analytics'
+  | 'usage-runs'
+  | 'usage-ledger'
+  | 'usage-audits'
+  | 'res-models'
+  | 'res-kb'
+  | 'res-bots'
+  | 'res-skills'
+  | 'res-connectors'
+  | 'res-rules'
+  | 'sys-org'
+  | 'sys-sso'
+  | 'sys-reviews'
+  | 'sys-security'
+  | 'sys-notices'
+  | 'sys-feedback';
 
 const ROLE_LABELS: Record<UserRole, string> = {
   admin: '管理员',
   teacher: '教师',
   student: '学生'
 };
+
+interface NavGroupDef {
+  id: string;
+  label: string;
+  items: Array<{
+    id: AdminSection;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }>;
+}
 
 export const AdminPage: React.FC<AdminPageProps> = ({
   currentUser,
@@ -58,10 +100,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onRefreshCatalogs,
   onNotify
 }) => {
-  const [tab, setTab] = useState<AdminTab>('campus');
+  const [section, setSection] = useState<AdminSection>('analytics');
+  const [usageLiveTab, setUsageLiveTab] = useState<'records' | 'live'>('records');
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [allExperts, setAllExperts] = useState<ExpertDTO[]>([]);
   const [allSkills, setAllSkills] = useState<SkillDTO[]>([]);
+  const [departments, setDepartments] = useState<OrgDepartmentDTO[]>([]);
+  const [majors, setMajors] = useState<OrgMajorDTO[]>([]);
+  const [pendingReviews, setPendingReviews] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -94,18 +140,33 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [ssoCallback, setSsoCallback] = useState('http://127.0.0.1:3100/api/auth/sso/callback');
   const [savingSso, setSavingSso] = useState(false);
 
+  const refreshPendingReviews = useCallback(async () => {
+    try {
+      const res = await api.listCampusReviews('pending');
+      setPendingReviews(res.pendingCount);
+    } catch {
+      // Non-blocking badge count
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [ov, expRes, skRes] = await Promise.all([
+      const [ov, expRes, skRes, deptRes, majorRes, revRes] = await Promise.all([
         api.getAdminOverview(),
         api.listExperts(),
-        api.listSkills()
+        api.listSkills(),
+        api.listCampusDepartments().catch(() => ({ departments: [] as OrgDepartmentDTO[] })),
+        api.listCampusMajors().catch(() => ({ majors: [] as OrgMajorDTO[] })),
+        api.listCampusReviews('pending').catch(() => ({ pendingCount: 0, items: [] }))
       ]);
       setOverview(ov);
       setAllExperts(expRes.experts);
       setAllSkills(skRes.skills);
+      setDepartments(deptRes.departments);
+      setMajors(majorRes.majors);
+      setPendingReviews(revRes.pendingCount);
       setDefaultModel(ov.governance.defaultModel);
       setDailyQuota(ov.governance.dailyMessageQuota);
       setAllowCustomProv(ov.governance.allowUserCustomProviders);
@@ -315,13 +376,59 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   };
 
+  const navGroups: NavGroupDef[] = [
+    {
+      id: 'analytics',
+      label: '数据分析',
+      items: [{ id: 'analytics', label: '数据总览', icon: <BarChart3 size={15} /> }]
+    },
+    {
+      id: 'usage',
+      label: '使用记录',
+      items: [
+        { id: 'usage-runs', label: '任务与会话记录', icon: <Activity size={15} /> },
+        { id: 'usage-ledger', label: 'Token 消费明细', icon: <Coins size={15} /> },
+        { id: 'usage-audits', label: '操作审计日志', icon: <FileCheck size={15} /> }
+      ]
+    },
+    {
+      id: 'resources',
+      label: '资源管理',
+      items: [
+        { id: 'res-models', label: '大模型', icon: <Cpu size={15} /> },
+        { id: 'res-kb', label: '知识库', icon: <BookOpen size={15} /> },
+        { id: 'res-bots', label: '数字员工', icon: <Bot size={15} /> },
+        { id: 'res-skills', label: '技能', icon: <Sliders size={15} /> },
+        { id: 'res-connectors', label: '连接器', icon: <Link2 size={15} /> },
+        { id: 'res-rules', label: '规则', icon: <Scale size={15} /> }
+      ]
+    },
+    {
+      id: 'system',
+      label: '系统设置',
+      items: [
+        { id: 'sys-org', label: '组织与权限', icon: <Building2 size={15} /> },
+        { id: 'sys-sso', label: '身份认证', icon: <KeyRound size={15} /> },
+        {
+          id: 'sys-reviews',
+          label: '审核中心',
+          icon: <ClipboardCheck size={15} />,
+          badge: pendingReviews > 0 ? pendingReviews : undefined
+        },
+        { id: 'sys-security', label: '安全设置', icon: <ShieldCheck size={15} /> },
+        { id: 'sys-notices', label: '通知设置', icon: <Bell size={15} /> },
+        { id: 'sys-feedback', label: '用户反馈', icon: <MessageSquareHeart size={15} /> }
+      ]
+    }
+  ];
+
   if (currentUser.role !== 'admin') {
     return (
       <main className="main-pane">
         <div className="empty-home">
           <Shield size={28} color="var(--ds-warning)" />
           <h2>需要系统管理员权限</h2>
-          <p>当前账号为普通成员角色，无法访问独立管理后台。</p>
+          <p>当前账号为普通成员角色，无法访问校级管理后台。</p>
           {!embedMode && (
             <button type="button" className="btn primary" onClick={onBackToChat}>
               返回工作台
@@ -333,7 +440,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   }
 
   return (
-    <main className="main-pane">
+    <main className="main-pane" style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <header className="conversation-topbar">
         <div className="topbar-left">
           {!embedMode && sidebarCollapsed && (
@@ -374,128 +481,416 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         </div>
       </header>
 
-      <div className="route-scroll">
-        <div className="page-frame wide">
-          {loading && !overview ? (
-            <div className="empty-panel">
-              <Loader2 size={22} className="spin" color="var(--brand)" />
-              <p className="empty-panel-desc">正在加载管理后台总览...</p>
-            </div>
-          ) : error || !overview ? (
-            <div className="empty-panel">
-              <AlertCircle size={22} color="var(--ds-error)" />
-              <div className="empty-panel-title">加载管理后台失败</div>
-              <p className="empty-panel-desc">{error}</p>
-              <button type="button" className="btn primary sm" onClick={() => void loadAll()}>
-                重试
-              </button>
-            </div>
-          ) : (
-            <>
-              {/* Stats KPI Row */}
-              <div className="admin-kpi-grid">
-                <div className="admin-kpi-card">
-                  <span className="admin-kpi-label">账号总数 / 活跃</span>
-                  <strong className="admin-kpi-val">
-                    {overview.stats.totalUsers}
-                    <small> / {overview.stats.activeUsers} 正常</small>
-                  </strong>
-                </div>
-                <div className="admin-kpi-card">
-                  <span className="admin-kpi-label">今日对话消息</span>
-                  <strong className="admin-kpi-val">{overview.stats.todayMessages}</strong>
-                </div>
-                <div className="admin-kpi-card">
-                  <span className="admin-kpi-label">项目目录 / 会话</span>
-                  <strong className="admin-kpi-val">
-                    {overview.stats.totalProjects}
-                    <small> / {overview.stats.totalSessions}</small>
-                  </strong>
-                </div>
-                <div className="admin-kpi-card">
-                  <span className="admin-kpi-label">空间知识库</span>
-                  <strong className="admin-kpi-val">
-                    {overview.stats.totalKbs}
-                    <small> ({overview.sharedKbs.length} 共享)</small>
-                  </strong>
+      {loading && !overview ? (
+        <div className="route-scroll">
+          <div className="empty-panel">
+            <Loader2 size={22} className="spin" color="var(--brand)" />
+            <p className="empty-panel-desc">正在加载管理后台总览...</p>
+          </div>
+        </div>
+      ) : error || !overview ? (
+        <div className="route-scroll">
+          <div className="empty-panel">
+            <AlertCircle size={22} color="var(--ds-error)" />
+            <div className="empty-panel-title">加载管理后台失败</div>
+            <p className="empty-panel-desc">{error}</p>
+            <button type="button" className="btn primary sm" onClick={() => void loadAll()}>
+              重试
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="admin-4group-shell" data-testid="admin-4group-shell">
+          <aside className="admin-4group-sidebar" aria-label="管理后台导航">
+            {navGroups.map((group) => (
+              <div key={group.id}>
+                <div className="admin-4group-section-title">{group.label}</div>
+                <div className="admin-4group-items">
+                  {group.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`admin-nav-${item.id}`}
+                      className={`admin-4group-item ${section === item.id ? 'active' : ''}`}
+                      onClick={() => setSection(item.id)}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                      {item.badge !== undefined && (
+                        <span className="admin-4group-badge">{item.badge}</span>
+                      )}
+                    </button>
+                  ))}
                 </div>
               </div>
+            ))}
+          </aside>
 
-              {/* Admin Tabs */}
-              <div className="admin-tabs-bar" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'campus'}
-                  className={`wb-kind-tab ${tab === 'campus' ? 'active' : ''}`}
-                  onClick={() => setTab('campus')}
-                >
-                  <Building2 size={14} />
-                  <span>高校治理中心</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'users'}
-                  className={`wb-kind-tab ${tab === 'users' ? 'active' : ''}`}
-                  onClick={() => setTab('users')}
-                >
-                  <Users size={14} />
-                  <span>用户与角色</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'catalog'}
-                  className={`wb-kind-tab ${tab === 'catalog' ? 'active' : ''}`}
-                  onClick={() => setTab('catalog')}
-                >
-                  <Sliders size={14} />
-                  <span>专家与技能上下架</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'shared-kbs'}
-                  className={`wb-kind-tab ${tab === 'shared-kbs' ? 'active' : ''}`}
-                  onClick={() => setTab('shared-kbs')}
-                >
-                  <BookOpen size={14} />
-                  <span>共享知识库授权</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'models'}
-                  className={`wb-kind-tab ${tab === 'models' ? 'active' : ''}`}
-                  onClick={() => setTab('models')}
-                >
-                  <Cpu size={14} />
-                  <span>模型与配额策略</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === 'sso'}
-                  className={`wb-kind-tab ${tab === 'sso' ? 'active' : ''}`}
-                  onClick={() => setTab('sso')}
-                >
-                  <KeyRound size={14} />
-                  <span>高校统一身份认证</span>
-                </button>
+          <div className="admin-4group-content">
+            {/* 1. 数据分析 */}
+            {section === 'analytics' && <AdminAnalyticsPanel onNotify={onNotify} />}
+
+            {/* 2. 使用记录 */}
+            {section === 'usage-runs' && (
+              <div className="admin-v21-stack">
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <div className="admin-v21-seg">
+                    <button
+                      type="button"
+                      className={usageLiveTab === 'records' ? 'active' : ''}
+                      onClick={() => setUsageLiveTab('records')}
+                    >
+                      历史会话与任务记录
+                    </button>
+                    <button
+                      type="button"
+                      className={usageLiveTab === 'live' ? 'active' : ''}
+                      onClick={() => setUsageLiveTab('live')}
+                    >
+                      实时任务台监控
+                    </button>
+                  </div>
+                </div>
+                {usageLiveTab === 'records' ? (
+                  <AdminUsageRecordsPanel
+                    subView="runs"
+                    departments={departments}
+                    onNotify={onNotify}
+                  />
+                ) : (
+                  <CampusAdminConsole
+                    users={overview.users}
+                    skills={allSkills}
+                    forcedSubTab="tasks"
+                    hideSubTabs
+                    onNotify={onNotify}
+                  />
+                )}
               </div>
+            )}
 
-              {/* TAB 0: Higher-Ed Campus Governance Console */}
-              {tab === 'campus' && (
+            {section === 'usage-ledger' && (
+              <AdminUsageRecordsPanel
+                subView="ledger"
+                departments={departments}
+                onNotify={onNotify}
+              />
+            )}
+
+            {section === 'usage-audits' && (
+              <AdminUsageRecordsPanel
+                subView="audits"
+                departments={departments}
+                onNotify={onNotify}
+              />
+            )}
+
+            {/* 3. 资源管理 */}
+            {section === 'res-models' && (
+              <div className="admin-v21-stack" data-testid="admin-res-models">
+                <form className="admin-section" onSubmit={handleSaveModelPolicy}>
+                  <div className="admin-v21-section-head">
+                    <div>
+                      <h2>大模型策略与配额池</h2>
+                      <p className="admin-v21-sub">
+                        统一管控全校推荐默认模型、个人模型接入权限及校/院/专业/个人四级 Token 配额池
+                      </p>
+                    </div>
+                  </div>
+                  <div className="settings-card">
+                    <div className="form-grid-2">
+                      <div>
+                        <label className="field-label" htmlFor="adm-default-model">
+                          空间推荐默认模型 ID
+                        </label>
+                        <input
+                          id="adm-default-model"
+                          className="field-input"
+                          value={defaultModel}
+                          onChange={(e) => setDefaultModel(e.target.value)}
+                          placeholder="deepseek-flash"
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor="adm-quota">
+                          普通成员每日对话条数上限（0 表示不限制）
+                        </label>
+                        <input
+                          id="adm-quota"
+                          type="number"
+                          min={0}
+                          className="field-input"
+                          value={dailyQuota}
+                          onChange={(e) => setDailyQuota(Number(e.target.value))}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-row-info">
+                        <div className="settings-row-label">允许普通成员添加自定义模型服务商</div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`switch ${allowCustomProv ? 'on' : ''}`}
+                        role="switch"
+                        aria-checked={allowCustomProv}
+                        onClick={() => setAllowCustomProv((v) => !v)}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button type="submit" className="btn primary sm" disabled={savingGov}>
+                        {savingGov && <Loader2 size={13} className="spin" />}
+                        保存模型策略
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
                 <CampusAdminConsole
                   users={overview.users}
                   skills={allSkills}
+                  forcedSubTab="quotas"
+                  hideSubTabs
                   onNotify={onNotify}
                 />
-              )}
+              </div>
+            )}
 
-              {/* TAB 1: Users & Roles */}
-              {tab === 'users' && (
+            {section === 'res-kb' && (
+              <div className="admin-v21-stack" data-testid="admin-res-kb">
+                <AdminResourceExtrasPanel
+                  mode="ontology-kb"
+                  departments={departments}
+                  majors={majors}
+                  onNotify={onNotify}
+                  onRefreshReviews={() => void refreshPendingReviews()}
+                />
+
+                <div className="admin-section">
+                  <div className="admin-section-head">
+                    <h3>共享知识库成员访问授权</h3>
+                  </div>
+                  {overview.sharedKbs.length === 0 ? (
+                    <div className="empty-panel">
+                      <BookOpen size={22} color="var(--brand)" />
+                      <div className="empty-panel-title">暂无自定义共享知识库</div>
+                      <p className="empty-panel-desc">
+                        前往左侧「知识库」新建时选择「共享知识库」，即可在此统一配置成员访问权限。
+                      </p>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                      {overview.sharedKbs.map((kb) => (
+                        <div key={kb.id} className="settings-card">
+                          <div className="settings-card-head">
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <strong style={{ fontSize: 14.5 }}>{kb.name}</strong>
+                                <span className="badge">{kb.fileCount} 个文件</span>
+                                <span
+                                  className={`badge ${kb.accessMode === 'all' ? 'success' : 'warning'}`}
+                                >
+                                  {kb.accessMode === 'all' ? '全体成员可见' : '指定成员可见'}
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: 12.2,
+                                  color: 'var(--ds-text-muted)',
+                                  marginTop: 3
+                                }}
+                              >
+                                {kb.description || '校本共享知识库'}
+                              </div>
+                            </div>
+                            <div className="seg-control">
+                              <button
+                                type="button"
+                                className={`seg-btn ${kb.accessMode === 'all' ? 'active' : ''}`}
+                                onClick={() =>
+                                  void handleUpdateSharedKbAccess(kb, 'all', kb.allowedUserIds)
+                                }
+                              >
+                                全体成员
+                              </button>
+                              <button
+                                type="button"
+                                className={`seg-btn ${kb.accessMode === 'restricted' ? 'active' : ''}`}
+                                onClick={() =>
+                                  void handleUpdateSharedKbAccess(
+                                    kb,
+                                    'restricted',
+                                    kb.allowedUserIds
+                                  )
+                                }
+                              >
+                                指定成员
+                              </button>
+                            </div>
+                          </div>
+
+                          {kb.accessMode === 'restricted' && (
+                            <div className="admin-member-chips">
+                              {overview.users
+                                .filter((u) => u.role !== 'admin')
+                                .map((u) => {
+                                  const checked = kb.allowedUserIds.includes(u.id);
+                                  return (
+                                    <label
+                                      key={u.id}
+                                      className={`admin-member-chip ${checked ? 'selected' : ''}`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() => {
+                                          const next = checked
+                                            ? kb.allowedUserIds.filter((x) => x !== u.id)
+                                            : [...kb.allowedUserIds, u.id];
+                                          void handleUpdateSharedKbAccess(kb, 'restricted', next);
+                                        }}
+                                      />
+                                      <span>
+                                        {u.displayName} (@{u.username})
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              {overview.users.filter((u) => u.role !== 'admin').length === 0 && (
+                                <span style={{ fontSize: 12, color: 'var(--ds-text-faint)' }}>
+                                  当前暂无普通教师或学生账号，请先在「系统设置 → 组织与权限」中新增成员。
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {section === 'res-bots' && (
+              <div className="admin-v21-stack" data-testid="admin-res-bots">
+                <AdminResourceExtrasPanel
+                  mode="bots"
+                  departments={departments}
+                  majors={majors}
+                  onNotify={onNotify}
+                />
+                <CampusAdminConsole
+                  users={overview.users}
+                  skills={allSkills}
+                  forcedSubTab="distribute"
+                  hideSubTabs
+                  onNotify={onNotify}
+                />
+              </div>
+            )}
+
+            {section === 'res-skills' && (
+              <div className="admin-v21-stack" data-testid="admin-res-skills">
+                <div className="admin-v21-section-head">
+                  <div>
+                    <h2>技能与专业专家上下架管理</h2>
+                    <p className="admin-v21-sub">控制全校成员可见的专家角色与技能目录启停状态</p>
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="settings-card-title">高校专家·助手上架状态</div>
+                  <div className="admin-toggle-grid">
+                    {allExperts.map((exp) => {
+                      const enabled = !overview.governance.disabledExpertIds.includes(exp.id);
+                      return (
+                        <div key={exp.id} className="admin-toggle-item">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                            <ExpertAvatar expertId={exp.id} size={34} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13, fontWeight: 580 }}>{exp.name}</div>
+                              <div style={{ fontSize: 11.4, color: 'var(--ds-text-faint)' }}>
+                                {exp.domain}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className={`switch ${enabled ? 'on' : ''}`}
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`上下架 ${exp.name}`}
+                            onClick={() => void handleToggleGlobalExpert(exp.id)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="settings-card">
+                  <div className="settings-card-title">通用技能与扩展能力上架状态</div>
+                  <div className="admin-toggle-grid">
+                    {allSkills.map((sk) => {
+                      const enabled = !overview.governance.disabledSkillIds.includes(sk.id);
+                      return (
+                        <div key={sk.id} className="admin-toggle-item">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                            <SkillLogo skill={sk} size={32} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 13, fontWeight: 560 }}>{sk.label}</div>
+                              <div style={{ fontSize: 11.2, color: 'var(--ds-text-faint)' }}>
+                                {sk.name}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className={`switch ${enabled ? 'on' : ''}`}
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`上下架 ${sk.label}`}
+                            onClick={() => void handleToggleGlobalSkill(sk.id)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {section === 'res-connectors' && (
+              <AdminResourceExtrasPanel
+                mode="connectors"
+                departments={departments}
+                majors={majors}
+                onNotify={onNotify}
+              />
+            )}
+
+            {section === 'res-rules' && (
+              <AdminResourceExtrasPanel
+                mode="rules"
+                departments={departments}
+                majors={majors}
+                onNotify={onNotify}
+              />
+            )}
+
+            {/* 4. 系统设置 */}
+            {section === 'sys-org' && (
+              <div className="admin-v21-stack" data-testid="admin-sys-org">
+                <CampusAdminConsole
+                  users={overview.users}
+                  skills={allSkills}
+                  forcedSubTab="org"
+                  hideSubTabs
+                  onNotify={onNotify}
+                />
+
                 <div className="admin-section">
                   <div className="admin-section-head">
                     <h3>成员账号与角色权限</h3>
@@ -537,7 +932,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               <td>
                                 <select
                                   className="field-select"
-                                  style={{ height: 24, fontSize: 11.8, padding: '0 6px', width: 84, lineHeight: '22px' }}
+                                  style={{
+                                    height: 24,
+                                    fontSize: 11.8,
+                                    padding: '0 6px',
+                                    width: 84,
+                                    lineHeight: '22px'
+                                  }}
                                   value={u.role}
                                   disabled={isSelf}
                                   onChange={(e) =>
@@ -604,360 +1005,154 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     </table>
                   </div>
                 </div>
-              )}
+              </div>
+            )}
 
-              {/* TAB 2: Global Experts & Skills Catalog Governance */}
-              {tab === 'catalog' && (
-                <div className="admin-section">
-                  <div className="admin-section-head">
-                    <h3>全空间专家与技能上下架</h3>
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-title">12 位高校专家·助手上架状态</div>
-                    <div className="admin-toggle-grid">
-                      {allExperts.map((exp) => {
-                        const enabled = !overview.governance.disabledExpertIds.includes(exp.id);
-                        return (
-                          <div key={exp.id} className="admin-toggle-item">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                              <ExpertAvatar expertId={exp.id} size={34} />
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: 13, fontWeight: 580 }}>{exp.name}</div>
-                                <div style={{ fontSize: 11.4, color: 'var(--ds-text-faint)' }}>
-                                  {exp.domain}
-                                </div>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              className={`switch ${enabled ? 'on' : ''}`}
-                              role="switch"
-                              aria-checked={enabled}
-                              aria-label={`上下架 ${exp.name}`}
-                              onClick={() => void handleToggleGlobalExpert(exp.id)}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-card-title">通用技能与扩展能力上架状态</div>
-                    <div className="admin-toggle-grid">
-                      {allSkills.map((sk) => {
-                        const enabled = !overview.governance.disabledSkillIds.includes(sk.id);
-                        return (
-                          <div key={sk.id} className="admin-toggle-item">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                              <SkillLogo skill={sk} size={32} />
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: 13, fontWeight: 560 }}>{sk.label}</div>
-                                <div style={{ fontSize: 11.2, color: 'var(--ds-text-faint)' }}>
-                                  {sk.name}
-                                </div>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              className={`switch ${enabled ? 'on' : ''}`}
-                              role="switch"
-                              aria-checked={enabled}
-                              aria-label={`上下架 ${sk.label}`}
-                              onClick={() => void handleToggleGlobalSkill(sk.id)}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
+            {section === 'sys-sso' && (
+              <form className="admin-v21-stack" data-testid="admin-sys-sso" onSubmit={handleSaveSso}>
+                <div className="admin-v21-section-head">
+                  <div>
+                    <h2>高校统一身份认证接入（SSO）</h2>
+                    <p className="admin-v21-sub">配置 CAS / OIDC / OAuth2 / 钉钉等校园统一身份认证通道</p>
                   </div>
                 </div>
-              )}
 
-              {/* TAB 3: Shared KB Permissions */}
-              {tab === 'shared-kbs' && (
-                <div className="admin-section">
-                  <div className="admin-section-head">
-                    <h3>共享知识库访问授权</h3>
+                <div className="settings-card">
+                  <div className="settings-row" style={{ borderTop: 'none', paddingTop: 0 }}>
+                    <div className="settings-row-info">
+                      <div className="settings-row-label">启用高校统一身份认证通道</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`switch ${ssoEnabled ? 'on' : ''}`}
+                      role="switch"
+                      aria-checked={ssoEnabled}
+                      aria-label="启用高校统一身份认证"
+                      onClick={() => setSsoEnabled((v) => !v)}
+                    />
                   </div>
 
-                  {overview.sharedKbs.length === 0 ? (
-                    <div className="empty-panel">
-                      <BookOpen size={22} color="var(--brand)" />
-                      <div className="empty-panel-title">暂无共享知识库</div>
-                      <p className="empty-panel-desc">
-                        前往左侧「知识库」新建时选择「共享知识库」，即可在此统一配置成员访问权限。
-                      </p>
+                  <div className="form-grid-2">
+                    <div>
+                      <label className="field-label" htmlFor="sso-proto">
+                        认证协议类型
+                      </label>
+                      <select
+                        id="sso-proto"
+                        className="field-select"
+                        value={ssoProtocol}
+                        onChange={(e) => setSsoProtocol(e.target.value as CampusSsoProtocol)}
+                      >
+                        <option value="cas">CAS 3.0（高校最常用）</option>
+                        <option value="oidc">OIDC / OpenID Connect</option>
+                        <option value="oauth2">OAuth 2.0</option>
+                        <option value="dingtalk">钉钉组织免登</option>
+                      </select>
                     </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                      {overview.sharedKbs.map((kb) => (
-                        <div key={kb.id} className="settings-card">
-                          <div className="settings-card-head">
-                            <div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <strong style={{ fontSize: 14.5 }}>{kb.name}</strong>
-                                <span className="badge">{kb.fileCount} 个文件</span>
-                                <span
-                                  className={`badge ${kb.accessMode === 'all' ? 'success' : 'warning'}`}
-                                >
-                                  {kb.accessMode === 'all' ? '全体成员可见' : '指定成员可见'}
-                                </span>
-                              </div>
-                              <div style={{ fontSize: 12.2, color: 'var(--ds-text-muted)', marginTop: 3 }}>
-                                {kb.description || '校本共享知识库'}
-                              </div>
-                            </div>
-                            <div className="seg-control">
-                              <button
-                                type="button"
-                                className={`seg-btn ${kb.accessMode === 'all' ? 'active' : ''}`}
-                                onClick={() =>
-                                  void handleUpdateSharedKbAccess(kb, 'all', kb.allowedUserIds)
-                                }
-                              >
-                                全体成员
-                              </button>
-                              <button
-                                type="button"
-                                className={`seg-btn ${kb.accessMode === 'restricted' ? 'active' : ''}`}
-                                onClick={() =>
-                                  void handleUpdateSharedKbAccess(
-                                    kb,
-                                    'restricted',
-                                    kb.allowedUserIds
-                                  )
-                                }
-                              >
-                                指定成员
-                              </button>
-                            </div>
-                          </div>
+                    <div>
+                      <label className="field-label" htmlFor="sso-name">
+                        登录按钮显示名称
+                      </label>
+                      <input
+                        id="sso-name"
+                        className="field-input"
+                        value={ssoName}
+                        onChange={(e) => setSsoName(e.target.value)}
+                        placeholder="例如：XX 大学统一身份认证"
+                      />
+                    </div>
+                  </div>
 
-                          {kb.accessMode === 'restricted' && (
-                            <div className="admin-member-chips">
-                              {overview.users
-                                .filter((u) => u.role !== 'admin')
-                                .map((u) => {
-                                  const checked = kb.allowedUserIds.includes(u.id);
-                                  return (
-                                    <label
-                                      key={u.id}
-                                      className={`admin-member-chip ${checked ? 'selected' : ''}`}
-                                    >
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() => {
-                                          const next = checked
-                                            ? kb.allowedUserIds.filter((x) => x !== u.id)
-                                            : [...kb.allowedUserIds, u.id];
-                                          void handleUpdateSharedKbAccess(kb, 'restricted', next);
-                                        }}
-                                      />
-                                      <span>
-                                        {u.displayName} (@{u.username})
-                                      </span>
-                                    </label>
-                                  );
-                                })}
-                              {overview.users.filter((u) => u.role !== 'admin').length === 0 && (
-                                <span style={{ fontSize: 12, color: 'var(--ds-text-faint)' }}>
-                                  当前暂无普通教师或学生账号，请先在「用户与角色」中新增成员。
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                  <div className="form-grid-2">
+                    <div>
+                      <label className="field-label" htmlFor="sso-issuer">
+                        学校认证中心地址（Issuer / CAS Base URL）
+                      </label>
+                      <input
+                        id="sso-issuer"
+                        className="field-input"
+                        value={ssoIssuer}
+                        onChange={(e) => setSsoIssuer(e.target.value)}
+                        placeholder="https://authserver.university.edu.cn/authserver"
+                      />
                     </div>
-                  )}
+                    <div>
+                      <label className="field-label" htmlFor="sso-cid">
+                        应用标识（Client ID / Service ID）
+                      </label>
+                      <input
+                        id="sso-cid"
+                        className="field-input"
+                        value={ssoClientId}
+                        onChange={(e) => setSsoClientId(e.target.value)}
+                        placeholder="telo-campus-web"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-grid-2">
+                    <div>
+                      <label className="field-label" htmlFor="sso-secret">
+                        应用密钥（Client Secret，加密存储）
+                      </label>
+                      <input
+                        id="sso-secret"
+                        type="password"
+                        className="field-input"
+                        value={ssoClientSecret}
+                        onChange={(e) => setSsoClientSecret(e.target.value)}
+                        placeholder={
+                          overview.governance.sso.hasClientSecret
+                            ? `已配置 (${overview.governance.sso.clientSecretMasked})，留空保持不变`
+                            : '可选，按学校认证中心要求填写'
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="sso-cb">
+                        回调地址（Callback URL）
+                      </label>
+                      <input
+                        id="sso-cb"
+                        className="field-input"
+                        value={ssoCallback}
+                        onChange={(e) => setSsoCallback(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button type="submit" className="btn primary sm" disabled={savingSso}>
+                      {savingSso && <Loader2 size={13} className="spin" />}
+                      保存认证配置
+                    </button>
+                  </div>
                 </div>
-              )}
+              </form>
+            )}
 
-              {/* TAB 4: Models & Quota */}
-              {tab === 'models' && (
-                <form className="admin-section" onSubmit={handleSaveModelPolicy}>
-                  <div className="admin-section-head">
-                    <h3>模型策略与每日配额</h3>
-                  </div>
-                  <div className="settings-card">
-                    <div className="form-grid-2">
-                      <div>
-                        <label className="field-label" htmlFor="adm-default-model">
-                          空间推荐默认模型 ID
-                        </label>
-                        <input
-                          id="adm-default-model"
-                          className="field-input"
-                          value={defaultModel}
-                          onChange={(e) => setDefaultModel(e.target.value)}
-                          placeholder="deepseek-flash"
-                        />
-                      </div>
-                      <div>
-                        <label className="field-label" htmlFor="adm-quota">
-                          普通成员每日对话条数上限（0 表示不限制）
-                        </label>
-                        <input
-                          id="adm-quota"
-                          type="number"
-                          min={0}
-                          className="field-input"
-                          value={dailyQuota}
-                          onChange={(e) => setDailyQuota(Number(e.target.value))}
-                        />
-                      </div>
-                    </div>
+            {section === 'sys-reviews' && (
+              <AdminSystemExtrasPanel
+                mode="reviews"
+                onNotify={onNotify}
+                onPendingReviewsChanged={setPendingReviews}
+              />
+            )}
 
-                    <div className="settings-row">
-                      <div className="settings-row-info">
-                        <div className="settings-row-label">允许普通成员添加自定义模型服务商</div>
-                      </div>
-                      <button
-                        type="button"
-                        className={`switch ${allowCustomProv ? 'on' : ''}`}
-                        role="switch"
-                        aria-checked={allowCustomProv}
-                        onClick={() => setAllowCustomProv((v) => !v)}
-                      />
-                    </div>
+            {section === 'sys-security' && (
+              <AdminSystemExtrasPanel mode="security" onNotify={onNotify} />
+            )}
 
-                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                      <button type="submit" className="btn primary sm" disabled={savingGov}>
-                        {savingGov && <Loader2 size={13} className="spin" />}
-                        保存模型与配额策略
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
+            {section === 'sys-notices' && (
+              <AdminSystemExtrasPanel mode="notices" onNotify={onNotify} />
+            )}
 
-              {/* TAB 5: Campus SSO */}
-              {tab === 'sso' && (
-                <form className="admin-section" onSubmit={handleSaveSso}>
-                  <div className="admin-section-head">
-                    <h3>高校统一身份认证接入（SSO）</h3>
-                  </div>
-
-                  <div className="settings-card">
-                    <div className="settings-row" style={{ borderTop: 'none', paddingTop: 0 }}>
-                      <div className="settings-row-info">
-                        <div className="settings-row-label">启用高校统一身份认证通道</div>
-                      </div>
-                      <button
-                        type="button"
-                        className={`switch ${ssoEnabled ? 'on' : ''}`}
-                        role="switch"
-                        aria-checked={ssoEnabled}
-                        aria-label="启用高校统一身份认证"
-                        onClick={() => setSsoEnabled((v) => !v)}
-                      />
-                    </div>
-
-                    <div className="form-grid-2">
-                      <div>
-                        <label className="field-label" htmlFor="sso-proto">
-                          认证协议类型
-                        </label>
-                        <select
-                          id="sso-proto"
-                          className="field-select"
-                          value={ssoProtocol}
-                          onChange={(e) => setSsoProtocol(e.target.value as CampusSsoProtocol)}
-                        >
-                          <option value="cas">CAS 3.0（高校最常用）</option>
-                          <option value="oidc">OIDC / OpenID Connect</option>
-                          <option value="oauth2">OAuth 2.0</option>
-                          <option value="dingtalk">钉钉组织免登</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="field-label" htmlFor="sso-name">
-                          登录按钮显示名称
-                        </label>
-                        <input
-                          id="sso-name"
-                          className="field-input"
-                          value={ssoName}
-                          onChange={(e) => setSsoName(e.target.value)}
-                          placeholder="例如：XX 大学统一身份认证"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="form-grid-2">
-                      <div>
-                        <label className="field-label" htmlFor="sso-issuer">
-                          学校认证中心地址（Issuer / CAS Base URL）
-                        </label>
-                        <input
-                          id="sso-issuer"
-                          className="field-input"
-                          value={ssoIssuer}
-                          onChange={(e) => setSsoIssuer(e.target.value)}
-                          placeholder="https://authserver.university.edu.cn/authserver"
-                        />
-                      </div>
-                      <div>
-                        <label className="field-label" htmlFor="sso-cid">
-                          应用标识（Client ID / Service ID）
-                        </label>
-                        <input
-                          id="sso-cid"
-                          className="field-input"
-                          value={ssoClientId}
-                          onChange={(e) => setSsoClientId(e.target.value)}
-                          placeholder="telo-campus-web"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="form-grid-2">
-                      <div>
-                        <label className="field-label" htmlFor="sso-secret">
-                          应用密钥（Client Secret，加密存储）
-                        </label>
-                        <input
-                          id="sso-secret"
-                          type="password"
-                          className="field-input"
-                          value={ssoClientSecret}
-                          onChange={(e) => setSsoClientSecret(e.target.value)}
-                          placeholder={
-                            overview.governance.sso.hasClientSecret
-                              ? `已配置 (${overview.governance.sso.clientSecretMasked})，留空保持不变`
-                              : '可选，按学校认证中心要求填写'
-                          }
-                        />
-                      </div>
-                      <div>
-                        <label className="field-label" htmlFor="sso-cb">
-                          回调地址（Callback URL）
-                        </label>
-                        <input
-                          id="sso-cb"
-                          className="field-input"
-                          value={ssoCallback}
-                          onChange={(e) => setSsoCallback(e.target.value)}
-                        />
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                      <button type="submit" className="btn primary sm" disabled={savingSso}>
-                        {savingSso && <Loader2 size={13} className="spin" />}
-                        保存认证配置
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
-            </>
-          )}
+            {section === 'sys-feedback' && (
+              <AdminSystemExtrasPanel mode="feedback" onNotify={onNotify} />
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Create User Modal */}
       {createUserOpen && (
@@ -1055,7 +1250,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       {/* User Expert Scope Modal */}
       {scopeUser && (
         <div className="modal-backdrop" onMouseDown={() => setScopeUser(null)}>
-          <div className="dialog-box" style={{ maxWidth: 520 }} onMouseDown={(e) => e.stopPropagation()}>
+          <div
+            className="dialog-box"
+            style={{ maxWidth: 520 }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
             <div className="dialog-head">
               <h3>配置「{scopeUser.displayName}」可用专家</h3>
               <button type="button" className="icon-btn" onClick={() => setScopeUser(null)}>

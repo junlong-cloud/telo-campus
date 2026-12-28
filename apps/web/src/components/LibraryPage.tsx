@@ -3,8 +3,13 @@ import type {
   KbEngineStatusDTO,
   KbFileContentResponse,
   KbFileDTO,
+  KbFolderDTO,
   KbScope,
+  KbSemanticGraphResponse,
+  KbWikiPageDTO,
+  KbWikiPageType,
   KnowledgeBaseDTO,
+  OntologyGraphResponse,
   UserDTO
 } from '@teachcub/shared';
 import {
@@ -16,9 +21,14 @@ import {
   Database,
   Eye,
   FilePlus,
+  FileText,
   FolderOpen,
+  FolderPlus,
+  GitBranch,
   Loader2,
+  Lock,
   MoreHorizontal,
+  Network,
   Pencil,
   Plus,
   RefreshCw,
@@ -33,8 +43,11 @@ import { api, ApiError } from '../api/client';
 import { formatBytes, formatRelativeTime } from '../utils/format';
 import { FileTypeIcon } from './FileTypeIcon';
 import { InlineDocumentWorkspace } from './InlineDocumentWorkspace';
+import { KbWikiView } from './kb/KbWikiView';
+import { KbGraphCanvas } from './kb/KbGraphCanvas';
 
-type ScopeFilter = 'all' | 'personal' | 'shared' | 'official';
+type ScopeFilter = 'all' | 'ontology' | 'personal' | 'shared' | 'official';
+type KbDetailTab = 'documents' | 'wiki' | 'semantic' | 'ontology';
 
 interface LibraryPageProps {
   user: UserDTO;
@@ -84,6 +97,16 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
   // Detail view state (activeKbId !== null)
   const [activeKbId, setActiveKbId] = useState<string | null>(() => initialKbId || null);
   const [activeKbFresh, setActiveKbFresh] = useState<KnowledgeBaseDTO | null>(null);
+  const [detailTab, setDetailTab] = useState<KbDetailTab>('documents');
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string>('ALL');
+  const [kbFolders, setKbFolders] = useState<KbFolderDTO[]>([]);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [wikiPages, setWikiPages] = useState<KbWikiPageDTO[]>([]);
+  const [focusWikiSlug, setFocusWikiSlug] = useState<string | null>(null);
+  const [semanticGraph, setSemanticGraph] = useState<KbSemanticGraphResponse | null>(null);
+  const [ontologyGraph, setOntologyGraph] = useState<OntologyGraphResponse | null>(null);
+  const [loadingSubView, setLoadingSubView] = useState(false);
   const [fileSearch, setFileSearch] = useState('');
   const [kbFiles, setKbFiles] = useState<KbFileDTO[]>([]);
   const [loadingKbFiles, setLoadingKbFiles] = useState(false);
@@ -269,13 +292,89 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     (kb: KnowledgeBaseDTO | null) =>
       Boolean(
         kb &&
-          (!kb.isOfficial || user.role === 'admin') &&
+          ((!kb.isOfficial && !kb.readonlyBuiltin) || user.role === 'admin') &&
           (kb.scope === 'personal' || user.role === 'admin' || Boolean(kb.isOwner))
       ),
     [user.role]
   );
 
   const canWriteActiveKb = canWriteKb(activeKb);
+
+  // Reset detail tab & load folder tree / wiki / graphs when entering a KB
+  useEffect(() => {
+    setDetailTab('documents');
+    setSelectedFolderPath('ALL');
+    setFocusWikiSlug(null);
+    setSemanticGraph(null);
+    setOntologyGraph(null);
+    if (!activeKbId) {
+      setKbFolders([]);
+      setWikiPages([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      api.listKbFolders(activeKbId).catch(() => ({ folders: [] })),
+      api.listKbWikiPages(activeKbId).catch(() => ({ pages: [] }))
+    ]).then(([fRes, wRes]) => {
+      if (cancelled) return;
+      setKbFolders(fRes.folders);
+      setWikiPages(wRes.pages);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeKbId]);
+
+  useEffect(() => {
+    if (!activeKbId) return;
+    let cancelled = false;
+    if (detailTab === 'semantic' && !semanticGraph) {
+      setLoadingSubView(true);
+      void api
+        .getKbSemanticGraph(activeKbId)
+        .then((res) => {
+          if (!cancelled) setSemanticGraph(res);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingSubView(false);
+        });
+    } else if (detailTab === 'ontology' && !ontologyGraph) {
+      setLoadingSubView(true);
+      void api
+        .getKbOntologyGraph(activeKbId)
+        .then((res) => {
+          if (!cancelled) setOntologyGraph(res);
+        })
+        .catch((err) => {
+          if (!cancelled) onNotify(err instanceof ApiError ? err.message : '加载本体图谱失败', 'error');
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingSubView(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeKbId, detailTab, onNotify, ontologyGraph, semanticGraph]);
+
+  const handleCreateFolderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeKb || !newFolderName.trim()) return;
+    try {
+      const res = await api.createKbFolder(activeKb.id, { name: newFolderName.trim() });
+      setKbFolders((prev) =>
+        prev.some((f) => f.path === res.folder.path) ? prev : [...prev, res.folder]
+      );
+      setNewFolderName('');
+      setCreatingFolder(false);
+      setSelectedFolderPath(res.folder.path);
+      onNotify(`已新建目录「${res.folder.name}」`);
+    } catch (err) {
+      onNotify(err instanceof ApiError ? err.message : '创建目录失败', 'error');
+    }
+  };
 
   // Auto-warmup vectors once for the built-in Official Guide KB when an Embedding model is configured
   useEffect(() => {
@@ -311,41 +410,53 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
   }, [activeKb, rebuildingKbId, onRefreshKbs]);
 
   const scopeCounts = useMemo(() => {
+    let ontology = 0;
     let personal = 0;
     let shared = 0;
     let official = 0;
     for (const kb of knowledgeBases) {
+      if (kb.hasOntology) ontology += 1;
       if (kb.isOfficial) official += 1;
       else if (kb.scope === 'shared') shared += 1;
       else personal += 1;
     }
-    return { all: knowledgeBases.length, personal, shared, official };
+    return { all: knowledgeBases.length, ontology, personal, shared, official };
   }, [knowledgeBases]);
 
   const showScopeFilters =
-    [scopeCounts.personal > 0, scopeCounts.shared > 0, scopeCounts.official > 0].filter(Boolean).length >= 2;
+    [scopeCounts.ontology > 0, scopeCounts.personal > 0, scopeCounts.shared > 0, scopeCounts.official > 0].filter(Boolean).length >= 2;
 
   const filteredKbs = useMemo(() => {
     const q = gridSearch.trim().toLowerCase();
     return knowledgeBases.filter((kb) => {
+      if (scopeFilter === 'ontology' && !kb.hasOntology) return false;
       if (scopeFilter === 'official' && !kb.isOfficial) return false;
       if (scopeFilter === 'shared' && (kb.isOfficial || kb.scope !== 'shared')) return false;
       if (scopeFilter === 'personal' && (kb.isOfficial || kb.scope !== 'personal')) return false;
       if (!q) return true;
       return (
         kb.name.toLowerCase().includes(q) ||
-        (kb.description || '').toLowerCase().includes(q)
+        (kb.description || '').toLowerCase().includes(q) ||
+        (kb.majorName || '').toLowerCase().includes(q) ||
+        (kb.majorCode || '').toLowerCase().includes(q)
       );
     });
   }, [knowledgeBases, gridSearch, scopeFilter]);
 
   const filteredKbFiles = useMemo(() => {
     const q = fileSearch.trim().toLowerCase();
-    if (!q) return kbFiles;
-    return kbFiles.filter(
-      (f) => f.name.toLowerCase().includes(q) || (f.uploaderName || '').toLowerCase().includes(q)
-    );
-  }, [kbFiles, fileSearch]);
+    return kbFiles.filter((f) => {
+      if (selectedFolderPath !== 'ALL' && (f.folderPath || '/') !== selectedFolderPath) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        f.name.toLowerCase().includes(q) ||
+        (f.uploaderName || '').toLowerCase().includes(q) ||
+        (f.tags || []).some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [kbFiles, fileSearch, selectedFolderPath]);
 
   const handleSaveKbDoc = async (nextContent: string) => {
     if (!readingDoc || !readingDocKbId) return;
@@ -559,10 +670,21 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               <div className="telo-kb-detail-title-col">
                 <div className="telo-kb-title-row">
                   <h1>{activeKb.name}</h1>
-                  {activeKb.isOfficial ? (
+                  {activeKb.hasOntology ? (
+                    <span className="badge brand">
+                      <Lock size={10} style={{ marginRight: 3 }} />
+                      内置只读 · 本体库
+                    </span>
+                  ) : activeKb.isOfficial ? (
                     <span className="badge brand">官方内置</span>
                   ) : (
                     <span className="badge">{activeKb.scope === 'shared' ? '团队共享' : '个人库'}</span>
+                  )}
+                  {activeKb.majorName && (
+                    <span className="badge">
+                      {activeKb.majorCode ? `${activeKb.majorCode} ` : ''}
+                      {activeKb.majorName}
+                    </span>
                   )}
                   {renderVectorBadge(activeKb, false)}
                 </div>
@@ -655,6 +777,179 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               </div>
             </div>
 
+            {/* View Tabs: 4 views (文档/Wiki/语义图谱/本体图谱) on Ontology KBs; 2 views (文档/Wiki) on Personal KBs */}
+            <div className="kb-detail-tabs" role="tablist" aria-label="知识库视图切换" data-testid="kb-detail-tabs">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'documents'}
+                className={`kb-detail-tab ${detailTab === 'documents' ? 'active' : ''}`}
+                onClick={() => setDetailTab('documents')}
+              >
+                <FileText size={14} />
+                <span>文档</span>
+                <span className="kb-detail-tab-cnt">{kbFiles.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === 'wiki'}
+                className={`kb-detail-tab ${detailTab === 'wiki' ? 'active' : ''}`}
+                onClick={() => setDetailTab('wiki')}
+              >
+                <BookOpen size={14} />
+                <span>Wiki</span>
+                <span className="kb-detail-tab-cnt">{wikiPages.length}</span>
+              </button>
+              {activeKb.hasOntology && (
+                <>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'semantic'}
+                    className={`kb-detail-tab ${detailTab === 'semantic' ? 'active' : ''}`}
+                    onClick={() => setDetailTab('semantic')}
+                  >
+                    <GitBranch size={14} />
+                    <span>语义图谱</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'ontology'}
+                    className={`kb-detail-tab ${detailTab === 'ontology' ? 'active' : ''}`}
+                    onClick={() => setDetailTab('ontology')}
+                  >
+                    <Network size={14} />
+                    <span>本体图谱</span>
+                    {(activeKb.ontologyEntityCount ?? 0) > 0 && (
+                      <span className="kb-detail-tab-cnt">{activeKb.ontologyEntityCount}</span>
+                    )}
+                  </button>
+                </>
+              )}
+            </div>
+
+            {detailTab === 'wiki' ? (
+              <KbWikiView
+                kbId={activeKb.id}
+                pages={wikiPages}
+                files={kbFiles}
+                writable={canWriteActiveKb}
+                initialSlug={focusWikiSlug}
+                onSavePage={async (payload) => {
+                  await api.saveKbWikiPage(activeKb.id, payload);
+                  const wRes = await api.listKbWikiPages(activeKb.id);
+                  setWikiPages(wRes.pages);
+                  setSemanticGraph(null);
+                  await onRefreshKbs();
+                  onNotify(`已保存 Wiki 词条「${payload.title}」`);
+                }}
+                onDeletePage={async (p) => {
+                  await api.deleteKbWikiPage(activeKb.id, p.id);
+                  const wRes = await api.listKbWikiPages(activeKb.id);
+                  setWikiPages(wRes.pages);
+                  setSemanticGraph(null);
+                  await onRefreshKbs();
+                  onNotify(`已删除 Wiki 词条「${p.title}」`);
+                }}
+                onOpenSourceFile={(f) => void openKbDocReader(activeKb.id, f)}
+              />
+            ) : detailTab === 'semantic' ? (
+              loadingSubView && !semanticGraph ? (
+                <div className="telo-loading-row">
+                  <Loader2 size={15} className="spin" />
+                  <span>正在加载语义图谱…</span>
+                </div>
+              ) : (
+                <KbGraphCanvas
+                  mode="semantic"
+                  nodes={semanticGraph?.nodes || []}
+                  edges={semanticGraph?.edges || []}
+                  files={kbFiles}
+                  sourceLabel={semanticGraph?.source === 'weknora' ? 'WeKnora 语义图谱' : '语义互链图'}
+                  onOpenFile={(f) => void openKbDocReader(activeKb.id, f)}
+                  onOpenWikiSlug={(slug) => {
+                    setFocusWikiSlug(slug);
+                    setDetailTab('wiki');
+                  }}
+                />
+              )
+            ) : detailTab === 'ontology' ? (
+              loadingSubView && !ontologyGraph ? (
+                <div className="telo-loading-row">
+                  <Loader2 size={15} className="spin" />
+                  <span>正在加载本体对象关系图谱…</span>
+                </div>
+              ) : (
+                <KbGraphCanvas
+                  mode="ontology"
+                  nodes={ontologyGraph?.nodes || []}
+                  edges={ontologyGraph?.edges || []}
+                  files={kbFiles}
+                  sourceLabel={
+                    ontologyGraph && ontologyGraph.pendingProposalCount > 0
+                      ? `内置本体 · ${ontologyGraph.pendingProposalCount} 条变更待审`
+                      : '内置只读本体图谱'
+                  }
+                  onOpenFile={(f) => void openKbDocReader(activeKb.id, f)}
+                />
+              )
+            ) : (
+              <div className="kb-docs-split">
+                {/* Left Folder Directory Tree (matches Fig 2 in Telo Warm Paper theme) */}
+                <aside className="kb-folder-rail" data-testid="kb-folder-rail">
+                  <div className="kb-folder-rail-head">
+                    <span>目录</span>
+                    {canWriteActiveKb && (
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        title="新建目录"
+                        onClick={() => setCreatingFolder((v) => !v)}
+                      >
+                        <FolderPlus size={13} />
+                      </button>
+                    )}
+                  </div>
+                  {creatingFolder && (
+                    <form className="kb-folder-create-form" onSubmit={handleCreateFolderSubmit}>
+                      <input
+                        className="field-input sm"
+                        placeholder="新目录名"
+                        value={newFolderName}
+                        onChange={(e) => setNewFolderName(e.target.value)}
+                        autoFocus
+                      />
+                      <button type="submit" className="btn xs primary">
+                        建
+                      </button>
+                    </form>
+                  )}
+                  <button
+                    type="button"
+                    className={`kb-folder-item ${selectedFolderPath === 'ALL' ? 'active' : ''}`}
+                    onClick={() => setSelectedFolderPath('ALL')}
+                  >
+                    <FolderOpen size={13} />
+                    <span className="kb-folder-name">全部文档</span>
+                    <span className="kb-folder-cnt">{kbFiles.length}</span>
+                  </button>
+                  {kbFolders.map((fol) => (
+                    <button
+                      key={fol.id}
+                      type="button"
+                      className={`kb-folder-item ${selectedFolderPath === fol.path ? 'active' : ''}`}
+                      onClick={() => setSelectedFolderPath(fol.path)}
+                    >
+                      <FolderOpen size={13} />
+                      <span className="kb-folder-name">{fol.name}</span>
+                      <span className="kb-folder-cnt">{fol.fileCount}</span>
+                    </button>
+                  ))}
+                </aside>
+
+                <div className="kb-docs-main">
             {creatingNote && (
               <form className="telo-note-form" onSubmit={handleCreateKbTextNote}>
                 <input
@@ -755,14 +1050,25 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                         <td>
                           <div className="telo-art-name-cell">
                             <FileTypeIcon name={f.name} ext={f.ext} size={30} />
-                            <button
-                              type="button"
-                              className="telo-art-title-link"
-                              title={`点击阅读 ${f.name}`}
-                              onClick={() => void openKbDocReader(activeKb.id, f)}
-                            >
-                              {f.name}
-                            </button>
+                            <div>
+                              <button
+                                type="button"
+                                className="telo-art-title-link"
+                                title={`点击阅读 ${f.name}`}
+                                onClick={() => void openKbDocReader(activeKb.id, f)}
+                              >
+                                {f.name}
+                              </button>
+                              {f.tags && f.tags.length > 0 && (
+                                <div className="kb-file-tags-row">
+                                  {f.tags.slice(0, 4).map((tag) => (
+                                    <span key={tag} className="kb-file-tag-chip">
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </td>
                         <td>
@@ -831,6 +1137,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 </table>
               </div>
             )}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           /* ==================== VIEW 1: CARD-GRID KNOWLEDGE BASE OVERVIEW ==================== */
@@ -887,6 +1196,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 {(
                   [
                     { id: 'all', label: `全部 (${scopeCounts.all})` },
+                    ...(scopeCounts.ontology > 0
+                      ? [{ id: 'ontology' as const, label: `内置本体 (${scopeCounts.ontology})` }]
+                      : []),
                     ...(scopeCounts.personal > 0
                       ? [{ id: 'personal' as const, label: `个人库 (${scopeCounts.personal})` }]
                       : []),
@@ -965,7 +1277,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                         <div className="telo-kb-card-head-text">
                           <div className="telo-kb-card-title-line">
                             <h3 title={kb.name}>{kb.name}</h3>
-                            {kb.isOfficial ? (
+                            {kb.hasOntology ? (
+                              <span className="badge brand">内置本体 · 只读</span>
+                            ) : kb.isOfficial ? (
                               <span className="badge brand">官方内置</span>
                             ) : (
                               <span className="badge">{kb.scope === 'shared' ? '团队共享' : '个人库'}</span>
@@ -973,8 +1287,24 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                           </div>
                           <div className="telo-kb-card-submeta">
                             <span>{kb.fileCount} 份文档</span>
-                            <span>·</span>
-                            <span>{formatRelativeTime(kb.updatedAt)}</span>
+                            {(kb.wikiPageCount ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{kb.wikiPageCount} Wiki</span>
+                              </>
+                            )}
+                            {kb.hasOntology && (kb.ontologyEntityCount ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{kb.ontologyEntityCount} 本体节点</span>
+                              </>
+                            )}
+                            {kb.majorName && (
+                              <>
+                                <span>·</span>
+                                <span>{kb.majorName}</span>
+                              </>
+                            )}
                           </div>
                         </div>
                         <div

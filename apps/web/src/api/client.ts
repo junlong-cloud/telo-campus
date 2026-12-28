@@ -1,9 +1,11 @@
 import type {
   ActiveRunSummaryDTO,
+  AdminAnalyticsResponse,
   AdminCreateUserRequest,
   AdminOverviewResponse,
   AdminSharedKbDTO,
   AdminUpdateUserRequest,
+  AdminUsageRecordDTO,
   AdminUserDTO,
   AgentRunDTO,
   AiAuditLogDTO,
@@ -21,8 +23,11 @@ import type {
   BtwRequest,
   BtwResponse,
   CampusAdminOverviewResponse,
+  CampusFeedbackDTO,
+  CampusGovernanceSettingsDTO,
   CampusResourceGrantDTO,
   CampusResourceType,
+  CampusReviewItemDTO,
   CampusTaskDTO,
   ChannelMessageDTO,
   ChatAttachmentDTO,
@@ -67,17 +72,23 @@ import type {
   KbEngineStatusDTO,
   KbFileContentResponse,
   KbFileDTO,
+  KbFolderDTO,
   KbModelsConfigResponse,
   KbModelSlot,
   KbRebuildVectorsResponse,
   KbSearchHitDTO,
+  KbSemanticGraphResponse,
   KbToolCitationDTO,
+  KbWikiPageDTO,
+  KbWikiPageType,
   KnowledgeBaseDTO,
   LibraryArtifactDTO,
   LoginRequest,
   McpConnectorDTO,
   McpConnectorPresetDTO,
   MemoriesResponse,
+  OntologyGraphResponse,
+  OntologyProposalDTO,
   MemoryItemDTO,
   MessageDTO,
   ModelProviderDTO,
@@ -1828,5 +1839,175 @@ export const api = {
     requestJson<{ policy: HarnessPolicyDTO }>('/api/admin/campus/harness-policy', {
       method: 'PUT',
       body: JSON.stringify(patch)
-    })
+    }),
+
+  // v0.21: Knowledge Base Folders, Wiki, Semantic Graph, Ontology Graph & Dual-Track Proposals
+  listKbFolders: (kbId: string) =>
+    requestJson<{ folders: KbFolderDTO[] }>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/folders`),
+  createKbFolder: (kbId: string, body: { name: string; parentPath?: string }) =>
+    requestJson<{ folder: KbFolderDTO }>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/folders`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  updateKbFileMeta: (kbId: string, fileId: string, body: { folderPath?: string; tags?: string[] }) =>
+    requestJson<{ ok: true; folderPath: string; tags: string[] }>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/files/${encodeURIComponent(fileId)}/meta`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+  listKbWikiPages: (kbId: string) =>
+    requestJson<{ pages: KbWikiPageDTO[] }>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/wiki/pages`),
+  saveKbWikiPage: (
+    kbId: string,
+    body: {
+      slug?: string;
+      title: string;
+      pageType?: KbWikiPageType;
+      folder?: string;
+      content: string;
+      sourceFileIds?: string[];
+    }
+  ) =>
+    requestJson<{ page: KbWikiPageDTO }>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/wiki/pages`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  deleteKbWikiPage: (kbId: string, pageId: string) =>
+    requestJson<{ ok: true }>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/wiki/pages/${encodeURIComponent(pageId)}`,
+      { method: 'DELETE' }
+    ),
+  getKbSemanticGraph: (kbId: string) =>
+    requestJson<KbSemanticGraphResponse>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/semantic-graph`),
+  getKbOntologyGraph: (kbId: string) =>
+    requestJson<OntologyGraphResponse>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-graph`),
+  triggerKbDocExtract: (kbId: string, body: { fileId?: string; title?: string; content?: string }) =>
+    requestJson<{ autoAppliedEntities: number; stagedProposals: OntologyProposalDTO[] }>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology/extract-doc`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  listOntologyProposals: (opts?: { kbId?: string; status?: string }) => {
+    const sp = new URLSearchParams();
+    if (opts?.kbId) sp.set('kbId', opts.kbId);
+    if (opts?.status) sp.set('status', opts.status);
+    const qs = sp.toString();
+    return requestJson<{ proposals: OntologyProposalDTO[] }>(
+      `/api/admin/campus/ontology/proposals${qs ? `?${qs}` : ''}`
+    );
+  },
+  decideOntologyProposal: (proposalId: string, action: 'approve' | 'reject' | 'rollback', reviewNote = '') =>
+    requestJson<{ proposal: OntologyProposalDTO }>(
+      `/api/admin/campus/ontology/proposals/${encodeURIComponent(proposalId)}/${action}`,
+      { method: 'POST', body: JSON.stringify({ reviewNote }) }
+    ),
+  updateKbOntologyScope: (
+    kbId: string,
+    body: {
+      visibility?: string;
+      deptId?: string | null;
+      majorId?: string | null;
+      majorCode?: string;
+      hasOntology?: boolean;
+      readonlyBuiltin?: boolean;
+    }
+  ) =>
+    requestJson<{ ok: true }>(
+      `/api/admin/campus/knowledge-bases/${encodeURIComponent(kbId)}/ontology-scope`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
+
+  // v0.21: Monkey AI 4-Group Commercial Campus Admin APIs
+  getCampusAnalytics: (days: 7 | 30 = 7) =>
+    requestJson<AdminAnalyticsResponse>(`/api/admin/campus/analytics?days=${days}`),
+  listCampusUsageRecords: (opts?: { status?: string; deptId?: string; q?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (opts?.status) sp.set('status', opts.status);
+    if (opts?.deptId) sp.set('deptId', opts.deptId);
+    if (opts?.q) sp.set('q', opts.q);
+    if (opts?.limit) sp.set('limit', String(opts.limit));
+    const qs = sp.toString();
+    return requestJson<{ allowAdminTranscriptInspection: boolean; records: AdminUsageRecordDTO[] }>(
+      `/api/admin/campus/usage-records${qs ? `?${qs}` : ''}`
+    );
+  },
+  getCampusGovernanceSettings: () =>
+    requestJson<{ settings: CampusGovernanceSettingsDTO }>('/api/admin/campus/governance-settings'),
+  updateCampusGovernanceSettings: (
+    patch: Partial<Pick<CampusGovernanceSettingsDTO, 'rules' | 'security' | 'notices'>>
+  ) =>
+    requestJson<{ settings: CampusGovernanceSettingsDTO }>('/api/admin/campus/governance-settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    }),
+  resetWeKnoraCircuit: () =>
+    requestJson<{ ok: true }>('/api/admin/campus/weknora/reset-circuit', { method: 'POST' }),
+  listCampusReviews: (status?: string) =>
+    requestJson<{ pendingCount: number; items: CampusReviewItemDTO[] }>(
+      `/api/admin/campus/reviews${status ? `?status=${encodeURIComponent(status)}` : ''}`
+    ),
+  decideCampusReview: (
+    id: string,
+    body: { kind?: string; decision: 'approve' | 'reject' | 'rollback'; reviewNote?: string }
+  ) =>
+    requestJson<{ ok: true }>(`/api/admin/campus/reviews/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  getCampusNoticeBanner: () =>
+    requestJson<{ enabled: boolean; text: string; tone: 'info' | 'warn'; complianceNotice: string }>(
+      '/api/campus/notice-banner'
+    ),
+  submitCampusFeedback: (body: {
+    category: 'bug' | 'suggestion' | 'content' | 'permission';
+    title: string;
+    content: string;
+    pageContext?: string;
+  }) =>
+    requestJson<{ feedback: CampusFeedbackDTO }>('/api/feedback', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  listCampusFeedback: (status?: string) =>
+    requestJson<{ items: CampusFeedbackDTO[] }>(
+      `/api/admin/campus/feedback${status ? `?status=${encodeURIComponent(status)}` : ''}`
+    ),
+  updateCampusFeedback: (id: string, body: { status?: string; adminReply?: string }) =>
+    requestJson<{ ok: true }>(`/api/admin/campus/feedback/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body)
+    }),
+  listAdminCampusBots: () =>
+    requestJson<{
+      bots: Array<{
+        id: string;
+        slug: string;
+        name: string;
+        short_title: string;
+        role_type: string;
+        visibility: string;
+        dept_id: string | null;
+        major_id: string | null;
+        enabled: number;
+        installed: number;
+        is_builtin: number;
+      }>;
+    }>('/api/admin/campus/bots'),
+  toggleAdminCampusBot: (id: string, body: { enabled?: boolean; installed?: boolean }) =>
+    requestJson<{ ok: true }>(`/api/admin/campus/bots/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body)
+    }),
+  listAdminCampusConnectors: () =>
+    requestJson<{
+      connectors: Array<{
+        id: string;
+        name: string;
+        preset_id: string;
+        endpoint_url: string;
+        auth_type: string;
+        visibility: string;
+        enabled: number;
+        last_status: string;
+        updated_at: string;
+      }>;
+    }>('/api/admin/campus/connectors')
 };

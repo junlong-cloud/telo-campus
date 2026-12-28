@@ -370,6 +370,9 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (
   visibility VARCHAR(32) NOT NULL DEFAULT 'private',
   dept_id VARCHAR(64) NULL,
   major_id VARCHAR(64) NULL,
+  has_ontology TINYINT NOT NULL DEFAULT 0,
+  readonly_builtin TINYINT NOT NULL DEFAULT 0,
+  major_code VARCHAR(32) NOT NULL DEFAULT '',
   external_kb_id VARCHAR(128) NULL,
   engine VARCHAR(32) NOT NULL DEFAULT 'local',
   created_at VARCHAR(40) NOT NULL,
@@ -386,6 +389,8 @@ CREATE TABLE IF NOT EXISTS kb_files (
   ext VARCHAR(32) NOT NULL,
   size_bytes BIGINT NOT NULL DEFAULT 0,
   uploader_name VARCHAR(128) NOT NULL DEFAULT '',
+  folder_path VARCHAR(255) NOT NULL DEFAULT '/',
+  tags_json TEXT NULL,
   storage_rel_path VARCHAR(512) NOT NULL,
   external_doc_id VARCHAR(128) NULL,
   chunk_count INT NOT NULL DEFAULT 0,
@@ -686,4 +691,128 @@ CREATE TABLE IF NOT EXISTS sso_consumed_tokens (
   replay_key VARCHAR(128) PRIMARY KEY,
   exp_sec BIGINT NOT NULL,
   KEY idx_sso_consumed_tokens_exp (exp_sec)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS kb_folders (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  path VARCHAR(255) NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  parent_path VARCHAR(255) NOT NULL DEFAULT '/',
+  created_at VARCHAR(40) NOT NULL,
+  UNIQUE KEY uq_kb_folder_path (tenant_id, kb_id, path)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS kb_wiki_pages (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  slug VARCHAR(128) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  page_type VARCHAR(32) NOT NULL DEFAULT 'concept',
+  folder VARCHAR(128) NOT NULL DEFAULT '概览',
+  content LONGTEXT NOT NULL,
+  source_file_ids_json TEXT NOT NULL,
+  linked_slugs_json TEXT NOT NULL,
+  updated_by VARCHAR(128) NOT NULL DEFAULT '',
+  created_at VARCHAR(40) NOT NULL,
+  updated_at VARCHAR(40) NOT NULL,
+  UNIQUE KEY uq_kb_wiki_slug (tenant_id, kb_id, slug),
+  KEY idx_kb_wiki_kb (tenant_id, kb_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ontology_entities (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  entity_key VARCHAR(128) NOT NULL,
+  entity_type VARCHAR(64) NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  aliases_json TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  properties_json MEDIUMTEXT NOT NULL,
+  verification_status VARCHAR(32) NOT NULL DEFAULT 'confirmed',
+  source_doc_ids_json TEXT NOT NULL,
+  weknora_doc_id VARCHAR(128) NULL,
+  confidence DOUBLE NOT NULL DEFAULT 1.0,
+  version INT NOT NULL DEFAULT 1,
+  updated_at VARCHAR(40) NOT NULL,
+  UNIQUE KEY uq_ont_entity_key (tenant_id, kb_id, entity_key),
+  KEY idx_ont_entity_type (tenant_id, kb_id, entity_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ontology_relations (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  from_entity_key VARCHAR(128) NOT NULL,
+  rel_type VARCHAR(64) NOT NULL,
+  to_entity_key VARCHAR(128) NOT NULL,
+  label VARCHAR(128) NOT NULL DEFAULT '',
+  verification_status VARCHAR(32) NOT NULL DEFAULT 'confirmed',
+  evidence_doc_id VARCHAR(128) NULL,
+  properties_json TEXT NOT NULL,
+  updated_at VARCHAR(40) NOT NULL,
+  UNIQUE KEY uq_ont_rel (tenant_id, kb_id, from_entity_key, rel_type, to_entity_key),
+  KEY idx_ont_rel_from (tenant_id, kb_id, from_entity_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS ontology_proposals (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  kb_id VARCHAR(64) NOT NULL,
+  source_track VARCHAR(32) NOT NULL DEFAULT 'document',
+  action_type VARCHAR(32) NOT NULL DEFAULT 'update_entity',
+  target_entity_key VARCHAR(128) NOT NULL,
+  target_name VARCHAR(255) NOT NULL,
+  reason TEXT NOT NULL,
+  diff_summary TEXT NOT NULL,
+  before_json MEDIUMTEXT NULL,
+  after_json MEDIUMTEXT NULL,
+  evidence_doc_id VARCHAR(128) NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending',
+  submitted_by VARCHAR(128) NOT NULL DEFAULT '',
+  reviewed_by VARCHAR(128) NULL,
+  review_note TEXT NOT NULL,
+  created_at VARCHAR(40) NOT NULL,
+  reviewed_at VARCHAR(40) NULL,
+  KEY idx_ont_prop_status (tenant_id, status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS campus_feedback (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  user_id VARCHAR(64) NOT NULL,
+  user_name VARCHAR(128) NOT NULL DEFAULT '',
+  dept_id VARCHAR(64) NULL,
+  category VARCHAR(32) NOT NULL DEFAULT 'suggestion',
+  title VARCHAR(255) NOT NULL,
+  content LONGTEXT NOT NULL,
+  page_context VARCHAR(255) NOT NULL DEFAULT '',
+  status VARCHAR(32) NOT NULL DEFAULT 'open',
+  admin_reply TEXT NOT NULL,
+  replied_by VARCHAR(128) NULL,
+  created_at VARCHAR(40) NOT NULL,
+  updated_at VARCHAR(40) NOT NULL,
+  KEY idx_campus_feedback_tenant (tenant_id, status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS campus_review_requests (
+  id VARCHAR(64) PRIMARY KEY,
+  tenant_id VARCHAR(64) NOT NULL,
+  kind VARCHAR(32) NOT NULL DEFAULT 'shared_resource',
+  target_id VARCHAR(128) NOT NULL,
+  target_name VARCHAR(255) NOT NULL,
+  dept_id VARCHAR(64) NULL,
+  major_id VARCHAR(64) NULL,
+  summary TEXT NOT NULL,
+  payload_json MEDIUMTEXT NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending',
+  submitted_by VARCHAR(128) NOT NULL DEFAULT '',
+  reviewed_by VARCHAR(128) NULL,
+  review_note TEXT NOT NULL,
+  created_at VARCHAR(40) NOT NULL,
+  reviewed_at VARCHAR(40) NULL,
+  KEY idx_campus_reviews_status (tenant_id, status, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

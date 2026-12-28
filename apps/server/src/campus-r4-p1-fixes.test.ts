@@ -1114,16 +1114,19 @@ test('R4-F09: cancelTask redacts callback_failed internal URL for teachers while
 // F-10 / F-11 / F-12 / 39-table parity contract checks
 // ============================================================================
 
-test('R4-F10/F11/F12: schema.mysql.sql has 39 tables and scripts + JDK 11 Java examples satisfy hardening contracts', () => {
+test('R4-F10/F11/F12: schema.mysql.sql has 46 tables and scripts + JDK 11 Java examples satisfy hardening contracts', () => {
   const schemaPath = resolveMysqlSchemaPath(REPO_ROOT);
   const schemaSql = fs.readFileSync(schemaPath, 'utf8');
   const tables = parseMysqlSchemaTableNames(schemaSql);
-  assert.equal(tables.length, 39, `Expected exactly 39 tables in schema.mysql.sql, got ${tables.length}`);
+  assert.equal(tables.length, 46, `Expected exactly 46 tables in schema.mysql.sql, got ${tables.length}`);
   assert.ok(tables.includes('sso_consumed_tokens'));
   assert.ok(tables.includes('delegation_steps'));
+  assert.ok(tables.includes('ontology_entities'));
+  assert.ok(tables.includes('ontology_proposals'));
+  assert.ok(tables.includes('campus_feedback'));
 
   const initScript = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'init-mysql.mjs'), 'utf8');
-  assert.match(initScript, /MIN_EXPECTED_TABLES\s*=\s*39/);
+  assert.match(initScript, /MIN_EXPECTED_TABLES\s*=\s*46/);
   assert.match(initScript, /startsWith\('export '\)/);
   assert.match(initScript, /search\(\/\\s\+#\/\)/);
 

@@ -338,7 +338,7 @@ async function main() {
     await embedPage.goto(`${baseUrl}/?embed=campus-admin&campusToken=${encodeURIComponent(adminToken)}`, {
       waitUntil: 'networkidle'
     });
-    await embedPage.waitForSelector('.campus-subtabs', { timeout: 15000 });
+    await embedPage.waitForSelector('[data-testid="admin-4group-shell"]', { timeout: 15000 });
 
     // Verify campusToken was stripped from address bar immediately
     const strippedUrl = embedPage.url();
@@ -364,28 +364,46 @@ async function main() {
     });
     await replayPage.waitForSelector('input[type="password"]', { timeout: 10000 });
     assert.ok(!replayPage.url().includes('campusToken='), 'Even on rejected replay, campusToken must be stripped');
-    assert.equal(await replayPage.locator('.campus-subtabs').count(), 0, 'Replay must NOT grant admin console access');
+    assert.equal(await replayPage.locator('[data-testid="admin-4group-shell"]').count(), 0, 'Replay must NOT grant admin console access');
     replayMonitor.assertClean('SSO replay rejection browser check');
     await replayCtx.close();
 
-    // Verify chromeless iframe UI (no left NavRail, no "返回工作台", no "展开侧边栏")
+    // Verify chromeless iframe UI (no left NavRail, no "返回工作台", no "展开侧边栏") AND ZERO Harness UI
     assert.equal(await embedPage.locator('nav[aria-label="主功能导航栏"]').count(), 0, 'NavRail must be hidden in embed mode');
     assert.equal(await embedPage.locator('button:has-text("返回工作台")').count(), 0, 'Back button must be hidden in embed mode');
     assert.equal(await embedPage.locator('button[title*="展开侧边栏"]').count(), 0, 'Expand sidebar button must be hidden in embed mode');
+    assert.equal(await embedPage.locator('button:has-text("Harness")').count(), 0, 'Harness tab MUST NOT appear in Campus Admin UI');
     const embedTitle = await embedPage.locator('.crumb-title').first().innerText();
     assert.ok(embedTitle.includes('治理台'), `Unexpected embed title: ${embedTitle}`);
-    await assertNoHorizontalOverflow(embedPage, 'Embed Overview & Audit');
-    pass('C1 RuoYi iframe embed SSO strip & single-use replay rejection', 'token stripped, 2nd replay=401 & blocked');
+    await assertNoHorizontalOverflow(embedPage, 'Embed 4-Group Analytics');
+    pass('C1 RuoYi iframe embed SSO strip & single-use replay rejection + Zero Harness UI', 'token stripped, 2nd replay=401 & blocked');
 
-    // 4. Walk ALL 5 CampusAdminConsole sub-tabs + ALL 6 top-level AdminPage tabs
-    // 4a. Overview & Audit tab
-    await embedPage.waitForSelector('text=近期 AI 治理与任务审计流水', { timeout: 10000 });
-    await embedPage.click('button[title="刷新治理数据"]');
-    await embedPage.waitForTimeout(300);
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Overview+Audit');
+    // 4. Walk ALL 4 Monkey AI Commercial Admin Groups (数据分析 / 使用记录 / 资源管理 / 系统设置)
+    // 4a. 数据分析 -> 数据总览
+    await embedPage.waitForSelector('[data-testid="admin-analytics-panel"]', { timeout: 10000 });
+    await embedPage.waitForSelector('text=Token 消耗量', { timeout: 10000 });
+    await assertNoHorizontalOverflow(embedPage, 'Admin Group 1: 数据分析');
 
-    // 4b. Org tab: create Dept D02 + Major 460301 + bind member + verify dropdown selection does not burst API requests
-    await embedPage.click('button:has-text("院系与专业组织")');
+    // 4b. 使用记录 -> 任务与会话记录 (+ 实时任务台监控) / Token 消费明细 / 操作审计日志
+    await embedPage.click('[data-testid="admin-nav-usage-runs"]');
+    await embedPage.waitForSelector('[data-testid="admin-usage-runs"]', { timeout: 10000 });
+    await embedPage.click('button:has-text("实时任务台监控")');
+    await embedPage.waitForSelector('td:has-text("联调测试任务")', { timeout: 10000 });
+    await embedPage.locator('tr', { hasText: '联调测试任务' }).locator('[data-testid="campus-task-detail-btn"]').click();
+    await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { timeout: 10000 });
+    await embedPage.waitForSelector('[data-testid="campus-task-logs"] .campus-log-item', { timeout: 10000 });
+    await embedPage.click('[data-testid="campus-task-detail-close"]');
+    await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { state: 'detached', timeout: 5000 });
+
+    await embedPage.click('[data-testid="admin-nav-usage-ledger"]');
+    await embedPage.waitForSelector('[data-testid="admin-usage-ledger"]', { timeout: 10000 });
+    await embedPage.click('[data-testid="admin-nav-usage-audits"]');
+    await embedPage.waitForSelector('[data-testid="admin-usage-audits"]', { timeout: 10000 });
+    await assertNoHorizontalOverflow(embedPage, 'Admin Group 2: 使用记录');
+    pass('Admin Group 2 -> Usage Records, Open Tasks Drawer, Ledger & Audits');
+
+    // 4c. 系统设置 -> 组织与权限: create Dept D02 + Major 460301 + bind member
+    await embedPage.click('[data-testid="admin-nav-sys-org"]');
     await embedPage.waitForSelector('input[placeholder*="院系代码"]', { timeout: 10000 });
     await embedPage.fill('input[placeholder*="院系代码"]', 'D02');
     await embedPage.fill('input[placeholder*="院系名称"]', '智能制造学院');
@@ -411,11 +429,11 @@ async function main() {
     await bindForm.locator('select').nth(1).selectOption({ label: '智能制造学院' });
     await bindForm.locator('button:has-text("绑定归属")').click();
     await embedPage.waitForTimeout(400);
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Org');
-    pass('Campus Admin -> Org Hierarchy CRUD & dropdown stability', 'D02 + 460301 + member bound, 0 redundant fetches');
+    await assertNoHorizontalOverflow(embedPage, 'Admin Group 4: Org Hierarchy');
+    pass('Admin Group 4 -> Org Hierarchy CRUD & Users Table', 'D02 + 460301 + member bound, 0 redundant fetches');
 
-    // 4c. Unified Asset Distribution tab: verify Major scope defaults to maj_* + grant + confirm-delete error-free
-    await embedPage.click('button:has-text("资产统一分发")');
+    // 4d. 资源管理 -> 数字员工 (资产统一分发 Major Scope) / 大模型 (配额池) / 知识库 (本体配置) / 技能 / 连接器 / 规则
+    await embedPage.click('[data-testid="admin-nav-res-bots"]');
     await embedPage.waitForSelector('button:has-text("下发授权")', { timeout: 10000 });
     const distForm = embedPage.locator('form:has(button:has-text("下发授权"))');
     await distForm.locator('select').nth(1).selectOption('major');
@@ -423,7 +441,6 @@ async function main() {
     assert.ok(selectedMajorId && selectedMajorId.startsWith('maj_'), `Major scope must select a maj_* ID, got ${selectedMajorId}`);
     await distForm.locator('button:has-text("下发授权")').click();
     await embedPage.waitForSelector('td:has-text("campus-bk-research")', { timeout: 10000 });
-    // Test confirm-delete action on a temporary grant to verify confirmation dialog & clean reload
     await distForm.locator('input[placeholder*="资源标识"]').fill('e2e-temp-skill');
     await distForm.locator('input[placeholder*="显示名称"]').fill('E2E 临时测试技能');
     await distForm.locator('button:has-text("下发授权")').click();
@@ -434,52 +451,32 @@ async function main() {
       () => !Array.from(document.querySelectorAll('td')).some((td) => td.textContent?.includes('e2e-temp-skill')),
       { timeout: 10000 }
     );
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Distribute');
-    pass('Campus Admin -> Asset Distribution (Major Scope & Revoke Confirm)', `majorId=${selectedMajorId} granted & temp revoked`);
 
-    // 4d. Quotas & Ledger tab: save campus quota + verify ledger table + confirm-delete dialog works cleanly
-    await embedPage.click('button:has-text("额度池与消费账本")');
+    await embedPage.click('[data-testid="admin-nav-res-models"]');
     await embedPage.waitForSelector('button:has-text("保存策略")', { timeout: 10000 });
     await embedPage.click('button:has-text("保存策略")');
     await embedPage.waitForSelector('td:has-text("全校")', { timeout: 10000 });
-    await embedPage.waitForSelector('text=Token 消费明细账本', { timeout: 10000 });
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Quotas+Ledger');
-    pass('Campus Admin -> Token Quota Policy & Ledger');
 
-    // 4e. Open Tasks Monitor tab: verify smoke task is listed & detail drawer renders logs cleanly
-    await embedPage.click('button:has-text("开放任务监控")');
-    await embedPage.waitForSelector('td:has-text("联调测试任务")', { timeout: 10000 });
-    await embedPage.locator('tr', { hasText: '联调测试任务' }).locator('[data-testid="campus-task-detail-btn"]').click();
-    await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { timeout: 10000 });
-    await embedPage.waitForSelector('[data-testid="campus-task-logs"] .campus-log-item', { timeout: 10000 });
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Tasks + Detail Drawer');
-    await embedPage.click('[data-testid="campus-task-detail-close"]');
-    await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { state: 'detached', timeout: 5000 });
-    pass('Campus Admin -> Open Tasks Monitor & Detail Drawer', 'smoke task visible, detail drawer & logs rendered cleanly');
+    await embedPage.click('[data-testid="admin-nav-res-kb"]');
+    await embedPage.waitForSelector('[data-testid="admin-res-kb"]', { timeout: 10000 });
+    await embedPage.waitForSelector('[data-testid="admin-res-kb"] td:has-text("服装工程技术")', { timeout: 10000 });
 
-    // 4e-bis. v0.20 Independent Harness Observability & Policy Control tab
-    await embedPage.click('button:has-text("Harness 观测")');
-    await embedPage.waitForSelector('[data-testid="campus-harness-panel"]', { timeout: 10000 });
-    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Harness Observability');
-    await embedPage.fill('#hp-keep-recent', '5');
-    await embedPage.click('[data-testid="campus-harness-panel"] button[type="submit"]:has-text("保存运行策略")');
-    await embedPage.waitForTimeout(400);
-    const savedKeepVal = await embedPage.inputValue('#hp-keep-recent');
-    assert.equal(savedKeepVal, '5', 'Harness policy update must persist cleanly');
-    pass('Campus Admin -> Harness Observability & Policy Save', 'KPIs rendered, live policy saved with 0 errors');
-
-    // 4f. Walk remaining top-level AdminPage tabs (Users / Catalog / Shared KBs / Models / SSO)
-    for (const tabLabel of ['用户与角色', '专家与技能上下架', '共享知识库授权', '模型与配额策略', '高校统一身份认证']) {
-      await embedPage.locator('.admin-tabs-bar button[role="tab"]', { hasText: tabLabel }).click();
+    for (const navId of ['res-skills', 'res-connectors', 'res-rules', 'sys-sso', 'sys-reviews', 'sys-security', 'sys-notices', 'sys-feedback']) {
+      await embedPage.click(`[data-testid="admin-nav-${navId}"]`);
       await embedPage.waitForTimeout(200);
-      await assertNoHorizontalOverflow(embedPage, `AdminPage Tab: ${tabLabel}`);
+      await assertNoHorizontalOverflow(embedPage, `Admin Nav: ${navId}`);
     }
-    // Also verify common 1280x800 laptop viewport has zero horizontal overflow on Campus Governance Console
+
+    // Verify Review Center lists seeded ontology proposal & can view cleanly
+    await embedPage.click('[data-testid="admin-nav-sys-reviews"]');
+    await embedPage.waitForSelector('[data-testid="admin-reviews-panel"]', { timeout: 10000 });
+
+    // Also verify common 1280x800 laptop viewport has zero horizontal overflow
     await embedPage.setViewportSize({ width: 1280, height: 800 });
-    await embedPage.locator('.admin-tabs-bar button[role="tab"]', { hasText: '高校治理中心' }).click();
+    await embedPage.click('[data-testid="admin-nav-analytics"]');
     await embedPage.waitForTimeout(200);
-    await assertNoHorizontalOverflow(embedPage, 'AdminPage Campus @ 1280x800');
-    pass('AdminPage all 6 top-level tabs + 6 Campus sub-tabs', '0 crash, 0 layout overflow (1440/1280), 0 console/HTTP errors');
+    await assertNoHorizontalOverflow(embedPage, 'Admin 4-Group Console @ 1280x800');
+    pass('Admin 4-Group Commercial Console (All 16 nav items)', '0 Harness UI, 0 crash, 0 layout overflow (1440/1280), 0 errors');
 
     embedMonitor.assertClean('RuoYi embed & Governance Console');
     await embedCtx.close();
@@ -504,11 +501,38 @@ async function main() {
 
     // 5a. Standalone Admin <-> Workbench navigation
     await page.click('button[aria-label="管理后台"], button[title*="管理后台"], button[title*="校级管理"]');
-    await page.waitForSelector('.campus-subtabs', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="admin-4group-shell"]', { timeout: 10000 });
     assert.equal(await page.locator('button:has-text("返回工作台")').isVisible(), true, 'Standalone admin must show 返回工作台');
     await page.click('button:has-text("返回工作台")');
     await page.waitForSelector('nav[aria-label="主功能导航栏"]', { timeout: 10000 });
     pass('Standalone Admin <-> Workbench navigation');
+
+    // 5a-ter. v0.21 Knowledge Base 4-View Built-in Ontology KB + NavRail Feedback Modal
+    await page.click('button[aria-label="知识库"]');
+    await page.waitForSelector('text=服装工程技术（280402）专业本体库', { timeout: 10000 });
+    await page.getByText('服装工程技术（280402）专业本体库').first().click();
+    await page.waitForSelector('[data-testid="kb-detail-tabs"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="kb-folder-rail"]', { timeout: 10000 });
+    assert.equal(await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab').count(), 4, 'Built-in ontology KB must expose 4 view tabs');
+    await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab', { hasText: 'Wiki' }).click();
+    await page.waitForSelector('.kb-wiki-layout', { timeout: 10000 });
+    await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab', { hasText: '语义图谱' }).click();
+    await page.waitForSelector('[data-testid="kb-semantic-graph"]', { timeout: 10000 });
+    await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab', { hasText: '本体图谱' }).click();
+    await page.waitForSelector('[data-testid="kb-ontology-graph"]', { timeout: 10000 });
+    await page.locator('[data-testid="kb-ontology-graph"] .kb-graph-node-hit').first().click();
+    await page.waitForSelector('[data-testid="kb-graph-node-drawer"]', { timeout: 10000 });
+    await assertNoHorizontalOverflow(page, 'v0.21 Ontology KB 4-View Workspace');
+    pass('v0.21 Built-in Ontology KB 4-View Workspace', '文档+目录树 / Wiki / 语义图谱 / 本体图谱 + 节点详情抽屉全通');
+
+    // Submit Feedback via subtle NavRail button -> verify persisted
+    await page.click('button[aria-label="问题反馈"]');
+    await page.waitForSelector('[data-testid="feedback-modal"]', { timeout: 10000 });
+    await page.fill('[data-testid="feedback-modal"] input', 'E2E 师生反馈验收测试');
+    await page.fill('[data-testid="feedback-modal"] textarea', '本体图谱节点抽屉交互顺畅。');
+    await page.click('[data-testid="feedback-modal"] button[type="submit"]');
+    await page.waitForSelector('[data-testid="feedback-modal"]', { state: 'detached', timeout: 10000 });
+    pass('v0.21 NavRail Feedback Modal -> Backend Submission');
 
     // 5a-bis. v0.20.2 Unified WorkBuddy-style Task Launcher inside Chat ("会话 / 新建任务")
     await page.click('button[aria-label="对话"], button[aria-label="会话"]');

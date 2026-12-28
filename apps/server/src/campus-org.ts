@@ -145,10 +145,12 @@ export function canUserAccessScopedResource(
   if (vis === 'campus_shared') return true;
 
   const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  if (org.orgRoles.has('campus_admin')) return true;
   if (vis === 'dept_shared') {
     return Boolean(resource.deptId && org.deptIds.has(resource.deptId));
   }
   if (vis === 'major_shared') {
+    if (resource.deptId && org.adminDeptIds.has(resource.deptId)) return true;
     return Boolean(resource.majorId && org.majorIds.has(resource.majorId));
   }
   return false;
