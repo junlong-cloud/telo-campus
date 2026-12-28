@@ -29,6 +29,11 @@ import {
   upsertTokenQuotaPolicy
 } from './campus-org.js';
 import type { CampusTaskService } from './campus-tasks.js';
+import {
+  getHarnessObservabilitySummary,
+  getTenantHarnessPolicy,
+  saveTenantHarnessPolicy
+} from './harness/index.js';
 
 export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusTaskService): Router {
   const router = Router();
@@ -611,6 +616,47 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       allTenant: true
     });
     res.json({ tasks });
+  });
+
+  // v0.20: Independent Harness Observability & Live Policy Control
+  router.get('/admin/campus/harness-metrics', (req: AuthedRequest, res) => {
+    const rawDays = Number(req.query.days ?? 30);
+    const summary = getHarnessObservabilitySummary(
+      appDb,
+      req.authUser!.tenantId,
+      Number.isFinite(rawDays) ? rawDays : 30
+    );
+    res.json(summary);
+  });
+
+  router.get('/admin/campus/harness-policy', (req: AuthedRequest, res) => {
+    res.json({ policy: getTenantHarnessPolicy(appDb, req.authUser!.tenantId) });
+  });
+
+  router.put('/admin/campus/harness-policy', (req: AuthedRequest, res) => {
+    const admin = req.authUser!;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const updated = saveTenantHarnessPolicy(appDb, admin.tenantId, {
+      prefixCacheOptimization:
+        typeof body.prefixCacheOptimization === 'boolean' ? body.prefixCacheOptimization : undefined,
+      toolPruneEnabled: typeof body.toolPruneEnabled === 'boolean' ? body.toolPruneEnabled : undefined,
+      toolPruneKeepRecent:
+        typeof body.toolPruneKeepRecent === 'number' ? body.toolPruneKeepRecent : undefined,
+      toolPruneMaxChars: typeof body.toolPruneMaxChars === 'number' ? body.toolPruneMaxChars : undefined,
+      contextCompactTriggerChars:
+        typeof body.contextCompactTriggerChars === 'number' ? body.contextCompactTriggerChars : undefined,
+      maxTurnsDefault: typeof body.maxTurnsDefault === 'number' ? body.maxTurnsDefault : undefined
+    });
+    recordAiAuditLog(appDb, {
+      tenantId: admin.tenantId,
+      userId: admin.id,
+      actorName: admin.displayName,
+      action: 'harness_policy_update',
+      targetType: 'harness',
+      targetId: admin.tenantId,
+      summary: `更新 Harness 运行策略（缓存保活=${updated.prefixCacheOptimization ? '开' : '关'}，旧工具裁剪=${updated.toolPruneEnabled ? '开' : '关'}，保留最近${updated.toolPruneKeepRecent}轮）`
+    });
+    res.json({ policy: updated });
   });
 
   return router;

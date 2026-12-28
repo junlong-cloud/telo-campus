@@ -1359,6 +1359,8 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
   addColumnSafe('ALTER TABLE agent_runs ADD COLUMN channel_id TEXT');
   addColumnSafe('ALTER TABLE agent_runs ADD COLUMN task_session_id TEXT');
   addColumnSafe('ALTER TABLE agent_runs ADD COLUMN hidden_in_notes INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe('ALTER TABLE agent_runs ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe('ALTER TABLE agent_runs ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0');
   addColumnSafe("ALTER TABLE scheduled_tasks ADD COLUMN schedule_config_json TEXT NOT NULL DEFAULT ''");
   if (addedChannelPinned) {
     try {

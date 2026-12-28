@@ -103,15 +103,39 @@ import { extractMemoriesFromTurn, loadMemoryPromptBlock } from './memories.js';
 import { loadRecentWikiMemorySummaryBlock } from './library.js';
 import {
   applyHarnessContextTransform,
+  applyThinkingOffToPayload,
   buildCompactDelegationDigest,
+  buildSystemPrompt,
   createAgentRun,
+  detectPhantomDeliveryClaim,
   finishAgentRun,
-  isToolDisabledByCapabilityPolicy,
+  getTenantHarnessPolicy,
+  globalHarnessHooks,
+  guardBinaryValidatorInput,
   HarnessGuard,
+  isLocalOrMockBaseUrl,
+  isToolDisabledByCapabilityPolicy,
+  mapThinkingLevel,
+  normalizeRequestForPrefixCache,
   recordSkillRunTelemetry,
   resolveContextCompactTriggerChars,
-  type HarnessBudgetConfig
-} from './harness.js';
+  resolveDelegationModelId,
+  resolveThinkingFormat,
+  shouldAutoRunValidator,
+  type DelegationModelTier,
+  type HarnessBudgetConfig,
+  type ResolvedThinkingFormat
+} from './harness/index.js';
+export {
+  applyThinkingOffToPayload,
+  detectPhantomDeliveryClaim,
+  guardBinaryValidatorInput,
+  resolveDelegationModelId,
+  resolveThinkingFormat,
+  shouldAutoRunValidator,
+  type DelegationModelTier,
+  type ResolvedThinkingFormat
+};
 import { getBotByIdOrSlug, listBotsForUser, listBotTeamsForUser, mirrorBotRowById } from './bots.js';
 import {
   checkTokenQuotaForUser,
@@ -157,77 +181,6 @@ import {
 
 export const MAX_SAME_BOT_DELEGATIONS_PER_TURN = 2;
 export const MAX_TOTAL_DELEGATIONS_PER_TURN = 4;
-
-export type DelegationModelTier = 'default' | 'fast' | 'strong';
-
-/**
- * Resolve delegated specialist model by complexity tier:
- * - 'fast': prefer configured fast auxiliary model (enhancePromptModel / autoTitleModel) when a valid provider exists;
- * - 'strong': prefer main fallback model (or target's explicit model);
- * - 'default': preserve target bot's own configured model -> fallbackModelId.
- */
-export function resolveDelegationModelId(
-  appDb: AppDatabase,
-  user: Pick<UserDTO, 'id' | 'tenantId'>,
-  targetBotModel: string | null | undefined,
-  fallbackModelId: string,
-  tier: DelegationModelTier = 'default'
-): string {
-  const defaultChoice = (targetBotModel || '').trim() || fallbackModelId;
-  if (tier === 'strong') {
-    return fallbackModelId || defaultChoice;
-  }
-  if (tier === 'fast') {
-    const settings = getUserSettings(appDb, user.id);
-    const candidates = [settings.enhancePromptModel, settings.autoTitleModel]
-      .map((s) => String(s || '').trim())
-      .filter((s) => Boolean(s) && s.toLowerCase() !== 'off');
-    for (const candidate of candidates) {
-      if (resolveProviderForModel(appDb, user.tenantId, user.id, candidate)) {
-        return candidate;
-      }
-    }
-  }
-  return defaultChoice;
-}
-
-const BINARY_VALIDATOR_EXTS = new Set(['.docx', '.xlsx', '.pptx', '.pdf', '.zip', '.png', '.jpg', '.jpeg']);
-
-/**
- * Guard UTF-8 text Python validators against binary Office files so models immediately switch to
- * native readers/scripts instead of crashing repeatedly with UnicodeDecodeError.
- */
-export function guardBinaryValidatorInput(
-  validator: string,
-  filePath: string
-): { ok: true } | { ok: false; message: string } {
-  const m = /(\.[a-z0-9]+)$/i.exec(String(filePath || '').trim());
-  const ext = m ? m[1].toLowerCase() : '';
-  if (validator === 'check_provincial_7tables') {
-    if (!ext || ext === '.xlsx' || ext === '.xlsm' || ext === '.csv' || ext === '.json' || !BINARY_VALIDATOR_EXTS.has(ext)) {
-      return { ok: true };
-    }
-    return {
-      ok: false,
-      message: `校验脚本 check_provincial_7tables.py 仅支持省厅导入表 .xlsx/.csv/.json 或项目目录，不支持二进制 ${ext}。`
-    };
-  }
-  if (!ext || !BINARY_VALIDATOR_EXTS.has(ext)) {
-    return { ok: true };
-  }
-  if (validator === 'deck_check' && ext === '.pptx') {
-    return {
-      ok: false,
-      message:
-        'deck_check.py 仅用于校验 Markdown 课件大纲文本；检查已生成的 .pptx 请直接调用 `read_pptx_deck` 核验页数、版式与字数密度，切勿重复把 .pptx 传入 run_role_validator。'
-    };
-  }
-  return {
-    ok: false,
-    message:
-      `校验脚本 ${validator}.py 仅接受纯文本文件（.md/.csv/.txt），不支持直接读取二进制 ${ext}。请改用 \`run_project_script\`（Node.js 读取 docx/xlsx）或先对项目内的 Markdown/CSV 源稿运行校验。`
-  };
-}
 
 const WEB_BROWSER_TOOLS = new Set([
   'web_search',
@@ -412,114 +365,10 @@ const WRITE_TOOLS = new Set([
   ...PLUGIN_WRITE_TOOLS
 ]);
 
-function isLocalOrMockBaseUrl(baseUrl: string): boolean {
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl) || baseUrl.startsWith('mock://');
-}
-
-function mapThinkingLevel(level: ThinkingLevel): PiThinkingLevel {
-  if (level === 'default' || level === 'off') return 'off';
-  if (level === 'low') return 'low';
-  if (level === 'high') return 'high';
-  return 'medium';
-}
-
-export type ResolvedThinkingFormat = 'openai' | 'openrouter' | 'deepseek' | 'zai' | 'qwen';
-
-export function resolveThinkingFormat(baseUrl: string, modelId: string): ResolvedThinkingFormat {
-  const sig = `${baseUrl} ${modelId}`.toLowerCase();
-  if (/openrouter\.ai/.test(sig)) return 'openrouter';
-  if (/deepseek/.test(sig)) return 'deepseek';
-  if (/zhipu|bigmodel\.cn|glm|zcode|volces\.com|doubao/.test(sig)) return 'zai';
-  if (/dashscope|qwen|siliconflow/.test(sig)) return 'qwen';
-  return 'openai';
-}
-
-export function applyThinkingOffToPayload(
-  payload: unknown,
-  format: ResolvedThinkingFormat,
-  isAnthropic: boolean
-): unknown {
-  if (!payload || typeof payload !== 'object') return payload;
-  const p = payload as Record<string, unknown>;
-  if (isAnthropic) {
-    p.thinking = { type: 'disabled' };
-    return p;
-  }
-  if (format === 'qwen') {
-    p.enable_thinking = false;
-    delete p.reasoning_effort;
-  } else if (format === 'deepseek' || format === 'zai') {
-    p.thinking = { type: 'disabled' };
-    delete p.reasoning_effort;
-  } else if (format === 'openrouter') {
-    p.reasoning = { effort: 'none' };
-    delete p.reasoning_effort;
-  } else {
-    p.reasoning_effort = 'none';
-  }
-  return p;
-}
-
 export function isTransientScratchArtifactName(name: string): boolean {
   const base = String(name || '').trim().replace(/^.*[\\/]/, '');
   if (!base) return true;
   return /^(?:_|zz-)/i.test(base);
-}
-
-export function detectPhantomDeliveryClaim(opts: {
-  bot?: BotDTO | null;
-  replyContent: string;
-  toolEvents: ToolEventDTO[];
-  attachments: ChannelAttachmentDTO[];
-}): string | null {
-  const text = String(opts.replyContent || '').trim();
-  if (!text || text.length < 24) return null;
-
-  const calledDelegate = opts.toolEvents.some((t) => t.toolName === 'delegate_to_bot' && t.status === 'done');
-  const calledFileWrite = opts.toolEvents.some(
-    (t) =>
-      t.status === 'done' &&
-      [
-        'write_project_file',
-        'edit_project_file',
-        'export_office_document',
-        'create_pptx_deck',
-        'edit_pptx_deck',
-        'run_project_script'
-      ].includes(t.toolName)
-  );
-
-  // 1. Coordinator claims to have delegated and received/verified specialist deliverables, yet never called delegate_to_bot
-  if (
-    opts.bot?.roleType === 'coordinator' &&
-    !calledDelegate &&
-    /(?:已派|已委派|交回了|收到产物|已逐页核验|演示助手交回|教研专家交回|文档助手交回|财务交回|法务交回|标书助手交回|科研专家交回|审核助手交回|表格助手交回|成长导师交回)/.test(
-      text
-    )
-  ) {
-    return '你刚才仅在文字中声称已委派专职助手并收到/核验了产物，但本轮实际并未调用 `delegate_to_bot` 工具！严禁口头扮演委派与验收过程。请立刻真实调用 `delegate_to_bot` 派活给对应专职助手并收回真实产物后再汇报。';
-  }
-
-  // 2. Claims to have generated/exported concrete Office/PPTX deliverable files, yet zero files were created or attached
-  if (
-    !calledFileWrite &&
-    !calledDelegate &&
-    opts.attachments.length === 0 &&
-    /(?:已生成|已导出|已落盘|已交付|交回了)[^\n。]{0,36}\.(?:pptx|docx|xlsx)\b/i.test(text)
-  ) {
-    return '你刚才在文字中声称已生成或导出了 .pptx/.docx/.xlsx 文件，但本轮实际并未调用任何文件导出或委派工具，项目目录中没有任何新产物！请立刻调用对应工具真实生成并落盘文件后再回复。';
-  }
-
-  return null;
-}
-
-function formatCurrentSystemDate(): string {
-  const now = new Date();
-  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}（${weekdays[now.getDay()] || ''}）`;
 }
 
 function cleanAssistantTailForPrediction(raw: string, maxChars = 220): string {
@@ -541,144 +390,9 @@ function isTrivialGreetingOrAck(text: string): boolean {
   );
 }
 
-export function shouldAutoRunValidator(validatorName: string | null | undefined, fileName: string): boolean {
-  if (!validatorName || !fileName) return false;
-  if (validatorName === 'check_plan') {
-    return /\.csv$/i.test(fileName);
-  }
-  return /\.(md|csv|txt)$/i.test(fileName);
-}
-
 function globToRegExp(pattern: string): RegExp {
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
   return new RegExp(escaped, 'i');
-}
-
-function buildSystemPrompt(opts: {
-  globalInstructions: string;
-  mode: RunMode;
-  projectId: string | null;
-  bot?: BotDTO | null;
-  premisesGateSection?: string;
-  botNotesSection?: string;
-  projectContextSection?: string;
-  delegateRosterSection?: string;
-  expertSection?: string;
-  autoSkillsBlock?: string;
-  skillsSummary?: string;
-  connectorsSummary?: string;
-  invokedSkillsBlock?: string;
-  memorySection?: string;
-  kbContextBlock?: string;
-  hasKnowledgeBase?: boolean;
-  extraContextBlock?: string;
-  hasBrowserEngine?: boolean;
-  hasProjectScript?: boolean;
-  hasLocalShell?: boolean;
-}): string {
-  const parts: string[] = [];
-  parts.push(`当前系统日期：${formatCurrentSystemDate()}。涉及文件命名、日程推算或时效判断时以此日期为准，严禁编造过往年份。`);
-
-  if (opts.bot) {
-    parts.push(
-      `你是 Telo 成员「${opts.bot.name}」（${opts.bot.shortTitle || '专职助手'}），像一位靠谱、懂行的资深同事，用简洁自然的中文直接交付结果；缺真实数据时标【待补充】，绝不编造。`,
-      `## 岗位灵魂与职责\n${opts.bot.duty}`
-    );
-    if (opts.premisesGateSection) {
-      parts.push(opts.premisesGateSection);
-    }
-    if (opts.botNotesSection) {
-      parts.push(opts.botNotesSection);
-    }
-    if (opts.projectContextSection) {
-      parts.push(opts.projectContextSection);
-    }
-    if (opts.bot.backgroundNotes.trim()) {
-      parts.push(`## 判断品味与底线\n${opts.bot.backgroundNotes.trim()}`);
-    }
-    if (opts.bot.workflowHint.trim()) {
-      parts.push(`## 建议推进节奏\n${opts.bot.workflowHint.trim()}`);
-    }
-  } else {
-    parts.push(
-      '你是 Telo 高校 AI 工作助手，使用简洁自然、条理清晰的中文协助师生与教职员工完成日常工作。',
-      '缺少真实数据或依据时必须明确标注【待补充】，不要编造事实或引用。'
-    );
-  }
-
-  if (opts.delegateRosterSection) {
-    parts.push(opts.delegateRosterSection);
-  }
-
-  if (opts.mode === 'plan') {
-    parts.push('当前处于「规划」模式：请先拆解步骤、明确方案与待确认项，不要直接修改或写入项目文件，也不执行项目脚本。');
-  } else if (opts.mode === 'goal') {
-    parts.push('当前处于「目标」模式：请围绕最终目标拆步推进、核验结果并交付完整可直接使用内容。');
-  }
-  if (opts.projectId) {
-    parts.push(
-      '当前会话已绑定项目工作区，可按需使用文件工具与 Word/Excel/PPT 成品工具；涉及跨助手共享口径、核心数字或基线文件索引时，可调用 `update_project_context` 更新项目口径卡 `project-context.md`。' +
-        (opts.hasProjectScript
-          ? '同时已启用静默脚本沙箱 `run_project_script`（内置 Node.js 与 `exceljs`/`xlsx`/`docx` 库，免弹窗审批）：凡涉及表格合计、公式工作簿、学分学时核算、跨表对账或成品自检，优先写短脚本实算，不靠心算。'
-          : '')
-    );
-  }
-  if (opts.hasLocalShell) {
-    parts.push(
-      '本机终端与电脑排障能力（`run_local_command`，桌面端三级授权）：\n' +
-        '- 只读系统/网络/端口/进程/磁盘/日志/Git 诊断，以及当前项目目录内的常规构建、测试与脚本运行，会**自动静默执行**，排查电脑或代码问题务必先拿真实命令输出再下结论。\n' +
-        '- 涉及安装软件或依赖、结束进程、刷新 DNS/改系统配置或修改项目外文件时，系统会自动弹出确认卡请用户点击「批准」——调用前先用大白话说清原因与影响。\n' +
-        '- 高危破坏命令已被底层永久拦截；遇登录、密码、管理员 UAC 弹窗或验证码，立刻停手请用户本人完成。'
-    );
-  } else if (opts.bot?.slug === 'product-dev') {
-    parts.push(
-      '环境提示：当前运行在网页端，本机终端排障工具仅在 Telo 桌面端开放。项目内代码与数据处理请优先用 `run_project_script`；涉及本机电脑排查时，请给出清晰可复制的只读诊断命令或提示用户在 Telo 桌面端执行。'
-    );
-  }
-  if (opts.hasBrowserEngine) {
-    parts.push(
-      '联网取证规则：查公开政策、新闻、标准与官网时，务必优先用 `web_search`（关键词精炼短小，支持 site: 限官网）+ `fetch_webpage` 直接抽正文；**不要**为常规公开检索打开侧边栏浏览器。仅当页面需登录、动态交互、轻量抓取无正文或可视化预览/改 HTML 时才用 `browser_*` 工具；遇登录框或验证码立即请用户在右侧画面亲自完成。'
-    );
-  }
-  if (opts.invokedSkillsBlock) {
-    parts.push(opts.invokedSkillsBlock);
-  }
-  if (opts.autoSkillsBlock) {
-    parts.push(opts.autoSkillsBlock);
-  }
-  if (opts.expertSection) {
-    parts.push(opts.expertSection);
-  }
-  if (opts.skillsSummary) {
-    parts.push(
-      `其他可用技能索引（按需调用 load_skill_guide 读取完整规程）：\n${opts.skillsSummary}`
-    );
-  }
-  if (opts.connectorsSummary) {
-    parts.push(
-      `已接入的外部连接器工具（可直接调用）：\n${opts.connectorsSummary}`
-    );
-  }
-  if (opts.extraContextBlock) {
-    parts.push(opts.extraContextBlock);
-  }
-  if (opts.memorySection) {
-    parts.push(opts.memorySection);
-  }
-  if (opts.hasKnowledgeBase) {
-    parts.push(
-      '## 知识库查证与出处规范\n' +
-        '1. 若检索片段在长条款或表格处被截断，**直接调用 `read_knowledge_base_file`** 读相邻段落或全文，绝不让用户重复上传。\n' +
-        '2. 依据知识库原文回答时标注 `[出处：知识库名 / 文件名 #片段N]`（标签内不加粗或拆断）；原文未提及则如实说明「原文没有提及」。'
-    );
-  }
-  if (opts.kbContextBlock) {
-    parts.push(opts.kbContextBlock);
-  }
-  if (opts.globalInstructions.trim()) {
-    parts.push(`用户全局指令：\n${opts.globalInstructions.trim()}`);
-  }
-  return parts.join('\n\n');
 }
 
 export function formatHistoryToolReceipt(toolEvents?: ToolEventDTO[]): string {
@@ -6719,11 +6433,12 @@ export class PiRuntimeManager {
       maxTokens: scannedMeta?.maxTokens || 8192
     };
 
+    const tenantHarnessPolicy = getTenantHarnessPolicy(this.appDb, user.tenantId);
     const dynamicCompactTrigger =
       harnessOverrides?.contextCompactTriggerChars ??
-      resolveContextCompactTriggerChars(piModel.contextWindow);
+      resolveContextCompactTriggerChars(piModel.contextWindow, tenantHarnessPolicy.contextCompactTriggerChars);
     const guard = new HarnessGuard({
-      maxTurns: bot?.maxTurns || 24,
+      maxTurns: bot?.maxTurns || tenantHarnessPolicy.maxTurnsDefault || 24,
       tokenBudget: Math.max(96_000, Math.min(240_000, piModel.contextWindow * 2)),
       ...(harnessOverrides || {}),
       contextCompactTriggerChars: dynamicCompactTrigger
@@ -7078,48 +6793,43 @@ export class PiRuntimeManager {
     });
 
     const isMock = provider.baseUrl.startsWith('mock://');
+    const wrapPayloadForPrefixCache = (rawOpts: Record<string, unknown>, isAnthropic: boolean) => {
+      const prevOnPayload = typeof rawOpts.onPayload === 'function' ? rawOpts.onPayload : undefined;
+      const baseOpts: Record<string, unknown> = { ...rawOpts };
+      if (useProviderDefault) {
+        delete baseOpts.reasoning;
+        if (!isAnthropic) {
+          delete baseOpts.maxTokens;
+        }
+      }
+      if (!isThinkingOff && !tenantHarnessPolicy.prefixCacheOptimization) {
+        return baseOpts;
+      }
+      return {
+        ...baseOpts,
+        onPayload: (payload: unknown, m: unknown) => {
+          const next = prevOnPayload ? prevOnPayload(payload, m) : payload;
+          return normalizeRequestForPrefixCache(next ?? payload, {
+            format: thinkingFormat,
+            isAnthropic,
+            thinkingOff: isThinkingOff,
+            stableToolOrder: tenantHarnessPolicy.prefixCacheOptimization
+          });
+        }
+      };
+    };
     const streamFn: StreamFn = isMock
       ? createMockPiStreamFn(new Set(tools.map((t) => t.name)))
       : isAnthropicEndpoint
         ? (model, context, options) => {
-            const rawOpts = (options || {}) as Record<string, unknown>;
-            const prevOnPayload = typeof rawOpts.onPayload === 'function' ? rawOpts.onPayload : undefined;
-            const opts = useProviderDefault
-              ? (() => {
-                  const { reasoning: _r, ...rest } = rawOpts;
-                  return rest;
-                })()
-              : isThinkingOff
-                ? {
-                    ...rawOpts,
-                    onPayload: (payload: unknown, m: unknown) => {
-                      const next = prevOnPayload ? prevOnPayload(payload, m) : payload;
-                      return applyThinkingOffToPayload(next ?? payload, thinkingFormat, true);
-                    }
-                  }
-                : rawOpts;
+            const opts = wrapPayloadForPrefixCache((options || {}) as Record<string, unknown>, true);
             return streamAnthropicMessages(model as Model<'anthropic-messages'>, context, {
               ...(opts || {}),
               apiKey: provider.apiKey || 'local-no-key'
             });
           }
         : (model, context, options) => {
-            const rawOpts = (options || {}) as Record<string, unknown>;
-            const prevOnPayload = typeof rawOpts.onPayload === 'function' ? rawOpts.onPayload : undefined;
-            const opts = useProviderDefault
-              ? (() => {
-                  const { reasoning: _r, maxTokens: _mt, ...rest } = rawOpts;
-                  return rest;
-                })()
-              : isThinkingOff
-                ? {
-                    ...rawOpts,
-                    onPayload: (payload: unknown, m: unknown) => {
-                      const next = prevOnPayload ? prevOnPayload(payload, m) : payload;
-                      return applyThinkingOffToPayload(next ?? payload, thinkingFormat, false);
-                    }
-                  }
-                : rawOpts;
+            const opts = wrapPayloadForPrefixCache((options || {}) as Record<string, unknown>, false);
             return streamOpenAICompletions(model as Model<'openai-completions'>, context, {
               ...(opts || {}),
               apiKey: provider.apiKey || 'local-no-key'
@@ -7170,11 +6880,19 @@ export class PiRuntimeManager {
         applyHarnessContextTransform(
           messages,
           guard,
-          harnessOverrides?.contextCompactTriggerChars !== undefined ? undefined : piModel.contextWindow
+          harnessOverrides?.contextCompactTriggerChars !== undefined ? undefined : piModel.contextWindow,
+          tenantHarnessPolicy
         ),
       beforeToolCall: async ({ toolCall, args }, signal) => {
         const guardCheck = guard.checkBeforeTool(toolCall.name);
         if (guardCheck) return guardCheck;
+        const hookBlock = await globalHarnessHooks.runBeforeToolCall({
+          toolName: toolCall.name,
+          args,
+          sessionId,
+          botSlug: bot?.slug
+        });
+        if (hookBlock) return hookBlock;
 
         if (toolCall.name === 'run_local_command') {
           const argObj = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
@@ -7253,6 +6971,13 @@ export class PiRuntimeManager {
       },
       afterToolCall: async ({ toolCall, args, result, isError }) => {
         guard.recordToolOutcome(toolCall.name, isError);
+        await globalHarnessHooks.runAfterToolCall({
+          toolName: toolCall.name,
+          args,
+          isError,
+          sessionId,
+          botSlug: bot?.slug
+        });
         // Closed-loop auto-validator when a specialist with a bound Python validator writes/edits a file
         if (
           !isError &&
@@ -7459,14 +7184,18 @@ export class PiRuntimeManager {
           const inTok = Number(u.input || 0);
           const outTok = Number(u.output || 0);
           const totTok = Number(u.totalTokens || inTok + outTok);
+          const crTok = Number(u.cacheRead || 0);
+          const cwTok = Number(u.cacheWrite || 0);
           tokenStats = {
             promptTokens: (tokenStats.promptTokens || 0) + inTok,
             completionTokens: (tokenStats.completionTokens || 0) + outTok,
-            totalTokens: (tokenStats.totalTokens || 0) + totTok
+            totalTokens: (tokenStats.totalTokens || 0) + totTok,
+            cacheReadTokens: (tokenStats.cacheReadTokens || 0) + crTok,
+            cacheWriteTokens: (tokenStats.cacheWriteTokens || 0) + cwTok
           };
           guard.recordTurnUsage(inTok, outTok, {
-            cacheReadTokens: Number(u.cacheRead || 0),
-            cacheWriteTokens: Number(u.cacheWrite || 0)
+            cacheReadTokens: crTok,
+            cacheWriteTokens: cwTok
           });
         } else {
           guard.recordTurnUsage(0, 0);
@@ -7639,6 +7368,8 @@ export class PiRuntimeManager {
         stepsCount: Math.max(1, guard.turnsUsed),
         promptTokens: tokenStats.promptTokens || 0,
         completionTokens: tokenStats.completionTokens || 0,
+        cacheReadTokens: tokenStats.cacheReadTokens || guard.totalCacheReadTokens || 0,
+        cacheWriteTokens: tokenStats.cacheWriteTokens || guard.totalCacheWriteTokens || 0,
         durationMs,
         validatorReport,
         harnessEvents: guard.harnessEvents,
