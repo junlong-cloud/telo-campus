@@ -43,7 +43,6 @@ export interface TaskCategorySpec {
   defaultSkillSlug: string;
   defaultSkillLabel: string;
   placeholder: string;
-  blankTemplate: string;
   officeExamples?: OfficeExampleItem[];
   creationTemplates?: CreationTemplateCard[];
 }
@@ -56,7 +55,6 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     defaultSkillSlug: 'docx',
     defaultSkillLabel: 'Word 文档',
     placeholder: '今天帮你写点什么？输入 @ 召唤助手，/ 调用技能与指令',
-    blankTemplate: '文档主题：\n主要内容或要点：',
     officeExamples: [
       {
         id: 'doc-weekly',
@@ -95,7 +93,6 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     defaultSkillSlug: 'data-analysis-sop',
     defaultSkillLabel: '数据分析',
     placeholder: '上传表格或说出要统计核对的内容，自动脚本实算并出表…',
-    blankTemplate: '数据文件：（点左下角上传表格）\n想统计或核对什么：',
     officeExamples: [
       {
         id: 'data-credit-check',
@@ -134,7 +131,6 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     defaultSkillSlug: 'code-engineering',
     defaultSkillLabel: '代码开发',
     placeholder: '描述要写的小工具、网页或遇到的代码报错…',
-    blankTemplate: '想实现什么功能：\n补充说明或报错：',
     officeExamples: [
       {
         id: 'code-batch-script',
@@ -173,7 +169,6 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     defaultSkillSlug: 'courseware-design',
     defaultSkillLabel: '动画微课',
     placeholder: '告诉我要做什么课程的微课、讲哪个知识点，或点下方模板直接开始…',
-    blankTemplate: '课程名：\n知识点：\n时长：（如 5 分钟）',
     creationTemplates: [
       {
         id: 'mc-troubleshoot',
@@ -256,7 +251,6 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     defaultSkillSlug: 'frontend-design',
     defaultSkillLabel: '动态课件',
     placeholder: '说出要动态演示的课程和主题，AI 自动设计交互效果与随堂互动…',
-    blankTemplate: '课程名：\n演示主题：',
     creationTemplates: [
       {
         id: 'cw-slider-sim',
@@ -339,7 +333,6 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     defaultSkillSlug: 'pptx',
     defaultSkillLabel: '制作 PPT',
     placeholder: '说出汇报或授课主题，先确认逐页大纲，再导出可编辑 PPT…',
-    blankTemplate: '主题：\n汇报/授课对象：\n大概页数：（如 12 页）',
     creationTemplates: [
       {
         id: 'ppt-project-report',

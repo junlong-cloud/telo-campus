@@ -82,7 +82,6 @@ interface ComposerProps {
   centered?: boolean;
   mountedSkill?: { slug: string; label: string } | null;
   onClearMountedSkill?: () => void;
-  onInsertStructuredTemplate?: () => void;
   projects?: ProjectDTO[];
   projectGroups?: ProjectGroupDTO[];
   selectedProjectId?: string | null;
@@ -141,7 +140,6 @@ export const Composer: React.FC<ComposerProps> = ({
   centered = false,
   mountedSkill = null,
   onClearMountedSkill,
-  onInsertStructuredTemplate,
   projects = [],
   projectGroups = [],
   selectedProjectId = null,
@@ -704,16 +702,6 @@ export const Composer: React.FC<ComposerProps> = ({
                     </button>
                   )}
                 </span>
-              )}
-              {mountedSkill && onInsertStructuredTemplate && !value.trim() && (
-                <button
-                  type="button"
-                  className="composer-template-fill-btn"
-                  onClick={onInsertStructuredTemplate}
-                  title="在输入框填入该技能的结构化填空模板"
-                >
-                  填入结构化模板
-                </button>
               )}
               {activeExpert && expertColors && (
                 <span

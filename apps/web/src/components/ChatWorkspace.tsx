@@ -830,14 +830,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       centered={centered}
       mountedSkill={mountedSkill}
       onClearMountedSkill={() => setMountedSkill(null)}
-      onInsertStructuredTemplate={
-        mountedSkill
-          ? () => {
-              onComposerTextChange(activeTaskCategory.blankTemplate);
-              setLocalFocusTick((n) => n + 1);
-            }
-          : undefined
-      }
       placeholder={centered ? activeTaskCategory.placeholder : undefined}
       projects={projects}
       projectGroups={projectGroups}
