@@ -496,9 +496,12 @@ export const TaskLauncherHome: React.FC<TaskLauncherHomeProps> = ({
     <div className="task-launcher-home" data-testid="task-launcher-home">
       <div className="task-launcher-stage">
         <div className="task-launcher-inner">
-          <h1 className="task-launcher-title">{greetingTitle}</h1>
+          <div className="task-launcher-hero">
+            <TeloLogo size={46} motion="interactive" follow="page" seed="chat-home" />
+            <h1 className="task-launcher-title">{greetingTitle}</h1>
+          </div>
 
-          {/* WorkBuddy top row: category pills left-aligned + Telo mascot peeking on top-right of composer */}
+          {/* WorkBuddy-style category pills aligned flush above the centered composer */}
           <div className="task-cat-row">
             <div className="task-cat-bar" role="tablist" aria-label="任务类型">
               {officeCategories.map((cat) => (
@@ -526,10 +529,6 @@ export const TaskLauncherHome: React.FC<TaskLauncherHomeProps> = ({
                   <span>{cat.label}</span>
                 </button>
               ))}
-            </div>
-
-            <div className="task-launcher-mascot" aria-hidden="true">
-              <TeloLogo size={48} motion="interactive" follow="page" seed="chat-home" />
             </div>
           </div>
 
