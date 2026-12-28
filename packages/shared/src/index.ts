@@ -18,6 +18,7 @@ export interface HealthResponse {
   brand?: string;
   edition?: 'campus' | 'personal';
   dbDriver?: 'mysql' | 'sqlite';
+  dbMode?: CampusDbMode;
   mysqlReady?: boolean;
   version: string;
   piEngine: string;

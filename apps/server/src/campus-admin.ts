@@ -8,26 +8,7 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { requireAdmin } from './admin.js';
-import {
-  deleteCampusResourceGrantRecord,
-  deleteDepartmentRecord,
-  deleteMajorRecord,
-  deleteOrgMemberRecord,
-  deleteTokenQuotaPolicyRecord,
-  listAiAuditLogs,
-  listCampusResourceGrants,
-  listDepartments,
-  listMajors,
-  listOrgMembers,
-  listTokenQuotaPolicies,
-  listTokenUsageLedger,
-  recordAiAuditLog,
-  upsertCampusResourceGrant,
-  upsertDepartment,
-  upsertMajor,
-  upsertOrgMember,
-  upsertTokenQuotaPolicy
-} from './campus-org.js';
+import { recordAiAuditLog } from './campus-org.js';
 import type { CampusTaskService } from './campus-tasks.js';
 import {
   getHarnessObservabilitySummary,
@@ -39,7 +20,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   const router = Router();
   router.use('/admin/campus', requireAdmin);
 
-  router.get('/admin/campus/overview', (req: AuthedRequest, res) => {
+  router.get('/admin/campus/overview', async (req: AuthedRequest, res) => {
     const tenantId = req.authUser!.tenantId;
     const now = new Date();
     const d30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -72,7 +53,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       )
       .get(tenantId, d30) as { tokens?: number; cost?: number } | undefined;
 
-    const policies = listTokenQuotaPolicies(appDb, tenantId);
+    const policies = await appDb.campusStore.listQuotaPolicies(tenantId);
     const quotaAlertCount = policies.filter(
       (p) => p.enabled && p.tokenLimit > 0 && (p.usedTokens || 0) >= p.tokenLimit * p.warnRatio
     ).length;
@@ -147,6 +128,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
 
     const payload: CampusAdminOverviewResponse = {
       dbDriver: appDb.dbDriver,
+      dbMode: appDb.dbMode,
       mysqlReady: Boolean(appDb.mysqlPool?.ready),
       kpis: {
         totalDepartments,
@@ -177,22 +159,25 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
             ? Math.round((Number(m.ok_count ?? 0) / Number(m.run_count)) * 1000) / 10
             : 100
       })),
-      recentAudits: listAiAuditLogs(appDb, tenantId, { limit: 25 })
+      recentAudits: await appDb.campusStore.listAuditLogs(tenantId, { limit: 25 })
     };
 
     res.json(payload);
   });
 
   // Org hierarchy management
-  router.get('/admin/campus/org/departments', (req: AuthedRequest, res) => {
-    res.json({ departments: listDepartments(appDb, req.authUser!.tenantId) });
+  router.get('/admin/campus/org/departments', async (req: AuthedRequest, res) => {
+    try {
+      res.json({ departments: await appDb.campusStore.listDepartments(req.authUser!.tenantId) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取院系列表失败' });
+    }
   });
 
-  router.post('/admin/campus/org/departments', (req: AuthedRequest, res) => {
+  router.post('/admin/campus/org/departments', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     try {
-      const dept = upsertDepartment(
-        appDb,
+      const dept = await appDb.campusStore.upsertDepartment(
         admin.tenantId,
         (req.body || {}) as { code: string; name: string; sortOrder?: number }
       );
@@ -211,7 +196,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
     }
   });
 
-  router.delete('/admin/campus/org/departments/:id', (req: AuthedRequest, res) => {
+  router.delete('/admin/campus/org/departments/:id', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     const deptId = req.params.id;
     const dept = appDb.db
@@ -247,30 +232,37 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       return;
     }
 
-    deleteDepartmentRecord(appDb, admin.tenantId, deptId);
-    recordAiAuditLog(appDb, {
-      tenantId: admin.tenantId,
-      userId: admin.id,
-      deptId: dept.id,
-      actorName: admin.displayName,
-      action: 'org_dept_delete',
-      targetType: 'org_department',
-      targetId: dept.id,
-      summary: `删除院系：${dept.name}（${dept.code}）`
-    });
-    res.json({ ok: true });
+    try {
+      await appDb.campusStore.deleteDepartment(admin.tenantId, deptId);
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        deptId: dept.id,
+        actorName: admin.displayName,
+        action: 'org_dept_delete',
+        targetType: 'org_department',
+        targetId: dept.id,
+        summary: `删除院系：${dept.name}（${dept.code}）`
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '删除院系失败' });
+    }
   });
 
-  router.get('/admin/campus/org/majors', (req: AuthedRequest, res) => {
-    const deptId = typeof req.query.deptId === 'string' ? req.query.deptId : undefined;
-    res.json({ majors: listMajors(appDb, req.authUser!.tenantId, deptId) });
+  router.get('/admin/campus/org/majors', async (req: AuthedRequest, res) => {
+    try {
+      const deptId = typeof req.query.deptId === 'string' ? req.query.deptId : undefined;
+      res.json({ majors: await appDb.campusStore.listMajors(req.authUser!.tenantId, deptId) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取专业列表失败' });
+    }
   });
 
-  router.post('/admin/campus/org/majors', (req: AuthedRequest, res) => {
+  router.post('/admin/campus/org/majors', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     try {
-      const major = upsertMajor(
-        appDb,
+      const major = await appDb.campusStore.upsertMajor(
         admin.tenantId,
         (req.body || {}) as { deptId: string; code: string; name: string; degreeLevel?: string }
       );
@@ -291,7 +283,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
     }
   });
 
-  router.delete('/admin/campus/org/majors/:id', (req: AuthedRequest, res) => {
+  router.delete('/admin/campus/org/majors/:id', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     const majorId = req.params.id;
     const major = appDb.db
@@ -321,35 +313,42 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       return;
     }
 
-    deleteMajorRecord(appDb, admin.tenantId, majorId);
-    recordAiAuditLog(appDb, {
-      tenantId: admin.tenantId,
-      userId: admin.id,
-      deptId: major.dept_id,
-      majorId: major.id,
-      actorName: admin.displayName,
-      action: 'org_major_delete',
-      targetType: 'org_major',
-      targetId: major.id,
-      summary: `删除专业：${major.name}（${major.code} · ${major.degree_level}）`
-    });
-    res.json({ ok: true });
+    try {
+      await appDb.campusStore.deleteMajor(admin.tenantId, majorId);
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        deptId: major.dept_id,
+        majorId: major.id,
+        actorName: admin.displayName,
+        action: 'org_major_delete',
+        targetType: 'org_major',
+        targetId: major.id,
+        summary: `删除专业：${major.name}（${major.code} · ${major.degree_level}）`
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '删除专业失败' });
+    }
   });
 
-  router.get('/admin/campus/org/members', (req: AuthedRequest, res) => {
-    res.json({
-      members: listOrgMembers(appDb, req.authUser!.tenantId, {
-        deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
-        majorId: typeof req.query.majorId === 'string' ? req.query.majorId : undefined
-      })
-    });
+  router.get('/admin/campus/org/members', async (req: AuthedRequest, res) => {
+    try {
+      res.json({
+        members: await appDb.campusStore.listOrgMembers(req.authUser!.tenantId, {
+          deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+          majorId: typeof req.query.majorId === 'string' ? req.query.majorId : undefined
+        })
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取组织成员失败' });
+    }
   });
 
-  router.post('/admin/campus/org/members', (req: AuthedRequest, res) => {
+  router.post('/admin/campus/org/members', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     try {
-      const member = upsertOrgMember(
-        appDb,
+      const member = await appDb.campusStore.upsertOrgMember(
         admin.tenantId,
         (req.body || {}) as { userId: string; deptId?: string | null; majorId?: string | null; orgRole?: string }
       );
@@ -382,7 +381,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
     }
   });
 
-  router.delete('/admin/campus/org/members/:id', (req: AuthedRequest, res) => {
+  router.delete('/admin/campus/org/members/:id', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     const memberId = req.params.id;
     const member = appDb.db
@@ -409,40 +408,47 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       res.status(404).json({ error: '未找到该成员归属记录' });
       return;
     }
-    deleteOrgMemberRecord(appDb, admin.tenantId, memberId);
-    const memberLabel = member.display_name
-      ? `${member.display_name}（${member.username || member.user_id}）`
-      : member.user_id;
-    recordAiAuditLog(appDb, {
-      tenantId: admin.tenantId,
-      userId: admin.id,
-      deptId: member.dept_id ?? null,
-      majorId: member.major_id ?? null,
-      actorName: admin.displayName,
-      action: 'org_member_delete',
-      targetType: 'org_member',
-      targetId: member.id,
-      summary: `移除成员组织归属：${memberLabel}（角色 ${member.org_role}，院系 ${member.dept_id || '未指定'}，专业 ${member.major_id || '未指定'}）`,
-      meta: {
-        memberUserId: member.user_id,
+    try {
+      await appDb.campusStore.deleteOrgMember(admin.tenantId, memberId);
+      const memberLabel = member.display_name
+        ? `${member.display_name}（${member.username || member.user_id}）`
+        : member.user_id;
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
         deptId: member.dept_id ?? null,
         majorId: member.major_id ?? null,
-        orgRole: member.org_role
-      }
-    });
-    res.json({ ok: true });
+        actorName: admin.displayName,
+        action: 'org_member_delete',
+        targetType: 'org_member',
+        targetId: member.id,
+        summary: `移除成员组织归属：${memberLabel}（角色 ${member.org_role}，院系 ${member.dept_id || '未指定'}，专业 ${member.major_id || '未指定'}）`,
+        meta: {
+          memberUserId: member.user_id,
+          deptId: member.dept_id ?? null,
+          majorId: member.major_id ?? null,
+          orgRole: member.org_role
+        }
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '移除成员归属失败' });
+    }
   });
 
   // Token quota policies & consumption ledger
-  router.get('/admin/campus/quotas', (req: AuthedRequest, res) => {
-    res.json({ policies: listTokenQuotaPolicies(appDb, req.authUser!.tenantId) });
+  router.get('/admin/campus/quotas', async (req: AuthedRequest, res) => {
+    try {
+      res.json({ policies: await appDb.campusStore.listQuotaPolicies(req.authUser!.tenantId) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取额度策略失败' });
+    }
   });
 
-  router.put('/admin/campus/quotas', (req: AuthedRequest, res) => {
+  router.put('/admin/campus/quotas', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     try {
-      const policy = upsertTokenQuotaPolicy(
-        appDb,
+      const policy = await appDb.campusStore.upsertQuotaPolicy(
         admin.tenantId,
         admin.displayName,
         (req.body || {}) as UpsertTokenQuotaPolicyRequest
@@ -462,7 +468,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
     }
   });
 
-  router.delete('/admin/campus/quotas/:id', (req: AuthedRequest, res) => {
+  router.delete('/admin/campus/quotas/:id', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     const policyId = req.params.id;
     const policy = appDb.db
@@ -476,40 +482,51 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       res.status(404).json({ error: '未找到该额度策略' });
       return;
     }
-    deleteTokenQuotaPolicyRecord(appDb, admin.tenantId, policyId);
-    recordAiAuditLog(appDb, {
-      tenantId: admin.tenantId,
-      userId: admin.id,
-      actorName: admin.displayName,
-      action: 'quota_policy_delete',
-      targetType: 'token_quota',
-      targetId: policy.id,
-      summary: `删除额度策略：${policy.scope_type}/${policy.scope_id}（${policy.period} 上限 ${Number(policy.token_limit ?? 0).toLocaleString()} Tokens）`
-    });
-    res.json({ ok: true });
+    try {
+      await appDb.campusStore.deleteQuotaPolicy(admin.tenantId, policyId);
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        actorName: admin.displayName,
+        action: 'quota_policy_delete',
+        targetType: 'token_quota',
+        targetId: policy.id,
+        summary: `删除额度策略：${policy.scope_type}/${policy.scope_id}（${policy.period} 上限 ${Number(policy.token_limit ?? 0).toLocaleString()} Tokens）`
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '删除额度策略失败' });
+    }
   });
 
-  router.get('/admin/campus/ledger', (req: AuthedRequest, res) => {
-    const rawLimit = Number(req.query.limit ?? 80);
-    const items = listTokenUsageLedger(appDb, req.authUser!.tenantId, {
-      deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
-      userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-      limit: Number.isFinite(rawLimit) ? rawLimit : 80
-    });
-    res.json({ ledger: items });
+  router.get('/admin/campus/ledger', async (req: AuthedRequest, res) => {
+    try {
+      const rawLimit = Number(req.query.limit ?? 80);
+      const items = await appDb.campusStore.listTokenUsageLedger(req.authUser!.tenantId, {
+        deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+        userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 80
+      });
+      res.json({ ledger: items });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取用量账本失败' });
+    }
   });
 
   // Unified campus resource distribution
-  router.get('/admin/campus/resources/distribute', (req: AuthedRequest, res) => {
-    const rt = typeof req.query.resourceType === 'string' ? (req.query.resourceType as CampusResourceType) : undefined;
-    res.json({ grants: listCampusResourceGrants(appDb, req.authUser!.tenantId, rt) });
+  router.get('/admin/campus/resources/distribute', async (req: AuthedRequest, res) => {
+    try {
+      const rt = typeof req.query.resourceType === 'string' ? (req.query.resourceType as CampusResourceType) : undefined;
+      res.json({ grants: await appDb.campusStore.listResourceGrants(req.authUser!.tenantId, rt) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取资源分发配置失败' });
+    }
   });
 
-  router.post('/admin/campus/resources/distribute', (req: AuthedRequest, res) => {
+  router.post('/admin/campus/resources/distribute', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     try {
-      const grant = upsertCampusResourceGrant(
-        appDb,
+      const grant = await appDb.campusStore.upsertResourceGrant(
         admin.tenantId,
         admin.displayName,
         (req.body || {}) as UpsertCampusResourceGrantRequest
@@ -529,7 +546,7 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
     }
   });
 
-  router.delete('/admin/campus/resources/distribute/:id', (req: AuthedRequest, res) => {
+  router.delete('/admin/campus/resources/distribute/:id', async (req: AuthedRequest, res) => {
     const admin = req.authUser!;
     const grantId = req.params.id;
     const grant = appDb.db
@@ -550,27 +567,35 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       res.status(404).json({ error: '未找到该资产分发授权' });
       return;
     }
-    deleteCampusResourceGrantRecord(appDb, admin.tenantId, grantId);
-    recordAiAuditLog(appDb, {
-      tenantId: admin.tenantId,
-      userId: admin.id,
-      actorName: admin.displayName,
-      action: 'resource_distribute_delete',
-      targetType: grant.resource_type,
-      targetId: grant.resource_id,
-      summary: `撤销资产分发：${grant.resource_type}「${grant.resource_name}」（${grant.scope_type}/${grant.scope_id}）`
-    });
-    res.json({ ok: true });
+    try {
+      await appDb.campusStore.deleteResourceGrant(admin.tenantId, grantId);
+      recordAiAuditLog(appDb, {
+        tenantId: admin.tenantId,
+        userId: admin.id,
+        actorName: admin.displayName,
+        action: 'resource_distribute_delete',
+        targetType: grant.resource_type,
+        targetId: grant.resource_id,
+        summary: `撤销资产分发：${grant.resource_type}「${grant.resource_name}」（${grant.scope_type}/${grant.scope_id}）`
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '撤销资产分发失败' });
+    }
   });
 
-  // MySQL pool health, mirror queue metrics & optional SQLite <-> MySQL reconciliation self-check
+  // MySQL pool health, primary bootstrap state, mirror queue metrics & optional SQLite <-> MySQL reconciliation
   router.get('/admin/campus/db-health', async (req: AuthedRequest, res) => {
     const doReconcile = req.query.reconcile === '1' || req.query.reconcile === 'true';
     const doRepair = req.query.repair === '1' || req.query.repair === 'true';
     const mysqlHealth = appDb.mysqlPool ? appDb.mysqlPool.getHealthSnapshot() : null;
+    const primaryBootstrap = appDb.getPrimaryBootstrapReport();
     if (!doReconcile || !appDb.mysqlRepo || !appDb.mysqlPool?.ready) {
       res.json({
         dbDriver: appDb.dbDriver,
+        dbMode: appDb.dbMode,
+        primaryAuthoritative: Boolean(appDb.campusStore.isMysqlPrimaryActive()),
+        primaryBootstrap,
         mysql: mysqlHealth,
         reconciliation: null
       });
@@ -583,12 +608,18 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
       });
       res.json({
         dbDriver: appDb.dbDriver,
+        dbMode: appDb.dbMode,
+        primaryAuthoritative: Boolean(appDb.campusStore.isMysqlPrimaryActive()),
+        primaryBootstrap,
         mysql: appDb.mysqlPool.getHealthSnapshot(),
         reconciliation
       });
     } catch (err) {
       res.status(500).json({
         dbDriver: appDb.dbDriver,
+        dbMode: appDb.dbMode,
+        primaryAuthoritative: Boolean(appDb.campusStore.isMysqlPrimaryActive()),
+        primaryBootstrap,
         mysql: appDb.mysqlPool.getHealthSnapshot(),
         error: err instanceof Error ? err.message : '数据对账检查失败'
       });
@@ -596,14 +627,18 @@ export function createCampusAdminRouter(appDb: AppDatabase, taskService: CampusT
   });
 
   // AI audit & campus-wide task monitoring
-  router.get('/admin/campus/audit', (req: AuthedRequest, res) => {
-    const rawLimit = Number(req.query.limit ?? 100);
-    const audits = listAiAuditLogs(appDb, req.authUser!.tenantId, {
-      action: typeof req.query.action === 'string' ? req.query.action : undefined,
-      deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
-      limit: Number.isFinite(rawLimit) ? rawLimit : 100
-    });
-    res.json({ audits });
+  router.get('/admin/campus/audit', async (req: AuthedRequest, res) => {
+    try {
+      const rawLimit = Number(req.query.limit ?? 100);
+      const audits = await appDb.campusStore.listAuditLogs(req.authUser!.tenantId, {
+        action: typeof req.query.action === 'string' ? req.query.action : undefined,
+        deptId: typeof req.query.deptId === 'string' ? req.query.deptId : undefined,
+        limit: Number.isFinite(rawLimit) ? rawLimit : 100
+      });
+      res.json({ audits });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取审计日志失败' });
+    }
   });
 
   router.get('/admin/campus/tasks', (req: AuthedRequest, res) => {

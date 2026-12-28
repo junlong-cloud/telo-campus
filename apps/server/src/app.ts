@@ -196,6 +196,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
       brand: 'Telo',
       edition: 'campus',
       dbDriver: appDb.dbDriver,
+      dbMode: appDb.dbMode,
       mysqlReady: Boolean(appDb.mysqlPool?.ready),
       version: '0.19.0',
       piEngine: '@earendil-works/pi-agent-core@1.8.0',

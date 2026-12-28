@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { UserSettingsDTO } from '@teachcub/shared';
+import type { CampusDbMode, UserSettingsDTO } from '@teachcub/shared';
 import { hashPassword, newId, SecretBox, verifyPassword } from './crypto.js';
 import {
   createMysqlAdapter,
@@ -15,6 +15,13 @@ import {
   createCampusMysqlRepository,
   type CampusMysqlRepository
 } from './db/campus-mysql-repo.js';
+import {
+  createCampusDataStore,
+  hydrateSqliteCacheFromMysqlPrimary,
+  type CampusDataStore,
+  type MysqlPrimaryBootstrapReport
+} from './db/campus-store.js';
+import { resolveDbMode } from './db/storage-mode.js';
 
 export const DEFAULT_TENANT_ID = 'tenant-default';
 
@@ -48,8 +55,11 @@ export const DEFAULT_USER_SETTINGS: UserSettingsDTO = {
 export interface AppDatabase {
   db: DatabaseSync;
   dbDriver: CampusDbDriver;
+  dbMode: CampusDbMode;
   mysqlPool: CampusMysqlPool | null;
   mysqlRepo: CampusMysqlRepository | null;
+  campusStore: CampusDataStore;
+  getPrimaryBootstrapReport(): MysqlPrimaryBootstrapReport | null;
   repoRoot: string;
   dataDir: string;
   uploadsDir: string;
@@ -1641,6 +1651,7 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
   }
 
   const dbDriver = resolveDbDriver();
+  const dbMode = resolveDbMode(dbDriver);
   const isProdOrMysql =
     dbDriver === 'mysql' || String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
 
@@ -1693,11 +1704,16 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
 
   const mysqlPool = dbDriver === 'mysql' ? createMysqlAdapter(repoRoot) : null;
   const mysqlRepo = mysqlPool ? createCampusMysqlRepository(mysqlPool) : null;
+  let primaryBootstrapReport: MysqlPrimaryBootstrapReport | null = null;
   if (mysqlPool) {
     void mysqlPool
       .ensureSchema()
-      .then(() => {
-        mirrorInitialTenantsAndUsersToMysql(db, mysqlPool);
+      .then(async () => {
+        if (dbMode === 'mysql-primary') {
+          primaryBootstrapReport = await hydrateSqliteCacheFromMysqlPrimary(db, mysqlPool);
+        } else {
+          mirrorInitialTenantsAndUsersToMysql(db, mysqlPool);
+        }
         mysqlPool.startHealthMonitor();
         void mysqlPool.flushMirrorQueue(3_000);
       })
@@ -1721,11 +1737,20 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
     }
   };
 
+  const campusStore = createCampusDataStore(() => appDb, {
+    mode: dbMode,
+    mysqlPool,
+    mysqlRepo
+  });
+
   const appDb: AppDatabase = {
     db,
     dbDriver,
+    dbMode,
     mysqlPool,
     mysqlRepo,
+    campusStore,
+    getPrimaryBootstrapReport: () => primaryBootstrapReport,
     repoRoot,
     dataDir,
     uploadsDir,
