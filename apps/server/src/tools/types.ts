@@ -14,7 +14,7 @@ import type {
 } from '@teachcub/shared';
 import type { BrowserEngineManager } from '../browser-engine.js';
 import type { AppDatabase } from '../db.js';
-import type { HarnessGuard } from '../harness/index.js';
+import type { HarnessGuard, SessionToolSpillStore } from '../harness/index.js';
 import type { SessionRunOutcome, SessionRunParams, SseEmitFn } from '../pi-runtime.js';
 
 export interface PendingClarityEntry {
@@ -46,6 +46,7 @@ export interface WorkspaceToolContext {
   attachments: ChannelAttachmentDTO[];
   turnAttachmentContext?: string;
   guard: HarnessGuard;
+  spillStore?: SessionToolSpillStore | null;
   getAssistantTextLength?: () => number;
   parentGetAssistantTextLength?: () => number;
   onClarityResolvedTextNote?: (note: string) => void;

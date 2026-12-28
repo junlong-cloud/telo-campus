@@ -7,13 +7,94 @@ import {
   resolveContextCompactTriggerChars,
   type HarnessGuard
 } from './guard.js';
+import type { SessionToolSpillStore } from './tool-spill.js';
 
 // ============================================================================
-// DSH-Inspired Context Manager:
-// 1) Pre-compaction Tool-Result Pruning (`pruneVerboseToolResults`)
-// 2) Strict Tool-Call / Tool-Result Pairing Guard (`findBalancedCompactionSplit`)
-// 3) Phase-Boundary & Hard-Threshold Compaction + High-Watermark Convergence
+// DSH + v0.20.1 Context Manager:
+// 1) Ephemeral Per-Turn Dynamic Context Injection (`injectEphemeralTurnContext`)
+//    -> keeps `systemPrompt` & older turns byte-identical for KV prefix cache
+// 2) Spill-Backed Tool-Result Pruning (`pruneVerboseToolResults`)
+// 3) Strict Tool-Call / Tool-Result Pairing Guard (`findBalancedCompactionSplit`)
+// 4) Phase-Boundary & Hard-Threshold Compaction + High-Watermark Convergence
 // ============================================================================
+
+export const EPHEMERAL_TURN_CONTEXT_MARKER = '<!-- TELO_EPHEMERAL_TURN_CONTEXT -->';
+
+export interface HarnessContextTransformOptions {
+  dynamicTurnContext?: string;
+  spillStore?: SessionToolSpillStore | null;
+}
+
+/**
+ * Attaches per-turn volatile context (KB snippets, personal memory, auto-triggered skills,
+ * bot notes, project context card, attachment passthrough) onto the latest `user` message
+ * ONLY inside the transient LLM request array — never saved to DB, never mutating `systemPrompt`
+ * or older turns, and preserving strict alternating user/assistant roles for DeepSeek & Anthropic.
+ */
+export function injectEphemeralTurnContext(
+  messages: AgentMessage[],
+  dynamicContext?: string
+): AgentMessage[] {
+  const clean = String(dynamicContext || '').trim();
+  if (!clean) return messages;
+  // Idempotent: if already injected in this transient array, do not duplicate
+  if (messages.some((m) => extractMessagePlainText(m).includes(EPHEMERAL_TURN_CONTEXT_MARKER))) {
+    return messages;
+  }
+
+  const ephemeralHeader = `${EPHEMERAL_TURN_CONTEXT_MARKER}\n【本轮参考背景（临时挂载，不写入长期历史；以下为本轮自动召回的知识库、记忆与上下文，请结合下方最新提问参考使用）】\n\n${clean}\n\n---\n\n`;
+
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if ((messages[i] as { role?: string })?.role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  if (lastUserIdx < 0) {
+    const ephemeralMsg: AgentMessage = {
+      role: 'user',
+      content: ephemeralHeader.trimEnd(),
+      timestamp: 0
+    };
+    const leadSys =
+      messages.length > 0 && (messages[0] as { role?: string })?.role === 'system'
+        ? [messages[0]!]
+        : [];
+    const rest = leadSys.length ? messages.slice(1) : messages;
+    return [...leadSys, ephemeralMsg, ...rest];
+  }
+
+  const target = messages[lastUserIdx]!;
+  const rawContent = (target as { content?: unknown }).content;
+  let nextContent: unknown;
+  if (typeof rawContent === 'string') {
+    nextContent = `${ephemeralHeader}${rawContent}`;
+  } else if (Array.isArray(rawContent)) {
+    const hasNonText = rawContent.some(
+      (b) => !b || typeof b !== 'object' || (b as { type?: string }).type !== 'text'
+    );
+    if (!hasNonText) {
+      // Collapse pure-text user content to a single string so OpenAI/DeepSeek gateways
+      // always receive a clean string `content` rather than multi-part text arrays.
+      const combined = rawContent
+        .map((b) => String((b as { text?: unknown }).text || ''))
+        .join('\n');
+      nextContent = `${ephemeralHeader}${combined}`;
+    } else {
+      nextContent = [{ type: 'text', text: ephemeralHeader }, ...rawContent];
+    }
+  } else {
+    nextContent = ephemeralHeader;
+  }
+
+  const next = [...messages];
+  next[lastUserIdx] = {
+    ...target,
+    content: nextContent
+  } as AgentMessage;
+  return next;
+}
 
 export interface ToolPruneOutcome {
   messages: AgentMessage[];
@@ -78,7 +159,7 @@ function getToolResultCallId(msg: AgentMessage): string | null {
  */
 export function pruneVerboseToolResults(
   messages: AgentMessage[],
-  opts?: { keepRecentToolResults?: number; maxChars?: number }
+  opts?: { keepRecentToolResults?: number; maxChars?: number; spillStore?: SessionToolSpillStore | null }
 ): ToolPruneOutcome {
   const keepRecent = Math.max(1, opts?.keepRecentToolResults ?? DEFAULT_HARNESS_POLICY.toolPruneKeepRecent);
   const maxChars = Math.max(400, opts?.maxChars ?? DEFAULT_HARNESS_POLICY.toolPruneMaxChars);
@@ -100,18 +181,27 @@ export function pruneVerboseToolResults(
   const nextMessages = messages.map((msg, idx) => {
     if (!pruneableIndices.has(idx)) return msg;
     const text = extractMessagePlainText(msg);
-    if (text.length <= maxChars || text.startsWith('[Harness 已裁剪历史工具输出')) {
+    if (
+      text.length <= maxChars ||
+      text.startsWith('[Harness 已裁剪历史工具输出') ||
+      text.startsWith('[Harness 大结果已落盘')
+    ) {
       return msg;
     }
     const toolName = String((msg as { toolName?: string }).toolName || 'tool');
-    const firstLines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .slice(0, 3)
-      .join(' | ')
-      .slice(0, 220);
-    const stub = `[Harness 已裁剪历史工具输出 · ${toolName} · 原长 ${text.length} 字 · 首段摘要：${firstLines}${firstLines.length >= 220 ? '…' : ''} · 如需原文请重新按路径/段落读取]`;
+    let stub: string;
+    if (opts?.spillStore) {
+      stub = opts.spillStore.spill(toolName, text).stubText;
+    } else {
+      const firstLines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' | ')
+        .slice(0, 220);
+      stub = `[Harness 已裁剪历史工具输出 · ${toolName} · 原长 ${text.length} 字 · 首段摘要：${firstLines}${firstLines.length >= 220 ? '…' : ''} · 如需原文请重新按路径/段落读取]`;
+    }
     prunedCount += 1;
     savedChars += Math.max(0, text.length - stub.length);
     const rawContent = (msg as { content?: unknown }).content;
@@ -176,7 +266,8 @@ export async function applyHarnessContextTransform(
   messages: AgentMessage[],
   guard: HarnessGuard,
   modelContextWindow?: number,
-  policyOverrides?: Partial<HarnessPolicyDTO>
+  policyOverrides?: Partial<HarnessPolicyDTO>,
+  extra?: HarnessContextTransformOptions
 ): Promise<AgentMessage[]> {
   const policy: HarnessPolicyDTO = {
     ...DEFAULT_HARNESS_POLICY,
@@ -184,10 +275,29 @@ export async function applyHarnessContextTransform(
   };
 
   let workingMessages = messages;
-  if (policy.toolPruneEnabled) {
+  const approxPrePruneChars = workingMessages.reduce((sum, m) => sum + getMessageTextLength(m), 0);
+  const preTriggerChars =
+    typeof modelContextWindow === 'number' && modelContextWindow > 0
+      ? resolveContextCompactTriggerChars(
+          modelContextWindow,
+          guard.config.contextCompactTriggerChars || DEFAULT_HARNESS_BUDGET.contextCompactTriggerChars
+        )
+      : guard.config.contextCompactTriggerChars;
+
+  // When instant arrival-time spilling (`extra.spillStore`) AND prefixCacheOptimization are active,
+  // keep normal multi-step turns strictly append-only (don't mutate mid-history and bust KV cache!)
+  // and only trigger retrospective pruning when approaching compaction pressure (>= 65% threshold).
+  const allowRetrospectivePrune =
+    policy.toolPruneEnabled &&
+    (!extra?.spillStore ||
+      !policy.prefixCacheOptimization ||
+      approxPrePruneChars >= Math.round(preTriggerChars * 0.65));
+
+  if (allowRetrospectivePrune) {
     const pruned = pruneVerboseToolResults(workingMessages, {
       keepRecentToolResults: policy.toolPruneKeepRecent,
-      maxChars: policy.toolPruneMaxChars
+      maxChars: policy.toolPruneMaxChars,
+      spillStore: extra?.spillStore ?? null
     });
     if (pruned.prunedCount > 0) {
       workingMessages = pruned.messages;
@@ -196,6 +306,9 @@ export async function applyHarnessContextTransform(
       guard.recordEvent('tool_results_pruned');
     }
   }
+
+  const finalizeWithEphemeral = (arr: AgentMessage[]): AgentMessage[] =>
+    extra?.dynamicTurnContext ? injectEphemeralTurnContext(arr, extra.dynamicTurnContext) : arr;
 
   const occupancyRatio = guard.getContextOccupancyRatio(modelContextWindow);
   const highWatermarkTriggered =
@@ -219,7 +332,7 @@ export async function applyHarnessContextTransform(
   };
 
   if (workingMessages.length <= 10) {
-    if (!highWatermarkTriggered) return workingMessages;
+    if (!highWatermarkTriggered) return finalizeWithEphemeral(workingMessages);
     guard.highWatermarkNotified = true;
     guard.recordEvent('context_high_watermark_converge');
     const leadSys =
@@ -227,11 +340,11 @@ export async function applyHarnessContextTransform(
         ? [workingMessages[0]!]
         : [];
     const rest = leadSys.length ? workingMessages.slice(1) : workingMessages;
-    return [
+    return finalizeWithEphemeral([
       ...leadSys,
       { role: 'user', content: buildHighWatermarkNote(), timestamp: Date.now() },
       ...rest
-    ];
+    ]);
   }
 
   const approxChars = workingMessages.reduce((sum, m) => sum + getMessageTextLength(m), 0);
@@ -251,7 +364,7 @@ export async function applyHarnessContextTransform(
     occupancyRatio >= guard.config.contextHardCompactRatio || approxChars >= effectiveTriggerChars;
 
   if (!phaseBoundaryHit && !hardThresholdHit) {
-    if (!highWatermarkTriggered) return workingMessages;
+    if (!highWatermarkTriggered) return finalizeWithEphemeral(workingMessages);
     guard.highWatermarkNotified = true;
     guard.recordEvent('context_high_watermark_converge');
     const leadSys =
@@ -259,11 +372,11 @@ export async function applyHarnessContextTransform(
         ? [workingMessages[0]!]
         : [];
     const rest = leadSys.length ? workingMessages.slice(1) : workingMessages;
-    return [
+    return finalizeWithEphemeral([
       ...leadSys,
       { role: 'user', content: buildHighWatermarkNote(), timestamp: Date.now() },
       ...rest
-    ];
+    ]);
   }
 
   const leadSystem =
@@ -272,10 +385,10 @@ export async function applyHarnessContextTransform(
       : [];
   const body = leadSystem.length ? workingMessages.slice(1) : workingMessages;
   const desiredKeepTail = body.length > 18 ? 16 : Math.max(4, Math.min(6, Math.floor(body.length / 2)));
-  if (body.length <= desiredKeepTail + 1) return workingMessages;
+  if (body.length <= desiredKeepTail + 1) return finalizeWithEphemeral(workingMessages);
 
   const splitAt = findBalancedCompactionSplit(body, desiredKeepTail);
-  if (splitAt <= 1 || splitAt >= body.length) return workingMessages;
+  if (splitAt <= 1 || splitAt >= body.length) return finalizeWithEphemeral(workingMessages);
 
   const older = body.slice(0, splitAt);
   const recent = body.slice(splitAt);
@@ -339,5 +452,5 @@ export async function applyHarnessContextTransform(
     content: summarySections.join('\n\n'),
     timestamp: Date.now()
   };
-  return [...leadSystem, summaryMsg, ...recent];
+  return finalizeWithEphemeral([...leadSystem, summaryMsg, ...recent]);
 }

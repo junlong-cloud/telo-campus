@@ -7,10 +7,17 @@ import type { AddressInfo } from 'node:net';
 import ExcelJS from 'exceljs';
 import { createServer } from './app.js';
 import {
+  analyzePromptBudget,
   applyHarnessContextTransform,
+  auditPrefixCacheStability,
+  buildStructuredSystemPrompt,
+  checkToolExecutionPolicy,
   getSkillHealthSummary,
   HarnessGuard,
-  recordSkillRunTelemetry
+  normalizeRequestForPrefixCache,
+  recordSkillRunTelemetry,
+  SessionToolSpillStore,
+  shouldSpillToolOutput
 } from './harness.js';
 import { compareEvalRuns, computeMultiTrialMetrics } from './biz-eval.js';
 import {
@@ -768,6 +775,128 @@ async function runHarnessBenchmark() {
       resetMcpConnectorHealth('heval_mcp');
       assert.equal(getMcpConnectorHealth('heval_mcp'), null);
       return `backoffShortCircuit=true, authError=true, resetCleared=true`;
+    });
+
+    // 18. v0.20.1 Prefix-Cache Drift Audit & Prompt Budget Breakdown (DeepSeek-Flash KV stability)
+    await runCase('PrefixCache', '前缀缓存漂移体检（工具排序+静态System+临时动态挂载）与提示词拆账', async () => {
+      const p1 = buildStructuredSystemPrompt({
+        globalInstructions: '中文简洁交付',
+        mode: 'agent',
+        projectId: 'proj-cache',
+        currentDateOverride: '2026-12-28（周一）',
+        memorySection: '第一轮记忆：偏好简洁表格',
+        kbContextBlock: '[出处：政策A]\n第一轮检索到的条款'
+      });
+      const p2 = buildStructuredSystemPrompt({
+        globalInstructions: '中文简洁交付',
+        mode: 'agent',
+        projectId: 'proj-cache',
+        currentDateOverride: '2026-12-28（周一）',
+        memorySection: '第二轮新增记忆：服装工程技术 280402',
+        kbContextBlock: '[出处：政策B]\n第二轮新检索到的教职成1号文'
+      });
+      assert.equal(p1.staticPrefix, p2.staticPrefix, 'Static systemPrompt must be byte-identical across turns');
+
+      const rawToolsA = [
+        { type: 'function', function: { name: 'web_search', parameters: {} } },
+        { type: 'function', function: { name: 'ask_clarification', parameters: {} } }
+      ];
+      const rawToolsB = [
+        { type: 'function', function: { name: 'ask_clarification', parameters: {} } },
+        { type: 'function', function: { name: 'web_search', parameters: {} } }
+      ];
+      const normA = normalizeRequestForPrefixCache({ tools: rawToolsA }, { format: 'deepseek', isAnthropic: false }) as { tools: unknown[] };
+      const normB = normalizeRequestForPrefixCache({ tools: rawToolsB }, { format: 'deepseek', isAnthropic: false }) as { tools: unknown[] };
+
+      const g = new HarnessGuard();
+      const t1Msgs = await applyHarnessContextTransform(
+        [{ role: 'user', content: '先看第一批附件', timestamp: 1 }],
+        g,
+        128_000,
+        { prefixCacheOptimization: true },
+        { dynamicTurnContext: p1.dynamicSuffix }
+      );
+      const t2Msgs = await applyHarnessContextTransform(
+        [
+          { role: 'user', content: '先看第一批附件', timestamp: 1 },
+          { role: 'assistant', content: [{ type: 'text', text: '已生成第一批附件。' }], timestamp: 2 } as any,
+          { role: 'user', content: '确认通过，继续第二批', timestamp: 3 }
+        ],
+        g,
+        128_000,
+        { prefixCacheOptimization: true },
+        { dynamicTurnContext: p2.dynamicSuffix }
+      );
+
+      const drift = auditPrefixCacheStability(
+        { tools: normA.tools, systemPrompt: p1.staticPrefix, messages: t1Msgs },
+        { tools: normB.tools, systemPrompt: p2.staticPrefix, messages: t2Msgs }
+      );
+      assert.equal(drift.stable, true, `Expected zero prefix drift, got: ${drift.firstDivergence}`);
+      assert.equal(drift.toolsIdentical, true);
+      assert.equal(drift.systemPromptIdentical, true);
+
+      // Negative test: mutating systemPrompt across turns MUST be flagged as cache drift
+      const broken = auditPrefixCacheStability(
+        { tools: normA.tools, systemPrompt: p1.fullPrompt, messages: t1Msgs },
+        { tools: normB.tools, systemPrompt: p2.fullPrompt, messages: t2Msgs }
+      );
+      assert.equal(broken.stable, false);
+      assert.equal(broken.systemPromptIdentical, false);
+
+      const budget = analyzePromptBudget({
+        staticSystemPrompt: p2.staticPrefix,
+        dynamicTurnContext: p2.dynamicSuffix,
+        tools: normB.tools,
+        messages: t2Msgs
+      });
+      assert.equal(budget.warnings.length, 0);
+      assert.ok(budget.estimatedTokens > 0 && budget.cacheablePrefixPct >= 50);
+      return `stable=true, cacheHitEst=${drift.estimatedPrefixCacheHitPct}%, estTokens=${budget.estimatedTokens}`;
+    });
+
+    // 19. v0.20.1 Oversized Tool Spill-to-Disk + On-Demand Lookup & Unified Tool Execution Policy Guard
+    await runCase('ToolSpill', '大体积工具结果即刻落盘可回查（防丢数保缓存）与统一工具执行兜底拦截', async () => {
+      const spillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-heval-spill-'));
+      try {
+        const store = new SessionToolSpillStore(spillDir, 'eval_sess_01');
+        const hugeDump = Array.from({ length: 180 }, (_, idx) =>
+          idx === 95
+            ? '第 96 行关键依据：工信部联消费〔2026〕98号 — 服装工程技术实践学时占比红线 >60%'
+            : `第 ${idx + 1} 行：行业统计与岗位调研详表数据记录 ${'数据明细'.repeat(10)}`
+        ).join('\n');
+        assert.equal(shouldSpillToolOutput('web_search', hugeDump), true);
+        assert.equal(shouldSpillToolOutput('read_tool_spill', hugeDump), false);
+
+        const spilled = store.spill('web_search', hugeDump);
+        assert.equal(spilled.spillId, 'spill_01');
+        assert.ok(spilled.stubText.length < 900 && spilled.stubText.includes('read_tool_spill'));
+
+        const kw = store.read('spill_01', { keyword: '工信部联消费' });
+        assert.equal(kw.ok, true);
+        assert.ok(kw.text.includes('2026〕98号') && kw.text.includes('>60%'));
+
+        const page = store.read('spill_01', { startLine: 95, endLine: 97 });
+        assert.equal(page.ok, true);
+        assert.ok(page.text.includes('96: 第 96 行关键依据'));
+
+        // Unified tool execution guard blocks unexposed tool & plan-mode write tool
+        const exposed = new Set(['read_project_file', 'write_project_file', 'read_tool_spill']);
+        const writeSet = new Set(['write_project_file']);
+        assert.ok(
+          checkToolExecutionPolicy({ toolName: 'run_local_command', exposedToolNames: exposed, mode: 'agent', writeTools: writeSet })?.block
+        );
+        assert.ok(
+          checkToolExecutionPolicy({ toolName: 'write_project_file', exposedToolNames: exposed, mode: 'plan', writeTools: writeSet })?.block
+        );
+        assert.equal(
+          checkToolExecutionPolicy({ toolName: 'read_tool_spill', exposedToolNames: exposed, mode: 'plan', writeTools: writeSet }),
+          null
+        );
+        return `spilled=${spilled.totalChars}->${spilled.stubText.length}chars, kwHits=${kw.matchedLines}, policyGuard=true`;
+      } finally {
+        fs.rmSync(spillDir, { recursive: true, force: true });
+      }
     });
 
     const passed = results.filter((r) => r.passed).length;

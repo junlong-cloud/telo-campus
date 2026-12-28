@@ -107,7 +107,9 @@ import {
   applyHarnessContextTransform,
   applyThinkingOffToPayload,
   buildCompactDelegationDigest,
+  buildStructuredSystemPrompt,
   buildSystemPrompt,
+  checkToolExecutionPolicy,
   createAgentRun,
   detectPhantomDeliveryClaim,
   finishAgentRun,
@@ -123,7 +125,9 @@ import {
   resolveContextCompactTriggerChars,
   resolveDelegationModelId,
   resolveThinkingFormat,
+  SessionToolSpillStore,
   shouldAutoRunValidator,
+  shouldSpillToolOutput,
   type DelegationModelTier,
   type HarnessBudgetConfig,
   type ResolvedThinkingFormat
@@ -1015,6 +1019,7 @@ export class PiRuntimeManager {
     attachments: ChannelAttachmentDTO[];
     turnAttachmentContext?: string;
     guard: HarnessGuard;
+    spillStore?: SessionToolSpillStore | null;
     getAssistantTextLength?: () => number;
     parentGetAssistantTextLength?: () => number;
     onClarityResolvedTextNote?: (note: string) => void;
@@ -1045,6 +1050,7 @@ export class PiRuntimeManager {
       attachments,
       turnAttachmentContext,
       guard,
+      spillStore,
       getAssistantTextLength,
       parentGetAssistantTextLength,
       onClarityResolvedTextNote,
@@ -1104,7 +1110,12 @@ export class PiRuntimeManager {
 
     const allowTool = (toolName: string): boolean => {
       if (!bot) return true;
-      if (toolName === 'load_skill_guide' || toolName === 'read_skill_reference' || toolName === 'save_bot_note') {
+      if (
+        toolName === 'load_skill_guide' ||
+        toolName === 'read_skill_reference' ||
+        toolName === 'save_bot_note' ||
+        toolName === 'read_tool_spill'
+      ) {
         return true;
       }
       if (toolName === 'delegate_to_bot') {
@@ -1172,6 +1183,7 @@ export class PiRuntimeManager {
       attachments,
       turnAttachmentContext,
       guard,
+      spillStore,
       getAssistantTextLength,
       parentGetAssistantTextLength,
       onClarityResolvedTextNote,
@@ -1785,6 +1797,7 @@ export class PiRuntimeManager {
       effectiveProjectId
     );
 
+    const spillStore = new SessionToolSpillStore(this.appDb.dataDir, sessionId);
     const tools = this.buildWorkspaceTools({
       user,
       sessionId,
@@ -1805,6 +1818,7 @@ export class PiRuntimeManager {
       attachments,
       turnAttachmentContext,
       guard,
+      spillStore,
       getAssistantTextLength: () => fullContent.length,
       parentGetAssistantTextLength,
       onClarityResolvedTextNote: (note: string) => {
@@ -1871,32 +1885,45 @@ export class PiRuntimeManager {
       .map((t) => `- ${t.label} (${t.name})：${t.description}`)
       .join('\n');
 
+    const builtPrompt = buildStructuredSystemPrompt({
+      globalInstructions: settings.globalInstructions,
+      mode,
+      projectId: effectiveProjectId,
+      bot,
+      premisesGateSection,
+      botNotesSection,
+      projectContextSection,
+      delegateRosterSection,
+      expertSection: expertCtx?.systemSection,
+      autoSkillsBlock: autoSkillResult.promptBlock,
+      skillsSummary,
+      connectorsSummary,
+      invokedSkillsBlock,
+      memorySection,
+      kbContextBlock,
+      hasKnowledgeBase: tools.some(
+        (t) => t.name === 'search_knowledge_base' || t.name === 'read_knowledge_base_file'
+      ),
+      extraContextBlock,
+      hasBrowserEngine: Boolean(this.browserEngine),
+      hasProjectScript: tools.some((t) => t.name === 'run_project_script'),
+      hasLocalShell: tools.some((t) => t.name === 'run_local_command'),
+      prefixCacheOptimization: tenantHarnessPolicy.prefixCacheOptimization
+    });
+
+    // v0.20.1: Keep systemPrompt strictly static across turns when prefixCacheOptimization is enabled;
+    // attach per-turn volatile context (KB, memory, auto-skills, notes) ephemerally before the latest user message.
+    const effectiveSystemPrompt = tenantHarnessPolicy.prefixCacheOptimization
+      ? builtPrompt.staticPrefix
+      : builtPrompt.fullPrompt;
+    const dynamicTurnContext = tenantHarnessPolicy.prefixCacheOptimization
+      ? builtPrompt.dynamicSuffix
+      : '';
+    const exposedToolNames = new Set(tools.map((t) => t.name));
+
     const agent = new Agent({
       initialState: {
-        systemPrompt: buildSystemPrompt({
-          globalInstructions: settings.globalInstructions,
-          mode,
-          projectId: effectiveProjectId,
-          bot,
-          premisesGateSection,
-          botNotesSection,
-          projectContextSection,
-          delegateRosterSection,
-          expertSection: expertCtx?.systemSection,
-          autoSkillsBlock: autoSkillResult.promptBlock,
-          skillsSummary,
-          connectorsSummary,
-          invokedSkillsBlock,
-          memorySection,
-          kbContextBlock,
-          hasKnowledgeBase: tools.some(
-            (t) => t.name === 'search_knowledge_base' || t.name === 'read_knowledge_base_file'
-          ),
-          extraContextBlock,
-          hasBrowserEngine: Boolean(this.browserEngine),
-          hasProjectScript: tools.some((t) => t.name === 'run_project_script'),
-          hasLocalShell: tools.some((t) => t.name === 'run_local_command')
-        }),
+        systemPrompt: effectiveSystemPrompt,
         model: piModel,
         thinkingLevel: mapThinkingLevel(effectiveThinking),
         tools,
@@ -1911,9 +1938,17 @@ export class PiRuntimeManager {
           messages,
           guard,
           harnessOverrides?.contextCompactTriggerChars !== undefined ? undefined : piModel.contextWindow,
-          tenantHarnessPolicy
+          tenantHarnessPolicy,
+          { dynamicTurnContext, spillStore }
         ),
       beforeToolCall: async ({ toolCall, args }, signal) => {
+        const policyBlock = checkToolExecutionPolicy({
+          toolName: toolCall.name,
+          exposedToolNames,
+          mode,
+          writeTools: WRITE_TOOLS
+        });
+        if (policyBlock) return policyBlock;
         const guardCheck = guard.checkBeforeTool(toolCall.name);
         if (guardCheck) return guardCheck;
         const hookBlock = await globalHarnessHooks.runBeforeToolCall({
@@ -2039,15 +2074,35 @@ export class PiRuntimeManager {
                     .map((c) => c.text)
                     .join('\n')
                 : '';
+              const combinedText = `${existingText}\n\n【Harness 自动质检回执 · ${statusNote}】\n${valRes.output.slice(0, 600)}`;
+              if (tenantHarnessPolicy.toolPruneEnabled && shouldSpillToolOutput(toolCall.name, combinedText)) {
+                const spilled = spillStore.spill(toolCall.name, combinedText);
+                guard.toolPrunedCount += 1;
+                guard.toolPrunedSavedChars += Math.max(0, combinedText.length - spilled.stubText.length);
+                guard.recordEvent('tool_output_spilled');
+                return { content: [{ type: 'text', text: spilled.stubText }] };
+              }
               return {
-                content: [
-                  {
-                    type: 'text',
-                    text: `${existingText}\n\n【Harness 自动质检回执 · ${statusNote}】\n${valRes.output.slice(0, 600)}`
-                  }
-                ]
+                content: [{ type: 'text', text: combinedText }]
               };
             }
+          }
+        }
+        // v0.20.1: Instant arrival-time spill-to-disk for oversized tool outputs
+        // Keeps message history append-only (preserving KV prefix cache) with zero data loss
+        if (!isError && tenantHarnessPolicy.toolPruneEnabled && Array.isArray(result.content)) {
+          const rawText = result.content
+            .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+            .map((c) => c.text)
+            .join('\n');
+          if (shouldSpillToolOutput(toolCall.name, rawText)) {
+            const spilled = spillStore.spill(toolCall.name, rawText);
+            guard.toolPrunedCount += 1;
+            guard.toolPrunedSavedChars += Math.max(0, rawText.length - spilled.stubText.length);
+            guard.recordEvent('tool_output_spilled');
+            return {
+              content: [{ type: 'text', text: spilled.stubText }]
+            };
           }
         }
         return undefined;

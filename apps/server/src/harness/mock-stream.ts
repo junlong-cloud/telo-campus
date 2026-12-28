@@ -34,11 +34,14 @@ export function createMockPiStreamFn(availableToolNames: Set<string>): StreamFn 
       // Handle loop-breaker test trigger explicitly
       const extractUserText = (msg: Message | undefined): string => {
         if (!msg || msg.role !== 'user') return '';
-        if (typeof msg.content === 'string') return msg.content;
-        return msg.content
-          .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
-          .map((c) => c.text)
-          .join('\n');
+        const raw =
+          typeof msg.content === 'string'
+            ? msg.content
+            : msg.content
+                .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+                .map((c) => c.text)
+                .join('\n');
+        return raw.replace(/^<!-- TELO_EPHEMERAL_TURN_CONTEXT -->[\s\S]*?\n\n---\n\n/, '');
       };
 
       // If previous turn was a toolResult, either retry once for loop-breaker eval or conclude cleanly
@@ -914,20 +917,32 @@ export function createMockPiStreamFn(availableToolNames: Set<string>): StreamFn 
         return;
       }
 
-      // Inspect system prompt context for active bot/expert, KB citations, and user memories in offline test mode
-      const sysText = msgs
-        .filter((m) => (m as { role?: string }).role === 'system')
-        .map((m) => {
-          const c = (m as { content?: unknown }).content;
-          if (typeof c === 'string') return c;
-          if (Array.isArray(c)) {
-            return c
-              .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text?: unknown }).text || '') : ''))
-              .join('\n');
-          }
-          return '';
-        })
-        .join('\n');
+      // Inspect system prompt + ephemeral turn-context for active bot/expert, KB citations, and user memories in offline test mode
+      const sysParts: string[] = [];
+      const ctxSys = (context as { systemPrompt?: unknown }).systemPrompt;
+      if (typeof ctxSys === 'string' && ctxSys.trim()) {
+        sysParts.push(ctxSys);
+      }
+      for (const m of msgs) {
+        const role = (m as { role?: string }).role;
+        const c = (m as { content?: unknown }).content;
+        const text =
+          typeof c === 'string'
+            ? c
+            : Array.isArray(c)
+              ? c
+                  .map((part) =>
+                    part && typeof part === 'object' && 'text' in part
+                      ? String((part as { text?: unknown }).text || '')
+                      : ''
+                  )
+                  .join('\n')
+              : '';
+        if (role === 'system' || text.includes('<!-- TELO_EPHEMERAL_TURN_CONTEXT -->')) {
+          sysParts.push(text);
+        }
+      }
+      const sysText = sysParts.join('\n\n');
       const botMatch = sysText.match(/空间里的成员「([^」]+)」/);
       const expertMatch = sysText.match(/当前启用高校角色：([^\n（]+)/);
       const memSection = sysText.match(/用户主动要求记住的内容：\n((?:- .+\n?)+)/);

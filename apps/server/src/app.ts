@@ -23,7 +23,7 @@ import { createConnectorsRouter } from './connectors.js';
 import { createBotsRouter } from './bots.js';
 import { createChannelsRouter } from './channels.js';
 import { createLibraryRouter } from './library.js';
-import { cleanupInterruptedRuns, getRuntimeCapabilities } from './harness.js';
+import { cleanupInterruptedRuns, cleanupOldToolSpills, getRuntimeCapabilities } from './harness.js';
 import { PiRuntimeManager } from './pi-runtime.js';
 import { BackgroundRunManager } from './run-manager.js';
 import { createSessionsRouter } from './sessions.js';
@@ -96,6 +96,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   const repoRoot = options?.repoRoot ?? defaultRoot;
   const appDb = initDatabase({ dataDir: options?.dataDir, repoRoot });
   cleanupInterruptedRuns(appDb);
+  cleanupOldToolSpills(appDb.dataDir);
   const browserExtBridge = new BrowserExtensionBridge({
     dataDir: appDb.dataDir,
     repoRoot

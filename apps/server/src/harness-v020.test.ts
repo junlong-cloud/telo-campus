@@ -12,19 +12,26 @@ import {
 } from './tools/index.js';
 import { getEditionPolicy } from './edition-policy.js';
 import {
+  analyzePromptBudget,
   applyHarnessContextTransform,
+  auditPrefixCacheStability,
   buildStructuredSystemPrompt,
+  checkToolExecutionPolicy,
   createAgentRun,
+  EPHEMERAL_TURN_CONTEXT_MARKER,
   findBalancedCompactionSplit,
   finishAgentRun,
   getHarnessObservabilitySummary,
   getTenantHarnessPolicy,
   HarnessGuard,
   HarnessHookRegistry,
+  injectEphemeralTurnContext,
   normalizeRequestForPrefixCache,
   PREFIX_CACHE_BOUNDARY_MARKER,
   pruneVerboseToolResults,
-  saveTenantHarnessPolicy
+  saveTenantHarnessPolicy,
+  SessionToolSpillStore,
+  shouldSpillToolOutput
 } from './harness/index.js';
 
 test('Pillar 1 — DSH Prefix-Cache Stability: static system prefix stays byte-identical across turns when dynamic memory/KB/context mutate', () => {
@@ -278,6 +285,103 @@ test('Pillar 3 — Single-Track Skills (assets/roles retired), Skill Tiering & M
     assert.ok(badRes.exitCode !== 0 && !badRes.output.includes('未找到离线校验脚本'), 'validator script must resolve from assets/skills');
   } finally {
     appDb.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.20.1 — Instant Tool-Output Spill Store, Ephemeral Turn Context, Append-Only Cache Stability & Unified Execution Guard', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v0201-harness-'));
+  try {
+    // 1. Oversized tool output spill + lossless keyword/range lookup + session rehydration
+    const store1 = new SessionToolSpillStore(tmpDir, 'sess_v0201');
+    const hugeBody = Array.from({ length: 160 }, (_, i) =>
+      i === 80
+        ? '重点条目 81：服装工程技术（280402）2025 山东省公办本科招生计划 196 人'
+        : `明细行 ${i + 1}：${'调研原始记录文本'.repeat(8)}`
+    ).join('\n');
+    assert.equal(shouldSpillToolOutput('search_knowledge_base', hugeBody), true);
+    assert.equal(shouldSpillToolOutput('read_tool_spill', hugeBody), false);
+
+    const spilled = store1.spill('search_knowledge_base', hugeBody);
+    assert.equal(spilled.spillId, 'spill_01');
+    assert.ok(spilled.stubText.includes('spill_01') && spilled.stubText.length < 900);
+
+    // Reopen store across turn boundary — previous spill IDs remain readable!
+    const store2 = new SessionToolSpillStore(tmpDir, 'sess_v0201');
+    const kwHit = store2.read('spill_01', { keyword: '196 人' });
+    assert.equal(kwHit.ok, true);
+    assert.equal(kwHit.matchedLines, 1);
+    assert.ok(kwHit.text.includes('81: 重点条目 81'));
+
+    const invalid = store2.read('../etc/passwd');
+    assert.equal(invalid.ok, false, 'path traversal spill IDs must be rejected');
+
+    // 2. Ephemeral dynamic context injection attaches cleanly onto latest user message & never duplicates
+    const baseMsgs: AgentMessage[] = [
+      { role: 'user', content: '第一轮问题', timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: '第一轮回答' }], timestamp: 2 } as unknown as AgentMessage,
+      { role: 'user', content: '第二轮问题', timestamp: 3 }
+    ];
+    const injected = injectEphemeralTurnContext(baseMsgs, '[出处：教职成1号文]\n动态检索内容');
+    assert.equal(injected.length, 3, 'strict alternating user/assistant roles preserved');
+    assert.equal((injected[0] as { content: string }).content, '第一轮问题');
+    const latestUserContent = String((injected[2] as { content: string }).content);
+    assert.ok(latestUserContent.includes(EPHEMERAL_TURN_CONTEXT_MARKER));
+    assert.ok(latestUserContent.includes('第二轮问题'));
+    // Idempotency
+    assert.equal(injectEphemeralTurnContext(injected, '重复注入').length, 3);
+
+    // 3. Append-only cache stability when spillStore + prefixCacheOptimization are active below compaction threshold
+    const guard = new HarnessGuard();
+    const multiStepMsgs: AgentMessage[] = [
+      { role: 'user', content: '任务开始', timestamp: 1 },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'web_search', content: [{ type: 'text', text: 'A'.repeat(1200) }], isError: false, timestamp: 2 } as unknown as AgentMessage,
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'web_search', content: [{ type: 'text', text: 'B'.repeat(600) }], isError: false, timestamp: 3 } as unknown as AgentMessage,
+      { role: 'toolResult', toolCallId: 'c3', toolName: 'web_search', content: [{ type: 'text', text: 'C'.repeat(600) }], isError: false, timestamp: 4 } as unknown as AgentMessage,
+      { role: 'toolResult', toolCallId: 'c4', toolName: 'web_search', content: [{ type: 'text', text: 'D'.repeat(600) }], isError: false, timestamp: 5 } as unknown as AgentMessage,
+      { role: 'toolResult', toolCallId: 'c5', toolName: 'web_search', content: [{ type: 'text', text: 'E'.repeat(600) }], isError: false, timestamp: 6 } as unknown as AgentMessage
+    ];
+    const transformed = await applyHarnessContextTransform(
+      multiStepMsgs,
+      guard,
+      128_000,
+      { prefixCacheOptimization: true, toolPruneEnabled: true, toolPruneKeepRecent: 4, toolPruneMaxChars: 420 },
+      { spillStore: store2, dynamicTurnContext: '当轮动态上下文' }
+    );
+    // c1 is NOT retroactively rewritten below compaction pressure -> append-only KV cache stays intact!
+    assert.equal(guard.toolPrunedCount, 0);
+    const budget = analyzePromptBudget({
+      staticSystemPrompt: '静态系统提示词',
+      dynamicTurnContext: '当轮动态上下文',
+      tools: [{ name: 'read_tool_spill' }],
+      messages: transformed
+    });
+    assert.equal(budget.warnings.length, 0);
+
+    // 4. Cache drift audit detects both clean stability and unexpected mid-history mutations
+    const cleanAudit = auditPrefixCacheStability(
+      { tools: [{ name: 'a' }], systemPrompt: 'STATIC', messages: baseMsgs.slice(0, 2) },
+      { tools: [{ name: 'a' }], systemPrompt: 'STATIC', messages: injected }
+    );
+    assert.equal(cleanAudit.stable, true);
+    assert.equal(cleanAudit.sharedHistoryMessagesChecked, 2);
+
+    const mutated = [...injected];
+    mutated[0] = { role: 'user', content: '被篡改的第一轮问题', timestamp: 1 };
+    const driftAudit = auditPrefixCacheStability(
+      { tools: [{ name: 'a' }], systemPrompt: 'STATIC', messages: baseMsgs.slice(0, 2) },
+      { tools: [{ name: 'a' }], systemPrompt: 'STATIC', messages: mutated }
+    );
+    assert.equal(driftAudit.stable, false);
+    assert.ok(driftAudit.firstDivergence?.includes('messages[0]'));
+
+    // 5. Unified execution policy guard
+    const exposed = new Set(['read_project_file', 'write_project_file']);
+    const writes = new Set(['write_project_file']);
+    assert.ok(checkToolExecutionPolicy({ toolName: 'delete_all', exposedToolNames: exposed, mode: 'agent', writeTools: writes })?.block);
+    assert.ok(checkToolExecutionPolicy({ toolName: 'write_project_file', exposedToolNames: exposed, mode: 'plan', writeTools: writes })?.block);
+    assert.equal(checkToolExecutionPolicy({ toolName: 'write_project_file', exposedToolNames: exposed, mode: 'agent', writeTools: writes }), null);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

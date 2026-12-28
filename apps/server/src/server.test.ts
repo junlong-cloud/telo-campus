@@ -2068,11 +2068,24 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
         const sysMsg = sentMessages.find((m) => m.role === 'system' || m.role === 'developer');
         assert.ok(sysMsg, 'System prompt must be sent to upstream model');
         const sysTextStr = typeof sysMsg.content === 'string' ? sysMsg.content : JSON.stringify(sysMsg.content);
-        assert.ok(
-          sysTextStr.includes('教研室工作口径'),
-          'System prompt must automatically inject recent personal memory page summaries'
-        );
         const nonSysMsgs = sentMessages.filter((m) => m.role === 'user' || m.role === 'assistant');
+        const lastUserMsg = [...nonSysMsgs].reverse().find((m) => m.role === 'user');
+        const lastUserTextStr = lastUserMsg
+          ? typeof lastUserMsg.content === 'string'
+            ? lastUserMsg.content
+            : JSON.stringify(lastUserMsg.content)
+          : '';
+        // v0.20.1: Ephemeral per-turn personal memory summary is injected onto the current user turn
+        // (keeping systemPrompt byte-static across turns for DeepSeek KV prefix-cache stability).
+        assert.ok(
+          `${sysTextStr}\n${lastUserTextStr}`.includes('教研室工作口径'),
+          'Upstream prompt must automatically inject recent personal memory page summaries'
+        );
+        assert.equal(
+          sysTextStr.includes('教研室工作口径'),
+          false,
+          'Volatile personal memory must stay out of static systemPrompt to protect KV prefix cache'
+        );
         // 60 history rows + 1 current user message = 61
         assert.equal(nonSysMsgs.length, 61, 'Channel history loader must load 60 recent messages + 1 current turn');
         const allAsstHist = nonSysMsgs.filter((m) => m.role === 'assistant');

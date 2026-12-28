@@ -551,9 +551,10 @@ test('Suite 46 (v0.11.6): Timeout Pause, Serialized Delegation + Shared Clarity,
         }
       } else if (isSheetAnalyst) {
         executionTimeline.push('expert2:start');
+        const combinedPrompt = `${sysText}\n${userText}`;
         sheetAnalystSawConfirmedClarity =
-          sysText.includes('本轮用户已确认口径') && sysText.includes('26学时/周');
-        sheetAnalystSawExpert1Output = sysText.includes('EXPERT1_MARKER_OK');
+          combinedPrompt.includes('本轮用户已确认口径') && combinedPrompt.includes('26学时/周');
+        sheetAnalystSawExpert1Output = combinedPrompt.includes('EXPERT1_MARKER_OK');
         executionTimeline.push('expert2:end');
         sse = makeOpenAiSseChunks({ text: '表格助手已直接沿用26学时/周完成学时汇总，无需重复询问用户。' });
       }

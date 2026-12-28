@@ -51,14 +51,52 @@ export const fileToolsModule: WorkspaceToolModule = {
       bot,
       mode,
       guard,
+      spillStore,
       allowTool,
       attachments,
       upsertAttachment,
       artifactSourceMeta,
       pluginToolNames
     } = ctx;
-    if (!projectId) return [];
     const tools: AgentTool<any>[] = [];
+
+    // v0.20.1 Universal Read-Only Spill Lookup Tool (available with OR without a project!)
+    if (spillStore && allowTool('read_tool_spill')) {
+      tools.push({
+        name: 'read_tool_spill',
+        label: '回查落盘大结果',
+        description:
+          '当工具返回超长内容被自动落盘（如 spill_01）时，按编号以关键词检索或按 startLine/endLine 分段精读原始完整文本，无需重复调用外部接口。',
+        parameters: {
+          type: 'object',
+          properties: {
+            spillId: { type: 'string', description: '落盘结果编号（如 spill_01）' },
+            keyword: { type: 'string', description: '可选：关键词或正则，返回命中行及上下各 1 行上下文' },
+            startLine: { type: 'number', description: '可选：起始行号（从 1 开始，未传 keyword 时生效）' },
+            endLine: { type: 'number', description: '可选：结束行号（含）' }
+          },
+          required: ['spillId'],
+          additionalProperties: false
+        },
+        execute: async (
+          _id,
+          params: { spillId: string; keyword?: string; startLine?: number; endLine?: number }
+        ) => {
+          const res = spillStore.read(params.spillId, {
+            keyword: params.keyword,
+            startLine: params.startLine,
+            endLine: params.endLine
+          });
+          return {
+            content: [{ type: 'text', text: res.text }],
+            details: { spillId: params.spillId, matchedLines: res.matchedLines, totalLines: res.totalLines },
+            ...(res.ok ? {} : { isError: true })
+          };
+        }
+      });
+    }
+
+    if (!projectId) return tools;
 
     // Pi Native File Tool #1: ls
     if (allowTool('list_project_files')) {

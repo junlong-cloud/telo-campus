@@ -309,7 +309,7 @@ test('Suite 42: Telo Bot Chief Orchestration — Same-Turn Enable+Delegate, Visi
             text: '教研专家初稿完成：课程结构代号 ALPHA-COURSE-99，总学时 2600，实践占比 52%。'
           });
         } else if (isReviewer) {
-          const sawPrevious = systemText.includes('ALPHA-COURSE-99');
+          const sawPrevious = `${systemText}\n${latestUserText}`.includes('ALPHA-COURSE-99');
           sse = makeOpenAiSseChunks({
             text: sawPrevious
               ? '审核助手复核通过：已读取群内教研专家初稿 ALPHA-COURSE-99，学时与实践占比符合规范。'

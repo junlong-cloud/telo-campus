@@ -4,6 +4,7 @@ import {
   type BotCapabilityPolicy,
   type BotDTO,
   type ChannelAttachmentDTO,
+  type RunMode,
   type RuntimeCapabilitiesDTO,
   type ToolCatalogItemDTO,
   type ToolEventDTO
@@ -48,6 +49,13 @@ export const ALL_TOOL_CATALOG: ToolCatalogItemDTO[] = [
     label: '读取文件（分段）',
     group: 'pi-native',
     description: 'Pi 原生 read：读取项目内文本/文档内容，支持按起止行号分段阅读大文件。'
+  },
+  {
+    id: 'read_tool_spill',
+    name: 'read_tool_spill',
+    label: '回查落盘大结果',
+    group: 'pi-native',
+    description: '按编号（如 spill_01）关键词检索或分段精读当前会话已落盘的超大工具输出原文。'
   },
   {
     id: 'write_project_file',
@@ -909,5 +917,31 @@ export function detectPhantomDeliveryClaim(opts: {
     return '你刚才在文字中声称已生成或导出了 .pptx/.docx/.xlsx 文件，但本轮实际并未调用任何文件导出或委派工具，项目目录中没有任何新产物！请立刻调用对应工具真实生成并落盘文件后再回复。';
   }
 
+  return null;
+}
+
+/**
+ * v0.20.1 Unified Tool Execution Policy Guard:
+ * Single source of truth enforced in `beforeToolCall` so a tool hidden from a Bot's
+ * exposed list or disallowed in `plan` mode can never be invoked even via hallucinated names.
+ */
+export function checkToolExecutionPolicy(opts: {
+  toolName: string;
+  exposedToolNames: ReadonlySet<string>;
+  mode: RunMode;
+  writeTools: ReadonlySet<string>;
+}): { block: true; reason: string } | null {
+  if (!opts.exposedToolNames.has(opts.toolName)) {
+    return {
+      block: true,
+      reason: `工具「${opts.toolName}」未向当前助手或当前权限范围开放，已由统一策略层拦截执行。`
+    };
+  }
+  if (opts.mode === 'plan' && opts.writeTools.has(opts.toolName)) {
+    return {
+      block: true,
+      reason: '当前处于「规划」模式，写入类工具已由统一策略层拦截，请先与用户确认方案后再切回智能体模式。'
+    };
+  }
   return null;
 }
