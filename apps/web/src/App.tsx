@@ -75,10 +75,10 @@ import {
   onDesktopNotificationClick,
   openNativePath,
   setDesktopCloseToTray,
-  setDesktopTheme,
   showNativeItemInFolder,
   subscribeDesktopUpdateState
 } from './utils/desktop';
+import { useThemeSync } from './hooks/useThemeSync';
 import { findMatchingProjectFile } from './utils/deliverables';
 
 const AuthPage = lazy(() =>
@@ -104,6 +104,9 @@ const AdminPage = lazy(() =>
 );
 const ScheduledTasksPage = lazy(() =>
   import('./components/ScheduledTasksPage').then((m) => ({ default: m.ScheduledTasksPage }))
+);
+const StudioWorkbench = lazy(() =>
+  import('./components/StudioWorkbench').then((m) => ({ default: m.StudioWorkbench }))
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -604,44 +607,8 @@ export const App: React.FC = () => {
     document.documentElement.style.setProperty('--base-font-size', settings.fontSize || '14px');
   }, [settings.fontSize]);
 
-  // Apply Theme 3 Light/Dark mode (synced with settings + localStorage fallback for auth screen)
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => {
-    try {
-      const saved = localStorage.getItem('telo-theme-mode');
-      if (saved === 'dark') return 'dark';
-      if (saved === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark';
-    } catch {
-      // Ignore storage restrictions
-    }
-    return 'light';
-  });
-
-  useEffect(() => {
-    const mode = settings.themeMode || (localStorage.getItem('telo-theme-mode') as 'light' | 'dark' | 'system' | null) || 'light';
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const compute = (): 'light' | 'dark' => {
-      if (mode === 'dark') return 'dark';
-      if (mode === 'system') return mq?.matches ? 'dark' : 'light';
-      return 'light';
-    };
-    const apply = () => {
-      const next = compute();
-      setResolvedTheme(next);
-      document.documentElement.dataset.theme = next;
-      document.documentElement.style.backgroundColor = next === 'dark' ? '#181613' : '#f8f6f2';
-      void setDesktopTheme(next, mode);
-    };
-    apply();
-    try {
-      localStorage.setItem('telo-theme-mode', mode);
-    } catch {
-      // Ignore storage restrictions
-    }
-    if (mode === 'system' && mq) {
-      mq.addEventListener('change', apply);
-      return () => mq.removeEventListener('change', apply);
-    }
-  }, [settings.themeMode]);
+  // Apply Theme 3 Light/Dark mode via dedicated modular hook
+  const resolvedTheme = useThemeSync(settings.themeMode);
 
   // Sync desktop close-to-tray preference
   useEffect(() => {
@@ -2931,6 +2898,23 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleLaunchStudioBot = async (bot: BotDTO, prompt: string, projectId?: string | null) => {
+    try {
+      const res = await api.openBotDm(bot.id);
+      if (projectId) {
+        activeProjectIdRef.current = projectId;
+        void loadProjectFiles(projectId);
+      }
+      await refreshChannels();
+      setActiveChannelId(res.channel.id);
+      setChannelDraftPrompt(prompt);
+      setRoute('messages');
+      notify(`已直连「${bot.name}」创作会话（跳过总管协调，复用个人记忆与校级额度）`);
+    } catch (err) {
+      handleApiFailure(err, '启动专职创作助手失败');
+    }
+  };
+
   const handleCreateTeamGroup = async (team: BotTeamDTO, prompt?: string) => {
     try {
       const existing = channels.find((c) => c.kind === 'group' && c.name === team.name);
@@ -3243,6 +3227,24 @@ export const App: React.FC = () => {
             onOpenDeliverableFolder={(att, pid) => handleOpenDeliverableFolder(att, pid)}
             onWikiChanged={refreshWiki}
             onWorkspaceUpdated={handleWorkspaceUpdated}
+            onNotify={notify}
+          />
+        </Suspense>
+      ) : route === 'studio' ? (
+        <Suspense fallback={<RouteFallback />}>
+          <StudioWorkbench
+            bots={bots}
+            botTeams={botTeams}
+            projects={projects}
+            onLaunchStudioBot={handleLaunchStudioBot}
+            onOpenRenpeiTeam={() => {
+              const renpei = botTeams.find((t) => t.slug === 'renpei-research-team');
+              if (renpei) {
+                void handleCreateTeamGroup(renpei);
+              } else {
+                setRoute('messages');
+              }
+            }}
             onNotify={notify}
           />
         </Suspense>

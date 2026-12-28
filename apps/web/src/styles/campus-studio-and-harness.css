@@ -1,0 +1,301 @@
+/* ==========================================================================
+   v0.20.0: AI 创作任务工作台 (StudioWorkbench) & Harness 观测与策略台
+   ========================================================================== */
+
+.studio-shell {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bg-canvas, #f8f6f2);
+  padding: 28px 32px 48px;
+}
+
+.studio-container {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.studio-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.studio-hero-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text-primary, #1f1c18);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.studio-hero-sub {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-secondary, #6b6459);
+  max-width: 680px;
+}
+
+.studio-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 960px) {
+  .studio-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.studio-mode-card {
+  text-align: left;
+  background: var(--bg-surface, #ffffff);
+  border: 1.5px solid var(--border-subtle, #e7e1d6);
+  border-radius: 14px;
+  padding: 18px 20px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.studio-mode-card:hover {
+  border-color: var(--brand, #c9851c);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(31, 28, 24, 0.06);
+}
+
+.studio-mode-card.active {
+  border-color: var(--brand, #c9851c);
+  background: color-mix(in srgb, var(--brand, #c9851c) 5%, var(--bg-surface, #ffffff));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand, #c9851c) 14%, transparent);
+}
+
+.studio-mode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.studio-mode-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--brand, #c9851c) 13%, transparent);
+  color: var(--brand, #c9851c);
+}
+
+.studio-mode-bot-tag {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-muted, #f3efe7);
+  color: var(--text-secondary, #6b6459);
+}
+
+.studio-mode-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-primary, #1f1c18);
+}
+
+.studio-mode-desc {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary, #6b6459);
+  margin: 0;
+}
+
+.studio-mode-outputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.studio-output-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, #e7e1d6);
+  color: var(--text-secondary, #6b6459);
+  background: var(--bg-canvas, #faf8f4);
+}
+
+.studio-form-card {
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border-subtle, #e7e1d6);
+  border-radius: 16px;
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.studio-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 780px) {
+  .studio-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.studio-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.studio-field.full {
+  grid-column: 1 / -1;
+}
+
+.studio-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary, #1f1c18);
+}
+
+.studio-field textarea {
+  min-height: 92px;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.55;
+}
+
+.studio-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle, #eee8dc);
+}
+
+.studio-route-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary, #6b6459);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.studio-bridge-banner {
+  background: var(--bg-surface, #ffffff);
+  border: 1px dashed var(--border-strong, #d7cec0);
+  border-radius: 14px;
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.studio-bridge-text h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary, #1f1c18);
+}
+
+.studio-bridge-text p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary, #6b6459);
+}
+
+/* Harness Observability & Policy Controls inside CampusAdminConsole */
+.harness-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+@media (max-width: 960px) {
+  .harness-policy-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.harness-policy-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.harness-policy-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary, #6b6459);
+}
+
+.harness-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, #e7e1d6);
+  background: var(--bg-canvas, #faf8f4);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.harness-stat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.harness-stat-pill {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-muted, #f3efe7);
+  color: var(--text-secondary, #5c564c);
+}
+
+[data-theme="dark"] .studio-shell {
+  background: #181613;
+}
+
+[data-theme="dark"] .studio-mode-card,
+[data-theme="dark"] .studio-form-card,
+[data-theme="dark"] .studio-bridge-banner {
+  background: #221f1b;
+  border-color: #353028;
+}
+
+[data-theme="dark"] .studio-mode-bot-tag,
+[data-theme="dark"] .studio-output-chip,
+[data-theme="dark"] .harness-toggle-row,
+[data-theme="dark"] .harness-stat-pill {
+  background: #2b2722;
+  border-color: #3b352d;
+  color: #c7bfb2;
+}

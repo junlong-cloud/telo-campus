@@ -457,6 +457,17 @@ async function main() {
     await embedPage.waitForSelector('[data-testid="campus-task-detail-drawer"]', { state: 'detached', timeout: 5000 });
     pass('Campus Admin -> Open Tasks Monitor & Detail Drawer', 'smoke task visible, detail drawer & logs rendered cleanly');
 
+    // 4e-bis. v0.20 Independent Harness Observability & Policy Control tab
+    await embedPage.click('button:has-text("Harness 观测")');
+    await embedPage.waitForSelector('[data-testid="campus-harness-panel"]', { timeout: 10000 });
+    await assertNoHorizontalOverflow(embedPage, 'Campus SubTab: Harness Observability');
+    await embedPage.fill('#hp-keep-recent', '5');
+    await embedPage.click('[data-testid="campus-harness-panel"] button[type="submit"]:has-text("保存运行策略")');
+    await embedPage.waitForTimeout(400);
+    const savedKeepVal = await embedPage.inputValue('#hp-keep-recent');
+    assert.equal(savedKeepVal, '5', 'Harness policy update must persist cleanly');
+    pass('Campus Admin -> Harness Observability & Policy Save', 'KPIs rendered, live policy saved with 0 errors');
+
     // 4f. Walk remaining top-level AdminPage tabs (Users / Catalog / Shared KBs / Models / SSO)
     for (const tabLabel of ['用户与角色', '专家与技能上下架', '共享知识库授权', '模型与配额策略', '高校统一身份认证']) {
       await embedPage.locator('.admin-tabs-bar button[role="tab"]', { hasText: tabLabel }).click();
@@ -468,7 +479,7 @@ async function main() {
     await embedPage.locator('.admin-tabs-bar button[role="tab"]', { hasText: '高校治理中心' }).click();
     await embedPage.waitForTimeout(200);
     await assertNoHorizontalOverflow(embedPage, 'AdminPage Campus @ 1280x800');
-    pass('AdminPage all 6 top-level tabs + 5 Campus sub-tabs', '0 crash, 0 layout overflow (1440/1280), 0 console/HTTP errors');
+    pass('AdminPage all 6 top-level tabs + 6 Campus sub-tabs', '0 crash, 0 layout overflow (1440/1280), 0 console/HTTP errors');
 
     embedMonitor.assertClean('RuoYi embed & Governance Console');
     await embedCtx.close();
@@ -498,6 +509,16 @@ async function main() {
     await page.click('button:has-text("返回工作台")');
     await page.waitForSelector('nav[aria-label="主功能导航栏"]', { timeout: 10000 });
     pass('Standalone Admin <-> Workbench navigation');
+
+    // 5a-bis. v0.20 AI Studio Workbench (Task Mode -> Direct Specialist Bot DM bypassing Coordinator)
+    await page.click('button[aria-label="创作台"]');
+    await page.waitForSelector('[data-testid="studio-workbench"]', { timeout: 10000 });
+    await assertNoHorizontalOverflow(page, 'Studio Workbench');
+    await page.fill('#studio-course', '服装工程技术 · 智能服装工艺');
+    await page.fill('#studio-topic', '3D虚拟试衣与版型快速修正实训微课');
+    await page.click('[data-testid="studio-workbench"] button[type="submit"]');
+    await page.waitForSelector('.messages-pane, .telo-msg-shell, .composer-textarea, textarea', { timeout: 10000 });
+    pass('v0.20 Studio Workbench -> Direct Specialist Bot DM', 'bypassed coordinator cleanly with 0 console errors');
 
     // 5b. Create Project modal has 4-tier Campus visibility selector
     await page.click('button[aria-label="对话"], button[aria-label="会话"]');

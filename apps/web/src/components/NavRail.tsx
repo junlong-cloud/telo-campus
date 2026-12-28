@@ -10,12 +10,13 @@ import {
   Moon,
   Settings,
   Shield,
+  Sparkles,
   Sun,
   Users
 } from 'lucide-react';
 import { TeloLogo } from './BotAvatar';
 
-export type NavRoute = 'messages' | 'chat' | 'members' | 'files' | 'kb' | 'scheduled' | 'admin';
+export type NavRoute = 'messages' | 'studio' | 'chat' | 'members' | 'files' | 'kb' | 'scheduled' | 'admin';
 
 interface NavRailProps {
   user: UserDTO;
@@ -44,6 +45,7 @@ export const NavRail: React.FC<NavRailProps> = ({
 
   const navItems: Array<{ id: NavRoute; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'messages', label: '消息', icon: <MessageCircle size={19} />, badge: runningCount || undefined },
+    { id: 'studio', label: '创作台', icon: <Sparkles size={19} /> },
     { id: 'chat', label: '会话', icon: <LayoutList size={19} /> },
     { id: 'members', label: '成员', icon: <Users size={19} /> },
     { id: 'files', label: '文件', icon: <FolderOpen size={19} /> },

@@ -49,6 +49,8 @@ import type {
   ExpertDTO,
   FileAnnotationDTO,
   FileSnapshotDTO,
+  HarnessObservabilityResponse,
+  HarnessPolicyDTO,
   HealthResponse,
   ImBotDTO,
   ImMessageLogDTO,
@@ -1815,5 +1817,16 @@ export const api = {
   cancelCampusTask: (taskId: string) =>
     requestJson<{ task: CampusTaskDTO }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }),
   retryCampusTask: (taskId: string) =>
-    requestJson<{ task: CampusTaskDTO }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`, { method: 'POST' })
+    requestJson<{ task: CampusTaskDTO }>(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`, { method: 'POST' }),
+
+  // v0.20: Independent Harness Observability & Policy Controls
+  getCampusHarnessMetrics: (days = 30) =>
+    requestJson<HarnessObservabilityResponse>(`/api/admin/campus/harness-metrics?days=${days}`),
+  getCampusHarnessPolicy: () =>
+    requestJson<{ policy: HarnessPolicyDTO }>('/api/admin/campus/harness-policy'),
+  updateCampusHarnessPolicy: (patch: Partial<HarnessPolicyDTO>) =>
+    requestJson<{ policy: HarnessPolicyDTO }>('/api/admin/campus/harness-policy', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    })
 };
