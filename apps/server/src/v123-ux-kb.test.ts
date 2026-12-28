@@ -68,14 +68,16 @@ test('Suite 49: Telo v0.12.3 KB Low-Relevance Filter, maxTurns=24 & In-Place Reg
     const kbListRes = await fetch(`${baseUrl}/api/knowledge-bases`, { headers: { Cookie: cookie } });
     assert.equal(kbListRes.status, 200);
     const kbListData = (await kbListRes.json()) as { knowledgeBases: Array<{ id: string; name: string }> };
-    const officialKb = kbListData.knowledgeBases.find((k) => k.id.startsWith('kb_official_'));
+    const officialKb = kbListData.knowledgeBases.find(
+      (k) => k.id === `kb_official_${tenantId}` || k.name.includes('官方使用说明')
+    );
     assert.ok(officialKb, 'Official docs KB should be seeded');
 
     const offTopicPrompt =
       '帮我筹备新学期高职《人工智能技术应用》专业人才培养方案，需要产出正式 Word 框架稿、一份 8 页用于专业建设汇报的 PPT，并在交付前做一次学时学分和合规性把关';
     const autoHitsOffTopic = quickLocalSearchAccessibleKbs(appDb, tenantId, userId, offTopicPrompt, 4, 5.6);
     assert.equal(
-      autoHitsOffTopic.filter((h) => h.kbId.startsWith('kb_official_')).length,
+      autoHitsOffTopic.filter((h) => h.kbId === officialKb.id).length,
       0,
       'quickLocalSearchAccessibleKbs must NOT return 官方使用说明 for off-topic business prompt'
     );

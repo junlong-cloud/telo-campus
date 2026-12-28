@@ -99,6 +99,7 @@ import {
   readKbFileSectionForUser,
   searchKnowledgeBasesForUser
 } from './kb.js';
+import { buildDualMcpOntologyPromptBlock } from './ontology/index.js';
 import { extractMemoriesFromTurn, loadMemoryPromptBlock } from './memories.js';
 import { loadRecentWikiMemorySummaryBlock } from './library.js';
 import { createMockPiStreamFn } from './harness/mock-stream.js';
@@ -1546,13 +1547,27 @@ export class PiRuntimeManager {
         ...(preCitations.length > 0 ? { citations: preCitations } : {})
       });
 
+      const ontologyPreamble = buildDualMcpOntologyPromptBlock(
+        this.appDb,
+        user,
+        effectiveKbIds,
+        userContent
+      );
       if (hits.length > 0) {
-        kbContextBlock =
+        kbContextBlock = [
+          ontologyPreamble,
           '## 已勾选知识库检索到的权威原文片段（回答时请优先依据并注明标准格式 `[出处：知识库名 / 文件名 #片段N]`；如片段被截断请调用 `read_knowledge_base_file` 继续读全，原文未提及请明确说明「原文没有提及」）\n' +
-          formatExpandedKbHitsForPrompt(this.appDb, user.tenantId, hits, { expandNeighbors: true, maxPerBlockChars: 1750 });
+            formatExpandedKbHitsForPrompt(this.appDb, user.tenantId, hits, { expandNeighbors: true, maxPerBlockChars: 1750 })
+        ]
+          .filter(Boolean)
+          .join('\n\n');
       } else {
-        kbContextBlock =
-          '## 知识库检索提示\n已勾选的知识库未检索到与当前问题直接匹配的原文，若需核对完整文档可调用 `read_knowledge_base_file`，确实未提及请诚实说明「原文没有提及」。';
+        kbContextBlock = [
+          ontologyPreamble,
+          '## 知识库检索提示\n已勾选的知识库未检索到与当前问题直接匹配的原文，若需核对完整文档可调用 `read_knowledge_base_file`，确实未提及请诚实说明「原文没有提及」。'
+        ]
+          .filter(Boolean)
+          .join('\n\n');
       }
     } else if (delegateDepth === 0 && !shouldSkipAutoKbLightSearch(userContent)) {
       const autoHits = quickLocalSearchAccessibleKbs(this.appDb, user.tenantId, user.id, userContent, 4, 5.6);

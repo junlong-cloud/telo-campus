@@ -7,6 +7,7 @@ import {
   LayoutList,
   LogOut,
   MessageCircle,
+  MessageSquarePlus,
   Moon,
   Settings,
   Shield,
@@ -26,6 +27,7 @@ interface NavRailProps {
   onToggleTheme: () => void;
   onNavigate: (route: NavRoute) => void;
   onOpenSettings: () => void;
+  onOpenFeedback?: () => void;
   onLogout: () => void;
 }
 
@@ -38,6 +40,7 @@ export const NavRail: React.FC<NavRailProps> = ({
   onToggleTheme,
   onNavigate,
   onOpenSettings,
+  onOpenFeedback,
   onLogout
 }) => {
   const initial = (user.displayName || user.username || 'T').slice(0, 1).toUpperCase();
@@ -99,6 +102,17 @@ export const NavRail: React.FC<NavRailProps> = ({
             onClick={() => onNavigate('admin')}
           >
             <Shield size={18} />
+          </button>
+        )}
+        {onOpenFeedback && (
+          <button
+            type="button"
+            className="telo-rail-btn"
+            title="问题反馈与建议"
+            aria-label="问题反馈"
+            onClick={onOpenFeedback}
+          >
+            <MessageSquarePlus size={18} />
           </button>
         )}
         <button

@@ -758,6 +758,130 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS kb_folders (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kb_id TEXT NOT NULL,
+      path TEXT NOT NULL,
+      name TEXT NOT NULL,
+      parent_path TEXT NOT NULL DEFAULT '/',
+      created_at TEXT NOT NULL,
+      UNIQUE(tenant_id, kb_id, path)
+    );
+
+    CREATE TABLE IF NOT EXISTS kb_wiki_pages (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kb_id TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      title TEXT NOT NULL,
+      page_type TEXT NOT NULL DEFAULT 'concept',
+      folder TEXT NOT NULL DEFAULT '概览',
+      content TEXT NOT NULL DEFAULT '',
+      source_file_ids_json TEXT NOT NULL DEFAULT '[]',
+      linked_slugs_json TEXT NOT NULL DEFAULT '[]',
+      updated_by TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, kb_id, slug)
+    );
+
+    CREATE TABLE IF NOT EXISTS ontology_entities (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kb_id TEXT NOT NULL,
+      entity_key TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      summary TEXT NOT NULL DEFAULT '',
+      properties_json TEXT NOT NULL DEFAULT '{}',
+      verification_status TEXT NOT NULL DEFAULT 'confirmed',
+      source_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+      weknora_doc_id TEXT,
+      confidence REAL NOT NULL DEFAULT 1.0,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, kb_id, entity_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS ontology_relations (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kb_id TEXT NOT NULL,
+      from_entity_key TEXT NOT NULL,
+      rel_type TEXT NOT NULL,
+      to_entity_key TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '',
+      verification_status TEXT NOT NULL DEFAULT 'confirmed',
+      evidence_doc_id TEXT,
+      properties_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, kb_id, from_entity_key, rel_type, to_entity_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS ontology_proposals (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kb_id TEXT NOT NULL,
+      source_track TEXT NOT NULL DEFAULT 'document',
+      action_type TEXT NOT NULL DEFAULT 'update_entity',
+      target_entity_key TEXT NOT NULL,
+      target_name TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      diff_summary TEXT NOT NULL DEFAULT '',
+      before_json TEXT,
+      after_json TEXT,
+      evidence_doc_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      submitted_by TEXT NOT NULL DEFAULT '',
+      reviewed_by TEXT,
+      review_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      reviewed_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS campus_feedback (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_name TEXT NOT NULL DEFAULT '',
+      dept_id TEXT,
+      category TEXT NOT NULL DEFAULT 'suggestion',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      page_context TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      admin_reply TEXT NOT NULL DEFAULT '',
+      replied_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS campus_review_requests (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'shared_resource',
+      target_id TEXT NOT NULL,
+      target_name TEXT NOT NULL,
+      dept_id TEXT,
+      major_id TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      submitted_by TEXT NOT NULL DEFAULT '',
+      reviewed_by TEXT,
+      review_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      reviewed_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ontology_entities_kb ON ontology_entities(tenant_id, kb_id, entity_type);
+    CREATE INDEX IF NOT EXISTS idx_ontology_relations_kb ON ontology_relations(tenant_id, kb_id, from_entity_key);
+    CREATE INDEX IF NOT EXISTS idx_ontology_proposals_status ON ontology_proposals(tenant_id, status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_kb_wiki_pages_kb ON kb_wiki_pages(tenant_id, kb_id);
+    CREATE INDEX IF NOT EXISTS idx_campus_feedback_tenant ON campus_feedback(tenant_id, status, created_at);
+
     CREATE TABLE IF NOT EXISTS scheduled_tasks (
       id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -1330,6 +1454,11 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
   addColumnSafe("ALTER TABLE knowledge_bases ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'");
   addColumnSafe('ALTER TABLE knowledge_bases ADD COLUMN dept_id TEXT');
   addColumnSafe('ALTER TABLE knowledge_bases ADD COLUMN major_id TEXT');
+  addColumnSafe('ALTER TABLE knowledge_bases ADD COLUMN has_ontology INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe('ALTER TABLE knowledge_bases ADD COLUMN readonly_builtin INTEGER NOT NULL DEFAULT 0');
+  addColumnSafe("ALTER TABLE knowledge_bases ADD COLUMN major_code TEXT NOT NULL DEFAULT ''");
+  addColumnSafe("ALTER TABLE kb_files ADD COLUMN folder_path TEXT NOT NULL DEFAULT '/'");
+  addColumnSafe("ALTER TABLE kb_files ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
   addColumnSafe('ALTER TABLE bots ADD COLUMN dept_id TEXT');
   addColumnSafe('ALTER TABLE bots ADD COLUMN major_id TEXT');
   addColumnSafe("ALTER TABLE model_providers ADD COLUMN auth_type TEXT NOT NULL DEFAULT 'api-key'");

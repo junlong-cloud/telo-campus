@@ -12,6 +12,7 @@ import { createSettingsRouter } from './settings.js';
 import { createProjectsRouter } from './files.js';
 import { createCatalogRouter } from './catalog.js';
 import { createKnowledgeBaseRouter } from './kb.js';
+import { createOntologyRouter } from './ontology/index.js';
 import { createMemoriesRouter } from './memories.js';
 import { createAdminRouter } from './admin.js';
 import { createScheduledTasksRouter, startSchedulerLoop } from './scheduled.js';
@@ -35,6 +36,7 @@ import {
 } from './browser-ext-bridge.js';
 import { createCampusTasksRouter, type CampusTaskServiceOptions } from './campus-tasks.js';
 import { createCampusAdminRouter } from './campus-admin.js';
+import { createCampusAdminV21Router } from './campus-admin-v21.js';
 import { sanitizeErrorMessage } from './ssrf.js';
 
 export interface CreateServerOptions {
@@ -225,6 +227,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   apiRouter.use(createCatalogRouter(appDb));
   apiRouter.use(createLibraryRouter(appDb));
   apiRouter.use(createKnowledgeBaseRouter(appDb));
+  apiRouter.use(createOntologyRouter(appDb));
   apiRouter.use(createMemoriesRouter(appDb));
   apiRouter.use(createAdminRouter(appDb));
   apiRouter.use(createScheduledTasksRouter(appDb, runtime));
@@ -237,6 +240,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   const campusTasks = createCampusTasksRouter(appDb, runtime, options?.campusTaskOptions);
   apiRouter.use(campusTasks.router);
   apiRouter.use(createCampusAdminRouter(appDb, campusTasks.taskService));
+  apiRouter.use(createCampusAdminV21Router(appDb));
   apiRouter.use(createBrowserRouter(browserEngine, appDb));
   apiRouter.use(createBrowserExtAdminRouter(browserExtBridge));
   app.use('/api', apiRouter);

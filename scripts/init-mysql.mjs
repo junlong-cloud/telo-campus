@@ -15,7 +15,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const MIN_EXPECTED_TABLES = 39;
+const MIN_EXPECTED_TABLES = 46;
 
 function loadDotEnvIfPresent() {
   const envPath = path.join(repoRoot, '.env');

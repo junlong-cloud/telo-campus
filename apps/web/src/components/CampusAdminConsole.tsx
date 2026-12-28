@@ -5,8 +5,6 @@ import type {
   CampusResourceGrantDTO,
   CampusResourceType,
   CampusTaskDTO,
-  HarnessObservabilityResponse,
-  HarnessPolicyDTO,
   OrgDepartmentDTO,
   OrgMajorDTO,
   OrgMemberDTO,
@@ -25,13 +23,11 @@ import {
   Download,
   Eye,
   FileText,
-  Gauge,
   Layers,
   Loader2,
   Plus,
   RefreshCw,
   RotateCcw,
-  Save,
   Share2,
   Square,
   Trash2,
@@ -39,13 +35,15 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 
+export type CampusSubTab = 'overview' | 'org' | 'distribute' | 'quotas' | 'tasks';
+
 interface CampusAdminConsoleProps {
   users: AdminUserDTO[];
   skills: SkillDTO[];
+  forcedSubTab?: CampusSubTab;
+  hideSubTabs?: boolean;
   onNotify: (msg: string, type?: 'info' | 'error') => void;
 }
-
-type CampusSubTab = 'overview' | 'org' | 'distribute' | 'quotas' | 'tasks' | 'harness';
 
 const RESOURCE_TYPE_LABELS: Record<CampusResourceType, string> = {
   model: '模型服务',
@@ -117,8 +115,16 @@ function getLogEventTone(eventType: string): string {
   return 'neutral';
 }
 
-export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, skills, onNotify }) => {
-  const [subTab, setSubTab] = useState<CampusSubTab>('overview');
+export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({
+  users,
+  skills,
+  forcedSubTab,
+  hideSubTabs = false,
+  onNotify
+}) => {
+  const [internalSubTab, setInternalSubTab] = useState<CampusSubTab>(forcedSubTab || 'overview');
+  const subTab = forcedSubTab || internalSubTab;
+  const setSubTab = (next: CampusSubTab) => setInternalSubTab(next);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [overview, setOverview] = useState<CampusAdminOverviewResponse | null>(null);
@@ -129,16 +135,6 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
   const [ledger, setLedger] = useState<TokenUsageLedgerItemDTO[]>([]);
   const [grants, setGrants] = useState<CampusResourceGrantDTO[]>([]);
   const [tasks, setTasks] = useState<CampusTaskDTO[]>([]);
-  const [harnessMetrics, setHarnessMetrics] = useState<HarnessObservabilityResponse | null>(null);
-  const [harnessPolicyForm, setHarnessPolicyForm] = useState<HarnessPolicyDTO>({
-    prefixCacheOptimization: true,
-    toolPruneEnabled: true,
-    toolPruneKeepRecent: 4,
-    toolPruneMaxChars: 420,
-    contextCompactTriggerChars: 44000,
-    maxTurnsDefault: 20
-  });
-  const [savingHarnessPolicy, setSavingHarnessPolicy] = useState(false);
 
   // Task detail drawer state
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -179,7 +175,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
     setLoading(true);
     setLoadError(null);
     try {
-      const [ov, dRes, mRes, memRes, qRes, lRes, gRes, tRes, hRes] = await Promise.all([
+      const [ov, dRes, mRes, memRes, qRes, lRes, gRes, tRes] = await Promise.all([
         api.getCampusAdminOverview(),
         api.listCampusDepartments(),
         api.listCampusMajors(),
@@ -187,8 +183,7 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
         api.listCampusQuotas(),
         api.listCampusLedger(40),
         api.listCampusResourceGrants(),
-        api.listCampusTasks(50),
-        api.getCampusHarnessMetrics(30).catch(() => null)
+        api.listCampusTasks(50)
       ]);
       if (reqSeq !== loadSeqRef.current) return;
       setOverview(ov);
@@ -199,10 +194,6 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
       setLedger(lRes.ledger);
       setGrants(gRes.grants);
       setTasks(tRes.tasks);
-      if (hRes) {
-        setHarnessMetrics(hRes);
-        setHarnessPolicyForm(hRes.policy);
-      }
       setMajorDeptId((prev) =>
         prev && dRes.departments.some((d) => d.id === prev) ? prev : dRes.departments[0]?.id || ''
       );
@@ -458,7 +449,8 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
 
   return (
     <div className="admin-section">
-      {/* Sub-navigation bar */}
+      {/* Sub-navigation bar (hidden when hosted inside the 4-group commercial sidebar) */}
+      {!hideSubTabs && (
       <div className="campus-subtabs">
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button
@@ -501,34 +493,15 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
             <Layers size={13} />
             <span>开放任务监控</span>
           </button>
-          <button
-            type="button"
-            className={`wb-kind-tab ${subTab === 'harness' ? 'active' : ''}`}
-            onClick={() => setSubTab('harness')}
-          >
-            <Gauge size={13} />
-            <span>Harness 观测</span>
-          </button>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="campus-db-pill" title="当前校级服务端数据库存储模式">
-            <Database size={12} />
-            <span>
-              {overview?.dbDriver === 'mysql'
-                ? overview.mysqlReady
-                  ? overview.dbMode === 'mysql-primary'
-                    ? 'MySQL 主库模式'
-                    : 'MySQL 镜像模式'
-                  : 'MySQL 待连通'
-                : 'SQLite 本地开发模式'}
-            </span>
-          </span>
           <button type="button" className="icon-btn" onClick={() => void loadData()} title="刷新治理数据">
             <RefreshCw size={13} className={loading ? 'spin' : ''} />
           </button>
         </div>
       </div>
+      )}
 
       {/* 1. Overview & AI Audit */}
       {subTab === 'overview' && overview && (
@@ -1488,213 +1461,6 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({ users, s
               </div>
             );
           })()}
-        </div>
-      )}
-
-      {/* 6. v0.20 Independent Harness Observability & Policy Control */}
-      {subTab === 'harness' && (
-        <div className="campus-stack" data-testid="campus-harness-panel">
-          <div className="admin-kpi-grid">
-            <div className="admin-kpi-card">
-              <span className="admin-kpi-label">前缀缓存命中率（近 30 天）</span>
-              <strong className="admin-kpi-val">
-                {harnessMetrics ? `${harnessMetrics.prefixCacheHitPct}%` : '--'}
-                <small>
-                  {' '}
-                  缓存命中 {fmtNum(harnessMetrics?.cacheReadTokens ?? 0)} Tokens
-                </small>
-              </strong>
-            </div>
-            <div className="admin-kpi-card">
-              <span className="admin-kpi-label">Agent 运行总轮次 / 成功率</span>
-              <strong className="admin-kpi-val">
-                {harnessMetrics?.totalRuns ?? 0}
-                <small> 次 · 成功率 {harnessMetrics?.successRatePct ?? 100}%</small>
-              </strong>
-            </div>
-            <div className="admin-kpi-card">
-              <span className="admin-kpi-label">平均执行步数 / 耗时</span>
-              <strong className="admin-kpi-val">
-                {harnessMetrics?.avgStepsPerRun ?? 0}
-                <small> 步 · {((harnessMetrics?.avgDurationMs ?? 0) / 1000).toFixed(1)}s</small>
-              </strong>
-            </div>
-            <div className="admin-kpi-card">
-              <span className="admin-kpi-label">上下文瘦身与防循环事件</span>
-              <strong className="admin-kpi-val">
-                {(harnessMetrics?.toolPruningEvents ?? 0) + (harnessMetrics?.compactionEvents ?? 0)}
-                <small> 次瘦身 · {harnessMetrics?.loopBreakerEvents ?? 0} 次防死循环</small>
-              </strong>
-            </div>
-          </div>
-
-          <div className="campus-panel">
-            <div className="campus-panel-title">Harness 运行策略热调优（DeepSeek-Flash / 通用模型）</div>
-            <div className="harness-stat-strip">
-              <span className="harness-stat-pill">
-                旧工具结果裁剪：{harnessMetrics?.toolPruningEvents ?? 0} 次
-              </span>
-              <span className="harness-stat-pill">
-                对话配对安全压缩：{harnessMetrics?.compactionEvents ?? 0} 次
-              </span>
-              <span className="harness-stat-pill">
-                缓存写入：{fmtNum(harnessMetrics?.cacheWriteTokens ?? 0)} Tokens
-              </span>
-            </div>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSavingHarnessPolicy(true);
-                try {
-                  const res = await api.updateCampusHarnessPolicy(harnessPolicyForm);
-                  setHarnessPolicyForm(res.policy);
-                  const latest = await api.getCampusHarnessMetrics(30).catch(() => null);
-                  if (latest) setHarnessMetrics(latest);
-                  onNotify('Harness 运行策略已保存并生效');
-                } catch (err) {
-                  onNotify(err instanceof ApiError ? err.message : '保存 Harness 策略失败', 'error');
-                } finally {
-                  setSavingHarnessPolicy(false);
-                }
-              }}
-            >
-              <div className="harness-policy-grid">
-                <label className="harness-toggle-row">
-                  <input
-                    type="checkbox"
-                    checked={harnessPolicyForm.prefixCacheOptimization}
-                    onChange={(e) =>
-                      setHarnessPolicyForm((p) => ({ ...p, prefixCacheOptimization: e.target.checked }))
-                    }
-                  />
-                  <span>启用前缀缓存稳定化（静态区/动态区分离）</span>
-                </label>
-
-                <label className="harness-toggle-row">
-                  <input
-                    type="checkbox"
-                    checked={harnessPolicyForm.toolPruneEnabled}
-                    onChange={(e) =>
-                      setHarnessPolicyForm((p) => ({ ...p, toolPruneEnabled: e.target.checked }))
-                    }
-                  />
-                  <span>启用旧工具冗长输出自动裁剪（DSH 策略）</span>
-                </label>
-
-                <div className="harness-policy-field">
-                  <label htmlFor="hp-keep-recent">保留完整工具结果轮数</label>
-                  <input
-                    id="hp-keep-recent"
-                    type="number"
-                    min={1}
-                    max={20}
-                    className="text-input"
-                    value={harnessPolicyForm.toolPruneKeepRecent}
-                    onChange={(e) =>
-                      setHarnessPolicyForm((p) => ({ ...p, toolPruneKeepRecent: Number(e.target.value) || 4 }))
-                    }
-                  />
-                </div>
-
-                <div className="harness-policy-field">
-                  <label htmlFor="hp-max-chars">历史工具结果裁剪上限（字符）</label>
-                  <input
-                    id="hp-max-chars"
-                    type="number"
-                    min={120}
-                    max={4000}
-                    className="text-input"
-                    value={harnessPolicyForm.toolPruneMaxChars}
-                    onChange={(e) =>
-                      setHarnessPolicyForm((p) => ({ ...p, toolPruneMaxChars: Number(e.target.value) || 420 }))
-                    }
-                  />
-                </div>
-
-                <div className="harness-policy-field">
-                  <label htmlFor="hp-compact-chars">上下文自动压缩触发阈值（字符）</label>
-                  <input
-                    id="hp-compact-chars"
-                    type="number"
-                    min={12000}
-                    max={200000}
-                    className="text-input"
-                    value={harnessPolicyForm.contextCompactTriggerChars}
-                    onChange={(e) =>
-                      setHarnessPolicyForm((p) => ({
-                        ...p,
-                        contextCompactTriggerChars: Number(e.target.value) || 44000
-                      }))
-                    }
-                  />
-                </div>
-
-                <div className="harness-policy-field">
-                  <label htmlFor="hp-max-turns">单轮任务默认最大工具步数</label>
-                  <input
-                    id="hp-max-turns"
-                    type="number"
-                    min={4}
-                    max={60}
-                    className="text-input"
-                    value={harnessPolicyForm.maxTurnsDefault}
-                    onChange={(e) =>
-                      setHarnessPolicyForm((p) => ({ ...p, maxTurnsDefault: Number(e.target.value) || 20 }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
-                <button type="submit" className="btn primary sm" disabled={savingHarnessPolicy}>
-                  <Save size={13} />
-                  <span>{savingHarnessPolicy ? '保存中...' : '保存运行策略'}</span>
-                </button>
-              </div>
-            </form>
-          </div>
-
-          <div className="campus-panel">
-            <div className="campus-panel-title">分模型 Harness 效率对照（近 30 天）</div>
-            {!harnessMetrics || harnessMetrics.byModel.length === 0 ? (
-              <div className="campus-empty-hint">暂无模型运行观测样本，发起任务后将自动沉淀各模型缓存命中率与步数指标。</div>
-            ) : (
-              <div className="kb-table-wrap">
-                <table className="kb-table">
-                  <thead>
-                    <tr>
-                      <th>模型</th>
-                      <th>运行次数</th>
-                      <th>成功率</th>
-                      <th>平均步数</th>
-                      <th>平均耗时</th>
-                      <th>输入 / 缓存命中</th>
-                      <th>缓存命中率</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {harnessMetrics.byModel.map((m) => (
-                      <tr key={m.model}>
-                        <td><code>{m.model}</code></td>
-                        <td>{m.runs}</td>
-                        <td>{m.successRatePct}%</td>
-                        <td>{m.avgSteps}</td>
-                        <td>{(m.avgDurationMs / 1000).toFixed(1)}s</td>
-                        <td>
-                          {fmtNum(m.promptTokens)} / {fmtNum(m.cacheReadTokens)}
-                        </td>
-                        <td>
-                          <span className={`campus-status-pill ${m.prefixCacheHitPct >= 40 ? 'ok' : 'info'}`}>
-                            {m.prefixCacheHitPct}%
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
         </div>
       )}
     </div>

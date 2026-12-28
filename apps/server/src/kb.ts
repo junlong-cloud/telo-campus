@@ -23,6 +23,10 @@ import { maskApiKey, newId } from './crypto.js';
 import { readProjectFileBufferForUser } from './files.js';
 import { canUserAccessSharedKb } from './admin.js';
 import {
+  ensureBuiltinOntologyKbs,
+  extractAndStageUnstructuredUpdate
+} from './ontology/index.js';
+import {
   deleteCampusResourceGrantRecord,
   getUserOrgContext,
   recordAiAuditLog,
@@ -84,6 +88,9 @@ interface KbRow {
   visibility?: string;
   dept_id?: string | null;
   major_id?: string | null;
+  has_ontology?: number;
+  readonly_builtin?: number;
+  major_code?: string;
   external_kb_id: string | null;
   engine: string;
   created_at: string;
@@ -101,6 +108,8 @@ interface KbFileRow {
   ext: string;
   size_bytes: number;
   uploader_name: string;
+  folder_path?: string;
+  tags_json?: string;
   storage_rel_path: string;
   external_doc_id: string | null;
   chunk_count: number;
@@ -1331,6 +1340,9 @@ function mirrorKbRow(appDb: AppDatabase, row: KbRow | undefined | null): void {
     visibility: row.visibility || (row.scope === 'shared' ? 'campus_shared' : 'private'),
     dept_id: row.dept_id ?? null,
     major_id: row.major_id ?? null,
+    has_ontology: Number((row as unknown as { has_ontology?: number }).has_ontology ?? 0),
+    readonly_builtin: Number((row as unknown as { readonly_builtin?: number }).readonly_builtin ?? 0),
+    major_code: String((row as unknown as { major_code?: string }).major_code ?? ''),
     external_kb_id: row.external_kb_id ?? null,
     engine: row.engine || 'local',
     created_at: row.created_at,
@@ -1338,7 +1350,7 @@ function mirrorKbRow(appDb: AppDatabase, row: KbRow | undefined | null): void {
   });
 }
 
-function mirrorKbRowById(appDb: AppDatabase, kbId: string): void {
+export function mirrorKbRowById(appDb: AppDatabase, kbId: string): void {
   if (!appDb.mysqlPool) return;
   const row = appDb.db
     .prepare('SELECT * FROM knowledge_bases WHERE id = ? LIMIT 1')
@@ -1358,6 +1370,8 @@ function mirrorKbFileRow(appDb: AppDatabase, row: KbFileRow | undefined | null):
     ext: row.ext,
     size_bytes: Number(row.size_bytes ?? 0),
     uploader_name: row.uploader_name ?? '',
+    folder_path: String((row as unknown as { folder_path?: string }).folder_path ?? ''),
+    tags_json: String((row as unknown as { tags_json?: string }).tags_json ?? '[]'),
     storage_rel_path: row.storage_rel_path,
     external_doc_id: row.external_doc_id ?? null,
     chunk_count: Number(row.chunk_count ?? 0),
@@ -1366,7 +1380,7 @@ function mirrorKbFileRow(appDb: AppDatabase, row: KbFileRow | undefined | null):
   });
 }
 
-function mirrorKbFileRowById(appDb: AppDatabase, fileId: string): void {
+export function mirrorKbFileRowById(appDb: AppDatabase, fileId: string): void {
   if (!appDb.mysqlPool) return;
   const row = appDb.db
     .prepare('SELECT * FROM kb_files WHERE id = ? LIMIT 1')
@@ -1553,14 +1567,21 @@ function ensureOfficialDocsKbForTenant(appDb: AppDatabase, tenantId: string, own
 }
 
 function mapKbRow(row: KbRow, currentUserId?: string): KnowledgeBaseDTO {
+  const isOfficial = row.id.startsWith(OFFICIAL_DOCS_KB_PREFIX);
   return {
     id: row.id,
     name: row.name,
     description: row.description,
     scope: (row.scope === 'shared' ? 'shared' : 'personal') as KbScope,
+    visibility: (row.visibility || (row.scope === 'shared' ? 'campus_shared' : 'private')) as KnowledgeBaseDTO['visibility'],
+    deptId: row.dept_id ?? null,
+    majorId: row.major_id ?? null,
+    majorCode: row.major_code || '',
     fileCount: Number(row.file_count ?? 0),
     engine: row.engine === 'weknora' ? 'weknora' : 'local',
-    isOfficial: row.id.startsWith(OFFICIAL_DOCS_KB_PREFIX),
+    isOfficial,
+    readonlyBuiltin: Boolean(row.readonly_builtin) || isOfficial,
+    hasOntology: Boolean(row.has_ontology),
     ...(currentUserId ? { isOwner: row.user_id === currentUserId } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -1607,12 +1628,54 @@ function mapKbRowsWithVectorStats(
     }
   }
 
+  const deptNameMap = new Map<string, string>();
+  for (const d of appDb.db
+    .prepare('SELECT id, name FROM org_departments WHERE tenant_id = ?')
+    .all(tenantId) as Array<{ id: string; name: string }>) {
+    deptNameMap.set(d.id, d.name);
+  }
+  const majorNameMap = new Map<string, string>();
+  for (const m of appDb.db
+    .prepare('SELECT id, name FROM org_majors WHERE tenant_id = ?')
+    .all(tenantId) as Array<{ id: string; name: string }>) {
+    majorNameMap.set(m.id, m.name);
+  }
+  const ontEntityCountMap = new Map<string, number>();
+  for (const oe of appDb.db
+    .prepare(
+      `SELECT kb_id, COUNT(*) AS cnt FROM ontology_entities WHERE tenant_id = ? AND kb_id IN (${placeholders}) GROUP BY kb_id`
+    )
+    .all(tenantId, ...kbIds) as Array<{ kb_id: string; cnt: number }>) {
+    ontEntityCountMap.set(oe.kb_id, Number(oe.cnt ?? 0));
+  }
+  const wikiCountMap = new Map<string, number>();
+  for (const wk of appDb.db
+    .prepare(
+      `SELECT kb_id, COUNT(*) AS cnt FROM kb_wiki_pages WHERE tenant_id = ? AND kb_id IN (${placeholders}) GROUP BY kb_id`
+    )
+    .all(tenantId, ...kbIds) as Array<{ kb_id: string; cnt: number }>) {
+    wikiCountMap.set(wk.kb_id, Number(wk.cnt ?? 0));
+  }
+  const proposalCountMap = new Map<string, number>();
+  for (const pr of appDb.db
+    .prepare(
+      `SELECT kb_id, COUNT(*) AS cnt FROM ontology_proposals WHERE tenant_id = ? AND status = 'pending' AND kb_id IN (${placeholders}) GROUP BY kb_id`
+    )
+    .all(tenantId, ...kbIds) as Array<{ kb_id: string; cnt: number }>) {
+    proposalCountMap.set(pr.kb_id, Number(pr.cnt ?? 0));
+  }
+
   return rows.map((row) => {
     const base = mapKbRow(row, userId);
     const totalChunkCount = totalMap.get(row.id) ?? 0;
     const vectorChunkCount = embCfg ? (vectorMap.get(row.id) ?? 0) : 0;
     return {
       ...base,
+      deptName: row.dept_id ? deptNameMap.get(row.dept_id) || '' : '',
+      majorName: row.major_id ? majorNameMap.get(row.major_id) || '' : '',
+      ontologyEntityCount: ontEntityCountMap.get(row.id) ?? 0,
+      wikiPageCount: wikiCountMap.get(row.id) ?? 0,
+      pendingProposalCount: proposalCountMap.get(row.id) ?? 0,
       totalChunkCount,
       vectorChunkCount,
       vectorModel: embCfg ? embCfg.model : undefined,
@@ -1622,6 +1685,15 @@ function mapKbRowsWithVectorStats(
 }
 
 function mapKbFileRow(row: KbFileRow): KbFileDTO {
+  let tags: string[] = [];
+  if (row.tags_json) {
+    try {
+      const parsed = JSON.parse(row.tags_json);
+      if (Array.isArray(parsed)) tags = parsed.map((x) => String(x));
+    } catch {
+      tags = [];
+    }
+  }
   return {
     id: row.id,
     kbId: row.kb_id,
@@ -1630,6 +1702,8 @@ function mapKbFileRow(row: KbFileRow): KbFileDTO {
     ext: row.ext,
     sizeBytes: row.size_bytes,
     uploaderName: row.uploader_name,
+    folderPath: row.folder_path || '/',
+    tags,
     chunkCount: row.chunk_count,
     status: (row.status === 'indexing' || row.status === 'error' ? row.status : 'ready') as KbFileDTO['status'],
     updatedAt: row.updated_at
@@ -1969,18 +2043,21 @@ function findBestMatchingKbFile(
     ) {
       score += 65 + Math.min(fnameLoose.length, targetLoose.length);
     } else {
-      const qTerms = tokenizeQuery(requestedFilePart);
+      const qTerms = tokenizeQuery(targetNorm).filter((t) => t.length >= 2 && !/^\d{4}$/.test(t));
       let hits = 0;
       for (const t of qTerms) {
-        if (fnameNorm.includes(t) || fnameLower.includes(t)) hits += 1;
+        if (fnameNorm.includes(t)) hits += 1;
       }
-      if (hits >= 2) score += hits * 10;
+      if (hits >= 2 && qTerms.length > 0 && hits / qTerms.length >= 0.4) {
+        score += hits * 10;
+      }
     }
 
     if (score > 0 && reqKbNorm) {
       const kbNorm = normalizeFileMatchText(kb.name);
       if (kbNorm === reqKbNorm) score += 25;
       else if (kbNorm.includes(reqKbNorm) || reqKbNorm.includes(kbNorm)) score += 12;
+      else if (score < 65) score = 0;
     }
 
     if (score > bestScore && score >= 20) {
@@ -2916,8 +2993,8 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     user: { id: string; role: string },
     res: { status: (code: number) => { json: (body: unknown) => void } }
   ): boolean => {
-    if (kb.id.startsWith(OFFICIAL_DOCS_KB_PREFIX) && user.role !== 'admin') {
-      res.status(403).json({ error: '官方使用说明仅管理员可修改或增删文档' });
+    if ((kb.id.startsWith(OFFICIAL_DOCS_KB_PREFIX) || Boolean(kb.readonly_builtin)) && user.role !== 'admin') {
+      res.status(403).json({ error: '内置只读知识库/本体库仅管理员可维护文档' });
       return false;
     }
     if (kb.scope === 'shared' && kb.user_id !== user.id && user.role !== 'admin') {
@@ -3045,6 +3122,7 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
   router.get('/knowledge-bases', async (req: AuthedRequest, res) => {
     const user = req.authUser!;
     ensureOfficialDocsKbForTenant(appDb, user.tenantId, user.id);
+    ensureBuiltinOntologyKbs(appDb, user.tenantId, user.id);
     const rows = appDb.db
       .prepare(
         `SELECT kb.*, (SELECT COUNT(*) FROM kb_files f WHERE f.kb_id = kb.id) AS file_count
@@ -3553,11 +3631,30 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
           decodedName,
           req.file.buffer
         );
+        const folderPath = typeof req.body?.folderPath === 'string' && req.body.folderPath.trim()
+          ? req.body.folderPath.trim()
+          : '/';
+        if (folderPath !== '/') {
+          appDb.db.prepare('UPDATE kb_files SET folder_path = ? WHERE id = ?').run(folderPath, saved.id);
+          saved.folderPath = folderPath;
+        }
+        if (kb.has_ontology) {
+          const textChunks = appDb.db
+            .prepare('SELECT content FROM kb_chunks WHERE tenant_id = ? AND file_id = ? ORDER BY chunk_index ASC')
+            .all(user.tenantId, saved.id) as Array<{ content: string }>;
+          if (textChunks.length > 0) {
+            extractAndStageUnstructuredUpdate(appDb, user.tenantId, kb.id, uploaderName, {
+              fileId: saved.id,
+              title: saved.name,
+              content: textChunks.map((c) => c.content).join('\n\n')
+            });
+          }
+        }
         res.status(201).json({ file: saved });
         return;
       }
 
-      const body = (req.body || {}) as { name?: string; content?: string };
+      const body = (req.body || {}) as { name?: string; content?: string; folderPath?: string; tags?: string[] };
       const name = String(body.name || '').trim();
       const content = String(body.content ?? '');
       if (!name) {
@@ -3573,6 +3670,22 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
         name,
         Buffer.from(content, 'utf8')
       );
+      if (typeof body.folderPath === 'string' && body.folderPath.trim()) {
+        appDb.db.prepare('UPDATE kb_files SET folder_path = ? WHERE id = ?').run(body.folderPath.trim(), saved.id);
+        saved.folderPath = body.folderPath.trim();
+      }
+      if (Array.isArray(body.tags) && body.tags.length > 0) {
+        const cleanTags = body.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12);
+        appDb.db.prepare('UPDATE kb_files SET tags_json = ? WHERE id = ?').run(JSON.stringify(cleanTags), saved.id);
+        saved.tags = cleanTags;
+      }
+      if (kb.has_ontology && content.trim()) {
+        extractAndStageUnstructuredUpdate(appDb, user.tenantId, kb.id, uploaderName, {
+          fileId: saved.id,
+          title: saved.name,
+          content
+        });
+      }
       res.status(201).json({ file: saved });
     } catch (err) {
       if (err instanceof KbVlmQuotaExceededError) {

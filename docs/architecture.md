@@ -1,4 +1,4 @@
-# Telo-Campus `v0.19.0` 工程架构与接口契约
+# Telo-Campus `v0.21.0` 工程架构与接口契约
 
 > 本文档与 `packages/shared/src/index.ts` 共同构成 **Telo-Campus（高校垂域智能体服务端平台 · Web 校级专版）** 的工程架构说明与前后端/第三方对接契约。
 > **仓库边界**：本仓库仅维护 `packages/shared`、`apps/server`、`apps/web` 与 `assets/`，不包含桌面端外壳；对双端均有益的 Pi 运行时、Harness、技能与校验机制保持模块化演进。
@@ -14,9 +14,9 @@
 
 ---
 
-## 2. 双引擎数据库架构：MySQL 8.0 / 达梦 39 表与 18 表写穿对账
+## 2. 双引擎数据库架构：MySQL 8.0 / 达梦 46 表与 18 表写穿对账
 
-- **生产库 39 张表（0 告警幂等）**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **39 张** InnoDB + `utf8mb4_unicode_ci` 生产表（含 `tenants`、`users`、`auth_sessions`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`token_quota_reservations`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`delegation_steps`、`sso_consumed_tokens`、`projects`、`project_files`、`project_handoffs`、`chat_sessions`、`chat_messages`、`bots`、`chat_channels`、`channel_messages`、`knowledge_bases`、`kb_files`、`kb_chunks`、`mcp_connectors`、`user_memories`、`bot_notes` 等），已消除 `TINYINT(1)` 弃用告警，支持 `npm run db:init-mysql -- --verify-idempotent` 两轮幂等验证。
+- **生产库 46 张表（0 告警幂等）**：`apps/server/src/db/schema.mysql.sql` 覆盖全部 **46 张** InnoDB + `utf8mb4_unicode_ci` 生产表（含 v0.21 新增的 `kb_folders`、`kb_wiki_pages`、`ontology_entities`、`ontology_relations`、`ontology_proposals`、`campus_feedback`、`campus_review_requests` 以及原有 39 张表：`tenants`、`users`、`auth_sessions`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`token_quota_reservations`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`delegation_steps`、`sso_consumed_tokens`、`projects`、`project_files`、`project_handoffs`、`chat_sessions`、`chat_messages`、`bots`、`chat_channels`、`channel_messages`、`knowledge_bases`、`kb_files`、`kb_chunks`、`mcp_connectors`、`user_memories`、`bot_notes` 等），已消除 `TINYINT(1)` 弃用告警，支持 `npm run db:init-mysql -- --verify-idempotent` 两轮幂等验证。
 - **全异步仓储层（`CampusMysqlRepository`）**：`apps/server/src/db/campus-mysql-repo.ts` 实现组织架构、配额策略与账本、资源分发、审计日志、开放任务与连续序号 `seq` 日志、核心项目/交接/会话/消息异步 CRUD，并通过 `token_quota_reservations` + `SELECT ... FOR UPDATE` 悲观行锁杜绝高并发配额超发，以确定性主键 `led_<reservationId>` 保证结算幂等。
 - **单实例运行态与 18 表写穿镜像**：开启 `TELO_DB_DRIVER=mysql` 后，单实例部署以本地 SQLite 承载低延迟同步读（含 `BEGIN IMMEDIATE` 原子配额预占），同时经 `apps/server/src/db/mysql-adapter.ts` 有界重试队列向 MySQL 执行全参数化 `ON DUPLICATE KEY UPDATE col = ?`（零 Warning 1287）写穿镜像及删除同步（含 `TABLE_PK_MAP` 主键映射与 `project_handoffs`/`org_group_members` 级联同步），并后台周期探活自愈。
 - **双库对账与自动修复**：管理员调用 `GET /api/admin/campus/db-health?reconcile=1`（支持追加 `&repair=1`）前自动刷盘镜像队列，对 **18 张全校核心表**（`DEFAULT_RECONCILE_TABLES`：`tenants`、`users`、`org_departments`、`org_majors`、`org_group_members`、`token_quota_policies`、`token_usage_ledger`、`campus_resource_grants`、`ai_audit_logs`、`campus_tasks`、`campus_task_logs`、`projects`、`project_handoffs`、`chat_sessions`、`knowledge_bases`、`kb_files`、`mcp_connectors`、`bots`）执行逐表条数、缺失 ID 与账本校验并支持自动补齐。
@@ -48,7 +48,8 @@
 - `POST /api/v1/tasks/:taskId/confirm` / `cancel` / `retry`：支持工具审批、澄清确认与分阶段审定续跑（自动重置阶段步数与时钟并保留原任务已鉴权 `selectedKbIds`）；已取消/已失败/已超时/运行中任务拒绝续跑（`409`），续跑同步复检并发上限、Bot/Skill 授权与额度预占。
 - **全终态与暂停态 HMAC Webhook**：`completed`（`campus.task.finished`）、`failed`、`timed_out`、`cancelled`、`waiting_clarification`、`waiting_approval` 均推送 `X-Telo-Event`、`X-Telo-Delivery-Id`（5xx 退避重试 1 次保持幂等）、`X-Telo-Timestamp` 与 `X-Telo-Signature`（`sha256=HMAC_SHA256(serviceKey, timestamp + "." + rawBody)`），失败写入任务日志 `callback_failed` 与 `ai_audit_logs`。
 
-### 4.2 高校治理后台（`/api/admin/campus/*`，均强制 `requireAdmin`）
+### 4.2 高校商用 4 大类治理后台（`/api/admin/campus/*`，均强制 `requireAdmin`）
+- **Monkey AI 风格 4 大类左侧导航（Telo Theme 3 暖纸/深炭统一视觉）**：① **数据分析**（`/analytics`：Token 消耗量、会话总量、今日新建会话、活跃会话、7/30 天趋势与院系排行）；② **使用记录**（`/usage-records` 默认仅元数据且原文预览受安全开关管控 + 实时任务台监控 + `/ledger/export.csv` + `/audit`）；③ **资源管理**（大模型与四级额度池、内置本体库专业权限绑定与冲突提案、数字员工与资产分发、技能、WeKnora/Ontology MCP 连接器熔断复位、校级规则）；④ **系统设置**（组织与权限、身份认证、审核中心批准/驳回/一键回滚、安全设置含默认折叠运维灯、全局公告横幅 `/api/campus/notice-banner`、师生反馈闭环 `/api/feedback`）。后端保留 `/db-health` 与 `/harness-*` 接口供运维脚本调用，不在商用管理后台前端暴露。
 - `GET /api/admin/campus/overview`：全校 KPI、7 日 Token/任务趋势、院系排行、模型统计与近期审计（附 `dbMode` 存储模式）。
 - `GET /api/admin/campus/db-health`：MySQL 连接池、`mysql-primary` 权威主库启动回填状态（`primaryAuthoritative` / `primaryBootstrap`）、镜像队列与 18 表对账/修复快照（普通教师 `403`）。
 - `GET/PUT /api/admin/campus/harness-metrics` & `/harness-policy`：独立 Harness 运行观测（近 N 天前缀缓存命中率、分模型步数/耗时/成功率、旧工具裁剪与配对安全压缩计数）及热更新运行策略（`tenant_governance.config_json.harnessPolicy`）。
@@ -84,6 +85,11 @@
   - 仅操作 Telo 自身映射的合法知识库，外部 WeKnora 建库统一使用 `[Telo]` 前缀；所有需要屏蔽的外部历史知识库通过 **`TELO_PROTECTED_EXTERNAL_KB_IDS`**（逗号分隔 UUID，大小写不敏感）在服务端强制过滤，禁止展示、检索或删改；
   - 共享知识库仅允许管理员或 `dept_admin` 创建/维护，访问同时校验 `visibility / dept_id / major_id` 与 `campus_resource_grants`（`kb_official_*` 保持零配置全校可用）；
   - **受控并发 + 2-strike 主机熔断 + 单库 15s 隔离**：外部 WeKnora 多库检索默认并发度 4、单次超时 `TELO_WEKNORA_SEARCH_TIMEOUT_MS=4500`（范围 `100–30000`），全部 `fetch` 定时器在 `finally` 清理；同批存在健康库时仅对异常单库执行 15s 隔离（`weknoraKbQuarantineUntil`，`min(ttlMs, 15000)`，按租户+URL+库 ID 隔离），连续 2 次失败（2-strike）或网络不可达时触发主机级熔断（`TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000`）并 `<100ms` 降级内建本地检索（HTTP 400/401/403/404 与 HTTP 200 非法 JSON 不误触熔断，外部结果 `score` 兼容合法 `0` 并安全兜底排序，管理端修改引擎配置或测试连通自动重置熔断）。
+- **内置多租户本体引擎、双 MCP 协同与知识库 4 视图/2 视图工作台（`apps/server/src/ontology/`）**：
+  - 同库多租户落地 `kb_folders`、`kb_wiki_pages`、`ontology_entities`、`ontology_relations`、`ontology_proposals`（SQLite 与 MySQL DDL 双端齐平），幂等预置「全校公共底座｜国家职本与产教政策本体库」（`campus_shared`）与「服装工程技术（280402）专业本体库」（`major_shared`，绑定 D01/280402）；
+  - 暴露标准 HTTP JSON-RPC 2.0 本体 MCP 端点 **`POST /api/mcp/ontology`**（与 WeKnora 构成双 MCP 协同），服务端强制按 `tenant_id + dept_id + major_id + orgRoles` 注入可见范围，阻断跨专业越权读取；内置本体库对普通教师硬只读（写接口返回 `403`）；
+  - 支持双轨自动化本体更新：结构化导入（`/ontology/ingest-structured`）与高置信度政策/OSTA 增量抽取（`/ontology/extract-doc`）自动生效，修改已确认实体或低置信度候选自动进入 `ontology_proposals` 供管理员在「审核中心」批准、驳回或一键回滚；
+  - 前端知识库详情页对内置本体库开启 4 视图（`文档`+目录树 | `Wiki` | `语义图谱` | `本体图谱`），个人库聚焦 2 视图（`文档`+目录树 | `Wiki`），交互式图谱画布支持拖拽/缩放/类型筛选与右侧节点详情抽屉。
 - **产教本体与共享连接器（`apps/server/src/connectors.ts`）**：
   - 支持标准 Streamable HTTP MCP 端点（含 `campus-ontology-graph` 预设）与博查/Tavily 共享搜索连接器，支持四档高校可见性（`private` / `major_shared` / `dept_shared` / `campus_shared`），并与 `campus_resource_grants` 联动生效。
 - **Office 双层视觉/结构质检（`apps/server/src/deliverable-visual-qa.ts`）**：
