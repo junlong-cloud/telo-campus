@@ -6,6 +6,11 @@ import test from 'node:test';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { DEFAULT_TENANT_ID, initDatabase } from './db.js';
 import {
+  listRegisteredWorkspaceToolModules,
+  registerWorkspaceToolModule
+} from './tools/index.js';
+import { getEditionPolicy } from './edition-policy.js';
+import {
   applyHarnessContextTransform,
   buildStructuredSystemPrompt,
   createAgentRun,
@@ -219,4 +224,27 @@ test('Pillar 1 — Extensible Hook Registry, Tenant Policy Persistence & Harness
     appDb.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Pillar 2 — Pluggable Tool Registry & Campus Web Edition Policy Isolation', () => {
+  const builtin = listRegisteredWorkspaceToolModules();
+  assert.deepEqual(builtin, [
+    'knowledge-tools',
+    'interaction-tools',
+    'file-tools',
+    'office-tools',
+    'web-tools'
+  ]);
+  const unregister = registerWorkspaceToolModule({
+    name: 'campus-academic-affairs-ext',
+    build: () => []
+  });
+  assert.ok(listRegisteredWorkspaceToolModules().includes('campus-academic-affairs-ext'));
+  unregister();
+  assert.ok(!listRegisteredWorkspaceToolModules().includes('campus-academic-affairs-ext'));
+
+  const policy = getEditionPolicy();
+  assert.equal(policy.edition, 'campus-web');
+  assert.equal(typeof policy.localShellEnabled, 'boolean');
+  assert.equal(typeof policy.personalWechatEnabled, 'boolean');
 });

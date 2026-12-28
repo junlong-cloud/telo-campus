@@ -17,6 +17,7 @@ import { createAdminRouter } from './admin.js';
 import { createScheduledTasksRouter, startSchedulerLoop } from './scheduled.js';
 import { createImRouter, createImWebhookRouter } from './im.js';
 import { WeChatILinkManager } from './wechat-ilink.js';
+import { getEditionPolicy, isBrowserExtBridgeEnabled, isPersonalWechatEnabled } from './edition-policy.js';
 import { createPluginsRouter } from './plugins.js';
 import { createConnectorsRouter } from './connectors.js';
 import { createBotsRouter } from './bots.js';
@@ -107,7 +108,9 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   const runManager = new BackgroundRunManager();
   const scheduler = startSchedulerLoop(appDb, runtime);
   const wechatManager = new WeChatILinkManager(appDb, runtime);
-  wechatManager.resumeAllConnectedBots();
+  if (isPersonalWechatEnabled()) {
+    wechatManager.resumeAllConnectedBots();
+  }
   const { requireAuth } = createAuthMiddleware(appDb);
 
   const app = express();
@@ -188,7 +191,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
 
   app.get('/api/health', (_req, res) => {
     const capabilities = getRuntimeCapabilities();
-    const body: HealthResponse = {
+    const body: HealthResponse & { editionPolicy?: ReturnType<typeof getEditionPolicy> } = {
       ok: true,
       brand: 'Telo',
       edition: 'campus',
@@ -198,6 +201,7 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
       piEngine: '@earendil-works/pi-agent-core@1.8.0',
       runtimeTarget: capabilities.target,
       capabilities,
+      editionPolicy: getEditionPolicy(),
       timestamp: new Date().toISOString()
     };
     res.json(body);
@@ -206,8 +210,10 @@ export function createServer(options?: CreateServerOptions): ServerBundle {
   app.use('/api/auth', createAuthRouter(appDb));
   // Public token-authenticated IM webhook callbacks (DingTalk / Feishu / WeCom / WeChat)
   app.use('/api', createImWebhookRouter(appDb, runtime));
-  // Loopback-only Chrome / Edge extension bridge (pairing code + Bearer token)
-  app.use('/api/browser-ext', createBrowserExtPublicRouter(browserExtBridge));
+  // Loopback-only Chrome / Edge extension bridge (gated by Campus Web edition policy in production)
+  if (isBrowserExtBridgeEnabled()) {
+    app.use('/api/browser-ext', createBrowserExtPublicRouter(browserExtBridge));
+  }
 
   // Protected API routes
   const apiRouter = express.Router();
