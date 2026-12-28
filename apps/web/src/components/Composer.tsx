@@ -5,6 +5,8 @@ import type {
   KnowledgeBaseDTO,
   ModelProviderDTO,
   PermissionPolicy,
+  ProjectDTO,
+  ProjectGroupDTO,
   RunMode,
   SkillDTO,
   ThinkingLevel,
@@ -18,6 +20,7 @@ import {
   ChevronDown,
   Compass,
   Cpu,
+  FolderOpen,
   Info,
   Loader2,
   Paperclip,
@@ -80,6 +83,11 @@ interface ComposerProps {
   mountedSkill?: { slug: string; label: string } | null;
   onClearMountedSkill?: () => void;
   onInsertStructuredTemplate?: () => void;
+  projects?: ProjectDTO[];
+  projectGroups?: ProjectGroupDTO[];
+  selectedProjectId?: string | null;
+  onSelectProject?: (projectId: string | null) => void;
+  onOpenCreateProject?: () => void;
   topSlot?: React.ReactNode;
   placeholder?: string;
   onSend: (text: string) => void;
@@ -108,7 +116,7 @@ interface ComposerProps {
   onOpenProviderSettings: () => void;
 }
 
-type OpenMenu = 'mode' | 'permission' | 'kb' | 'model' | null;
+type OpenMenu = 'mode' | 'permission' | 'kb' | 'model' | 'project' | null;
 
 export const Composer: React.FC<ComposerProps> = ({
   value,
@@ -134,6 +142,11 @@ export const Composer: React.FC<ComposerProps> = ({
   mountedSkill = null,
   onClearMountedSkill,
   onInsertStructuredTemplate,
+  projects = [],
+  projectGroups = [],
+  selectedProjectId = null,
+  onSelectProject,
+  onOpenCreateProject,
   topSlot,
   placeholder,
   onSend,
@@ -480,6 +493,20 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const displayModel = model || '未选择模型';
 
+  const visibleProjects = useMemo(
+    () => projects.filter((p) => !p.isBotWorkspace),
+    [projects]
+  );
+  const groupNameMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const g of projectGroups) m.set(g.id, g.name);
+    return m;
+  }, [projectGroups]);
+  const selectedProject = useMemo(
+    () => (selectedProjectId ? visibleProjects.find((p) => p.id === selectedProjectId) ?? null : null),
+    [selectedProjectId, visibleProjects]
+  );
+
   return (
     <div className={`composer-dock ${centered ? 'composer-dock--centered' : ''}`}>
       <div className="composer-stack" ref={shellRef}>
@@ -596,8 +623,9 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         )}
 
-        <div
-          className={`composer-shell ${isDraggingFiles ? 'is-drag-over' : ''}`}
+        <div className={centered ? 'composer-wb-frame' : undefined}>
+          <div
+            className={`composer-shell ${isDraggingFiles ? 'is-drag-over' : ''}`}
           onDragEnter={(e) => {
             if (!onAttachFiles) return;
             if (Array.from(e.dataTransfer?.types || []).includes('Files')) {
@@ -833,38 +861,40 @@ export const Composer: React.FC<ComposerProps> = ({
                 )}
               </div>
 
-              {/* Permission Policy */}
-              <div className="anchor-wrap">
-                <button
-                  type="button"
-                  className={`composer-btn ${openMenu === 'permission' ? 'active' : ''}`}
-                  onClick={() => setOpenMenu((m) => (m === 'permission' ? null : 'permission'))}
-                  title="切换工具权限策略"
-                >
-                  <Shield size={14} />
-                  <span>{getPermissionLabel(permission)}</span>
-                  <ChevronDown size={12} />
-                </button>
-                {openMenu === 'permission' && (
-                  <div className="anchored-menu" style={{ minWidth: 172 }}>
-                    <div className="menu-head">工具权限策略</div>
-                    {PERMISSION_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`menu-item ${permission === opt.value ? 'selected' : ''}`}
-                        onClick={() => {
-                          onChangePermission(opt.value);
-                          setOpenMenu(null);
-                        }}
-                      >
-                        <span>{opt.label}</span>
-                        {permission === opt.value && <Check size={14} color="var(--brand)" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {/* Permission Policy (shown inside toolbar in normal bottom mode; moved to soft footer tray in centered WorkBuddy mode) */}
+              {!centered && (
+                <div className="anchor-wrap">
+                  <button
+                    type="button"
+                    className={`composer-btn ${openMenu === 'permission' ? 'active' : ''}`}
+                    onClick={() => setOpenMenu((m) => (m === 'permission' ? null : 'permission'))}
+                    title="切换工具权限策略"
+                  >
+                    <Shield size={14} />
+                    <span>{getPermissionLabel(permission)}</span>
+                    <ChevronDown size={12} />
+                  </button>
+                  {openMenu === 'permission' && (
+                    <div className="anchored-menu" style={{ minWidth: 172 }}>
+                      <div className="menu-head">工具权限策略</div>
+                      {PERMISSION_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`menu-item ${permission === opt.value ? 'selected' : ''}`}
+                          onClick={() => {
+                            onChangePermission(opt.value);
+                            setOpenMenu(null);
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {permission === opt.value && <Check size={14} color="var(--brand)" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Knowledge Base Multi-Select Menu */}
               <div className="anchor-wrap">
@@ -1151,6 +1181,119 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
             </div>
           </div>
+          </div>
+
+          {/* WorkBuddy-style attached soft footer strip: [选择分组 ▾] [权限策略 ▾] */}
+          {centered && (
+            <div className="composer-wb-tray" data-testid="composer-wb-tray">
+              {onSelectProject && (
+                <div className="anchor-wrap">
+                  <button
+                    type="button"
+                    className={`composer-wb-tray-btn ${selectedProject ? 'has-val' : ''} ${openMenu === 'project' ? 'active' : ''}`}
+                    data-testid="composer-group-picker"
+                    onClick={() => setOpenMenu((m) => (m === 'project' ? null : 'project'))}
+                    title="选择该任务归属的项目分组"
+                  >
+                    <FolderOpen size={13} />
+                    <span>{selectedProject ? selectedProject.name : '选择分组'}</span>
+                    <ChevronDown size={12} />
+                  </button>
+                  {openMenu === 'project' && (
+                    <div className="anchored-menu" style={{ minWidth: 230 }}>
+                      <div className="menu-head">选择任务归属分组 / 项目</div>
+                      <button
+                        type="button"
+                        className={`menu-item ${!selectedProjectId ? 'selected' : ''}`}
+                        onClick={() => {
+                          onSelectProject(null);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>不选分组（独立任务）</span>
+                        {!selectedProjectId && <Check size={14} color="var(--brand)" />}
+                      </button>
+                      {visibleProjects.length > 0 && <div className="menu-sep" />}
+                      {visibleProjects.map((proj) => {
+                        const gName = proj.groupId ? groupNameMap.get(proj.groupId) : null;
+                        const active = selectedProjectId === proj.id;
+                        return (
+                          <button
+                            key={proj.id}
+                            type="button"
+                            className={`menu-item ${active ? 'selected' : ''}`}
+                            onClick={() => {
+                              onSelectProject(proj.id);
+                              setOpenMenu(null);
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {proj.name}
+                              </div>
+                              {gName && <div className="menu-item-sub">分组：{gName}</div>}
+                            </div>
+                            {active && <Check size={14} color="var(--brand)" />}
+                          </button>
+                        );
+                      })}
+                      {onOpenCreateProject && (
+                        <>
+                          <div className="menu-sep" />
+                          <button
+                            type="button"
+                            className="menu-item"
+                            style={{ color: 'var(--brand)', fontWeight: 540 }}
+                            onClick={() => {
+                              setOpenMenu(null);
+                              onOpenCreateProject();
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <Plus size={13} />
+                              <span>新建项目分组</span>
+                            </span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="anchor-wrap">
+                <button
+                  type="button"
+                  className={`composer-wb-tray-btn is-perm ${permission === 'auto' ? 'is-auto' : ''} ${openMenu === 'permission' ? 'active' : ''}`}
+                  onClick={() => setOpenMenu((m) => (m === 'permission' ? null : 'permission'))}
+                  title="切换工具权限策略"
+                >
+                  <Shield size={13} />
+                  <span>{getPermissionLabel(permission)}</span>
+                  <ChevronDown size={12} />
+                </button>
+                {openMenu === 'permission' && (
+                  <div className="anchored-menu" style={{ minWidth: 176 }}>
+                    <div className="menu-head">工具权限策略</div>
+                    {PERMISSION_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`menu-item ${permission === opt.value ? 'selected' : ''}`}
+                        onClick={() => {
+                          onChangePermission(opt.value);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span>{opt.label}</span>
+                        {permission === opt.value && <Check size={14} color="var(--brand)" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

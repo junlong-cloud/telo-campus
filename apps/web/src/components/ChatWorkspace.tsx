@@ -11,7 +11,9 @@ import {
   type ModelProviderDTO,
   type PermissionPolicy,
   type PreferenceSuggestionDTO,
+  type ProjectDTO,
   type ProjectFileDTO,
+  type ProjectGroupDTO,
   type ResolveClarityRequest,
   type RunMode,
   type SessionDTO,
@@ -113,6 +115,11 @@ interface ChatWorkspaceProps {
   rightPanelOpen: boolean;
   activeSession: SessionDTO | null;
   activeProjectName: string | null;
+  projects?: ProjectDTO[];
+  projectGroups?: ProjectGroupDTO[];
+  selectedProjectId?: string | null;
+  onSelectTaskProject?: (projectId: string | null) => void;
+  onOpenCreateProject?: () => void;
   projectFiles?: ProjectFileDTO[];
   messages: MessageDTO[];
   loadingMessages: boolean;
@@ -547,6 +554,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   rightPanelOpen,
   activeSession,
   activeProjectName,
+  projects = [],
+  projectGroups = [],
+  selectedProjectId = null,
+  onSelectTaskProject,
+  onOpenCreateProject,
   projectFiles = [],
   messages,
   loadingMessages,
@@ -827,6 +839,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           : undefined
       }
       placeholder={centered ? activeTaskCategory.placeholder : undefined}
+      projects={projects}
+      projectGroups={projectGroups}
+      selectedProjectId={selectedProjectId}
+      onSelectProject={onSelectTaskProject}
+      onOpenCreateProject={onOpenCreateProject}
       mode={currentMode}
       permission={currentPermission}
       model={currentModel}
@@ -1099,14 +1116,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         ) : !hasConversation ? (
           <TaskLauncherHome
-            greetingTitle={activeExpert ? activeExpert.name : `你好，${user.displayName || user.username}`}
-            greetingSubtitle={
-              activeExpert
-                ? activeExpert.summary
-                : activeSession?.projectId
-                  ? `当前已进入项目「${activeProjectName || activeSession.projectName || '当前项目'}」，可点选下方任务场景挂载技能并结合项目文件协作。`
-                  : '选择场景即可挂载对应技能与结构化模板，或直接输入指令开始任务。'
-            }
+            greetingTitle={activeExpert ? activeExpert.name : 'Telo，我帮你'}
             selectedCategoryId={selectedTaskCategoryId}
             onSelectCategory={(cat) => {
               setSelectedTaskCategoryId(cat.id);

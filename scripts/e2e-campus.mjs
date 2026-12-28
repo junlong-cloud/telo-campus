@@ -518,7 +518,9 @@ async function main() {
     assert.equal(await page.locator('.task-cat-pill', { hasText: '3D模型' }).count(), 0, '3D模型 should be hidden');
     assert.equal(await page.locator('.task-cat-pill', { hasText: '虚拟仿真' }).count(), 0, '虚拟仿真 should be hidden');
     assert.equal(await page.locator('.task-cat-pill').count(), 6, 'Expected 6 active task category pills');
-    // Click an office example -> mounts Skill chip + fills structured template into composer
+    // Verify WorkBuddy-style attached group picker tray is visible
+    await page.waitForSelector('[data-testid="composer-group-picker"]', { timeout: 5000 });
+    // Click an office example -> mounts Skill chip + fills concise structured template into composer
     await page.locator('[data-testid="task-office-examples"] .task-example-pill').first().click();
     await page.waitForSelector('[data-testid="composer-mounted-skill"]', { timeout: 5000 });
     // Switch to 动画微课 -> 4 visual template cards -> Preview modal -> Use template
@@ -530,8 +532,8 @@ async function main() {
     await page.locator('[data-testid="task-template-preview-modal"] button', { hasText: '使用此模板' }).click();
     await page.waitForSelector('[data-testid="task-template-preview-modal"]', { state: 'detached', timeout: 5000 });
     const filledTemplate = await page.locator('.composer-textarea').inputValue();
-    assert.ok(filledTemplate.includes('课程名称：') && filledTemplate.includes('核心知识点：'), 'Structured skill template must populate composer');
-    pass('v0.20.2 Unified Task Launcher (6 pills + Skill chip + Template Preview)', 'Office examples & creation cards verified with 0 errors');
+    assert.ok(filledTemplate.includes('课程名：') && filledTemplate.split('\n').length <= 3, 'Structured skill template must stay concise (<=3 lines)');
+    pass('v0.20.2 Unified Task Launcher (WorkBuddy centered + Group picker + Concise templates)', 'Office examples, group tray & creation cards verified with 0 errors');
 
     // 5b. Create Project modal has 4-tier Campus visibility selector
     await page.click('button[aria-label="对话"], button[aria-label="会话"]');

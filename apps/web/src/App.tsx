@@ -492,6 +492,7 @@ export const App: React.FC = () => {
   const [draftThinkingLevel, setDraftThinkingLevel] = useState<ThinkingLevel>('medium');
   const [draftSelectedKbIds, setDraftSelectedKbIds] = useState<string[]>([]);
   const [draftSelectedExpertId, setDraftSelectedExpertId] = useState<string | null>(null);
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
 
   // Project files state
   const [projectFiles, setProjectFiles] = useState<ProjectFileDTO[]>([]);
@@ -1406,6 +1407,7 @@ export const App: React.FC = () => {
     setEnhanceUndoText(null);
     setDraftSelectedKbIds([]);
     setDraftSelectedExpertId(null);
+    setDraftProjectId(null);
     setQueuedPromptsBySession({});
     queuedPromptsRef.current = {};
     setBrowserState(null);
@@ -1440,6 +1442,7 @@ export const App: React.FC = () => {
     setDraftThinkingLevel(settings.thinkingLevel);
     setDraftSelectedKbIds([]);
     setDraftSelectedExpertId(null);
+    setDraftProjectId(null);
   }, [providers, resolveDefaultModel, settings]);
 
   const handleSelectSession = useCallback(
@@ -2066,7 +2069,7 @@ export const App: React.FC = () => {
     const syncedProjectIds = new Set<string>();
     const uploadHints = {
       sessionId: activeSessionId || null,
-      projectId: activeSession?.projectId || null
+      projectId: activeSession?.projectId || draftProjectId || null
     };
     for (const item of stagedAttachments) {
       if (item.rawFile && !item.attachmentId) {
@@ -2136,14 +2139,18 @@ export const App: React.FC = () => {
       try {
         const previewTitle = stripAttachmentMarkerForPreview(outgoingContent);
         const defaultTitle = previewTitle.length > 26 ? `${previewTitle.slice(0, 26)}…` : previewTitle || '新建任务';
+        const targetProjectId = draftProjectId || attachedProjectId;
         const { session: created } = await api.createSession({
-          projectId: attachedProjectId,
+          projectId: targetProjectId,
           title: defaultTitle,
           mode: draftMode,
           permission: draftPermission,
           model: draftModel || resolveDefaultModel(settings, providers) || undefined,
           thinkingLevel: draftThinkingLevel
         });
+        if (draftProjectId) {
+          setDraftProjectId(null);
+        }
         let session = created;
         if (draftSelectedKbIds.length > 0 || draftSelectedExpertId) {
           const updatedRes = await api.updateSession(created.id, {
@@ -3264,6 +3271,24 @@ export const App: React.FC = () => {
           rightPanelOpen={rightPanelOpen}
           activeSession={activeSession}
           activeProjectName={activeProject?.name ?? activeSession?.projectName ?? null}
+          projects={projects}
+          projectGroups={groups}
+          selectedProjectId={activeSession ? activeSession.projectId : draftProjectId}
+          onSelectTaskProject={(pid) => {
+            if (activeSession) {
+              void handleMoveSessionToProject(activeSession, pid);
+            } else {
+              setDraftProjectId(pid);
+              activeProjectIdRef.current = pid;
+              if (pid) {
+                void loadProjectFiles(pid);
+              }
+            }
+          }}
+          onOpenCreateProject={() => {
+            setCreateProjectGroupId(null);
+            setCreateProjectOpen(true);
+          }}
           projectFiles={activeProject && activeProject.id === activeSession?.projectId ? projectFiles : []}
           messages={messages}
           loadingMessages={loadingMessages}
