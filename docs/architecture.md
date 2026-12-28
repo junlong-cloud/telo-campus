@@ -67,7 +67,7 @@
   - `harness/` 拆分为 `policy.ts`（租户级热调优策略）、`protocol.ts`（前缀缓存规范化与 DeepSeek 思考模式协议适配）、`prompt-builder.ts`（纯静态系统提示前缀 + 每轮临时动态上下文分离，保证多轮历史 KV 前缀缓存不打穿）、`tool-spill.ts`（超大工具输出到达即落盘 + `read_tool_spill` 按编号关键词/行号按需回查，历史只追加不回改）、`context-manager.ts`（临时上下文挂载 + 压近阈值兜底裁剪 + `toolCall/toolResult` 成对安全压缩）、`cache-audit.ts`（连续两轮前缀缓存漂移体检与提示词分项拆账）、`guard.ts`（`HarnessGuard` 步数/超时/Token/防循环守卫 + `checkToolExecutionPolicy` 统一执行拦截 + 轻量 Hook 注册表）、`telemetry.ts`（`cache_read_tokens / cache_write_tokens` 持久化与分模型观测聚合）；
   - 35 项内置工作区工具已从 `pi-runtime.ts` 彻底拆分为 `tools/` 下 5 个按域解耦模块（`knowledge-tools`、`interaction-tools`、`file-tools`、`office-tools`、`web-tools`），通过 `registerWorkspaceToolModule` 插件式装配；
   - `edition-policy.ts` 提供高校 Web 生产版/个人桌面版能力边界策略，避免个人微信/本地浏览器桥在严格高校集群模式越界拉起；
-  - 前端提供「人才培养数字员工协作空间（`MessagesView`）」+「AI 创作任务工作台（`StudioWorkbench`，前台任务模式直连专职 Bot 跳过总管协调）」+「高校治理与 Harness 观测台（`CampusAdminConsole`）」三入口布局，样式按 8 个领域 CSS 模块拆分维护。
+  - 前端提供「数字员工协作空间（`MessagesView`，适合调研/人培等跨环节多助手协同）」+「统一任务引导台（`ChatWorkspace` + `TaskLauncherHome`，合并办公与教学资源创作 6 大场景胶囊，自动挂载对应 Skill 标签并填入结构化模板，发送即进入单任务对话流）」+「高校治理与 Harness 观测台（`CampusAdminConsole`）」三视图布局，样式按 8 个领域 CSS 模块拆分维护。
 - **单轨统一资产目录与技能分层（`assets/skills/`）**：
   - 历史 `assets/roles/` 目录已彻底退役合并至单轨真源 `assets/skills/`（全量 75 项内置技能与专业角色包，全部通过 `read_skill_reference` 按需加载），按 `campus-core`（高校核心必装）、`office-general`（通用办公）、`extended`（扩展技能）三级分层呈现与筛选；
   - `run_role_validator` 异步执行白名单校验脚本（`apps/server/src/catalog.ts` 直接指向 `assets/skills/<slug>/scripts/`，经 `detectPythonRuntime()` 自动适配 Linux `python3` / Windows `python`/`py -3`，严格收窄子进程环境变量白名单），覆盖全部 5 个校验器：

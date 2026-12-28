@@ -105,9 +105,6 @@ const AdminPage = lazy(() =>
 const ScheduledTasksPage = lazy(() =>
   import('./components/ScheduledTasksPage').then((m) => ({ default: m.ScheduledTasksPage }))
 );
-const StudioWorkbench = lazy(() =>
-  import('./components/StudioWorkbench').then((m) => ({ default: m.StudioWorkbench }))
-);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -2898,23 +2895,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleLaunchStudioBot = async (bot: BotDTO, prompt: string, projectId?: string | null) => {
-    try {
-      const res = await api.openBotDm(bot.id);
-      if (projectId) {
-        activeProjectIdRef.current = projectId;
-        void loadProjectFiles(projectId);
-      }
-      await refreshChannels();
-      setActiveChannelId(res.channel.id);
-      setChannelDraftPrompt(prompt);
-      setRoute('messages');
-      notify(`已直连「${bot.name}」创作会话（跳过总管协调，复用个人记忆与校级额度）`);
-    } catch (err) {
-      handleApiFailure(err, '启动专职创作助手失败');
-    }
-  };
-
   const handleCreateTeamGroup = async (team: BotTeamDTO, prompt?: string) => {
     try {
       const existing = channels.find((c) => c.kind === 'group' && c.name === team.name);
@@ -3227,24 +3207,6 @@ export const App: React.FC = () => {
             onOpenDeliverableFolder={(att, pid) => handleOpenDeliverableFolder(att, pid)}
             onWikiChanged={refreshWiki}
             onWorkspaceUpdated={handleWorkspaceUpdated}
-            onNotify={notify}
-          />
-        </Suspense>
-      ) : route === 'studio' ? (
-        <Suspense fallback={<RouteFallback />}>
-          <StudioWorkbench
-            bots={bots}
-            botTeams={botTeams}
-            projects={projects}
-            onLaunchStudioBot={handleLaunchStudioBot}
-            onOpenRenpeiTeam={() => {
-              const renpei = botTeams.find((t) => t.slug === 'renpei-research-team');
-              if (renpei) {
-                void handleCreateTeamGroup(renpei);
-              } else {
-                setRoute('messages');
-              }
-            }}
             onNotify={notify}
           />
         </Suspense>

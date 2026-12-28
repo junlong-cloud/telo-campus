@@ -510,15 +510,28 @@ async function main() {
     await page.waitForSelector('nav[aria-label="主功能导航栏"]', { timeout: 10000 });
     pass('Standalone Admin <-> Workbench navigation');
 
-    // 5a-bis. v0.20 AI Studio Workbench (Task Mode -> Direct Specialist Bot DM bypassing Coordinator)
-    await page.click('button[aria-label="创作台"]');
-    await page.waitForSelector('[data-testid="studio-workbench"]', { timeout: 10000 });
-    await assertNoHorizontalOverflow(page, 'Studio Workbench');
-    await page.fill('#studio-course', '服装工程技术 · 智能服装工艺');
-    await page.fill('#studio-topic', '3D虚拟试衣与版型快速修正实训微课');
-    await page.click('[data-testid="studio-workbench"] button[type="submit"]');
-    await page.waitForSelector('.messages-pane, .telo-msg-shell, .composer-textarea, textarea', { timeout: 10000 });
-    pass('v0.20 Studio Workbench -> Direct Specialist Bot DM', 'bypassed coordinator cleanly with 0 console errors');
+    // 5a-bis. v0.20.2 Unified WorkBuddy-style Task Launcher inside Chat ("会话 / 新建任务")
+    await page.click('button[aria-label="对话"], button[aria-label="会话"]');
+    await page.waitForSelector('[data-testid="task-launcher-home"]', { timeout: 10000 });
+    await assertNoHorizontalOverflow(page, 'Unified Task Launcher (Office)');
+    // Verify 3D模型 & 虚拟仿真 are intentionally hidden while the 6 core pills are present
+    assert.equal(await page.locator('.task-cat-pill', { hasText: '3D模型' }).count(), 0, '3D模型 should be hidden');
+    assert.equal(await page.locator('.task-cat-pill', { hasText: '虚拟仿真' }).count(), 0, '虚拟仿真 should be hidden');
+    assert.equal(await page.locator('.task-cat-pill').count(), 6, 'Expected 6 active task category pills');
+    // Click an office example -> mounts Skill chip + fills structured template into composer
+    await page.locator('[data-testid="task-office-examples"] .task-example-pill').first().click();
+    await page.waitForSelector('[data-testid="composer-mounted-skill"]', { timeout: 5000 });
+    // Switch to 动画微课 -> 4 visual template cards -> Preview modal -> Use template
+    await page.locator('.task-cat-pill', { hasText: '动画微课' }).click();
+    await page.waitForSelector('[data-testid="task-creation-templates"] .task-tpl-card', { timeout: 5000 });
+    await assertNoHorizontalOverflow(page, 'Unified Task Launcher (Creation Templates)');
+    await page.locator('[data-testid="task-creation-templates"] .task-tpl-card').first().locator('button', { hasText: '预览' }).click();
+    await page.waitForSelector('[data-testid="task-template-preview-modal"]', { timeout: 5000 });
+    await page.locator('[data-testid="task-template-preview-modal"] button', { hasText: '使用此模板' }).click();
+    await page.waitForSelector('[data-testid="task-template-preview-modal"]', { state: 'detached', timeout: 5000 });
+    const filledTemplate = await page.locator('.composer-textarea').inputValue();
+    assert.ok(filledTemplate.includes('课程名称：') && filledTemplate.includes('核心知识点：'), 'Structured skill template must populate composer');
+    pass('v0.20.2 Unified Task Launcher (6 pills + Skill chip + Template Preview)', 'Office examples & creation cards verified with 0 errors');
 
     // 5b. Create Project modal has 4-tier Campus visibility selector
     await page.click('button[aria-label="对话"], button[aria-label="会话"]');

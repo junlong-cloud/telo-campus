@@ -76,6 +76,10 @@ interface ComposerProps {
   predictedNextInput?: string;
   onClearPrediction?: () => void;
   focusTick?: number;
+  centered?: boolean;
+  mountedSkill?: { slug: string; label: string } | null;
+  onClearMountedSkill?: () => void;
+  onInsertStructuredTemplate?: () => void;
   topSlot?: React.ReactNode;
   placeholder?: string;
   onSend: (text: string) => void;
@@ -126,6 +130,10 @@ export const Composer: React.FC<ComposerProps> = ({
   predictedNextInput,
   onClearPrediction,
   focusTick = 0,
+  centered = false,
+  mountedSkill = null,
+  onClearMountedSkill,
+  onInsertStructuredTemplate,
   topSlot,
   placeholder,
   onSend,
@@ -473,7 +481,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const displayModel = model || '未选择模型';
 
   return (
-    <div className="composer-dock">
+    <div className={`composer-dock ${centered ? 'composer-dock--centered' : ''}`}>
       <div className="composer-stack" ref={shellRef}>
         {topSlot}
         {/* Slash Command & /skill: Menu */}
@@ -645,8 +653,40 @@ export const Composer: React.FC<ComposerProps> = ({
             </>
           )}
 
-          {(activeExpert || selectedKbs.length > 0) && (
+          {(mountedSkill || activeExpert || selectedKbs.length > 0) && (
             <div className="composer-selected-row">
+              {mountedSkill && (
+                <span
+                  className="composer-skill-chip"
+                  role="status"
+                  data-testid="composer-mounted-skill"
+                  title={`已挂载技能 /skill:${mountedSkill.slug}`}
+                >
+                  <Sparkles size={12} />
+                  <span>{mountedSkill.label}</span>
+                  {onClearMountedSkill && (
+                    <button
+                      type="button"
+                      className="composer-skill-chip-x"
+                      onClick={onClearMountedSkill}
+                      title="取消挂载此技能"
+                      aria-label={`移除技能 ${mountedSkill.label}`}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              )}
+              {mountedSkill && onInsertStructuredTemplate && !value.trim() && (
+                <button
+                  type="button"
+                  className="composer-template-fill-btn"
+                  onClick={onInsertStructuredTemplate}
+                  title="在输入框填入该技能的结构化填空模板"
+                >
+                  填入结构化模板
+                </button>
+              )}
               {activeExpert && expertColors && (
                 <span
                   className="composer-expert-chip"

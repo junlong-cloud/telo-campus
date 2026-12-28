@@ -56,7 +56,12 @@ import { api, ApiError } from '../api/client';
 import { BtwSideCard, type BtwSideState } from './BtwSideCard';
 import { ChatOutlineNav } from './ChatOutlineNav';
 import { Composer, type SlashCommandKey } from './Composer';
-import { TeloLogo } from './BotAvatar';
+import {
+  TASK_CATEGORIES,
+  TaskLauncherHome,
+  type MountedSkillSelection,
+  type TaskCategoryId
+} from './TaskLauncherHome';
 import { ClarityCard } from './ClarityCard';
 import { RichMarkdown } from './RichMarkdown';
 import { DeliverableFilesCard } from './DeliverableFilesCard';
@@ -187,29 +192,6 @@ interface ChatWorkspaceProps {
   onExportSession?: () => void;
   onOpenProviderSettings: () => void;
 }
-
-const STARTER_PROMPTS = [
-  {
-    title: '设计一门本科课程大纲',
-    desc: '按周次规划教学目标、重难点与考核方案',
-    prompt: '请帮我设计一门 16 周的《人工智能导论》本科课程教学大纲，包含每周主题、实验任务和考核权重。'
-  },
-  {
-    title: '梳理科研文献综述框架',
-    desc: '提炼研究脉络、方法对比与待解决痛点',
-    prompt: '请帮我拟定一份关于「大模型在高等教育个性化辅导中的应用」文献综述三级提纲，并列出关键对比维度。'
-  },
-  {
-    title: '整理当前项目文档结构',
-    desc: '列出项目目录文件并生成一份结构化说明',
-    prompt: '请先查看当前项目目录已有文件，帮我整理一份清晰的项目 README.md 结构说明。'
-  },
-  {
-    title: '草拟教研室周工作总结',
-    desc: '按教学运行、科研推进与下周计划分栏整理',
-    prompt: '请帮我起草一份简洁专业的高校教研室本周工作简报模板，包含教学运行、科研进展与下周重点三部分。'
-  }
-];
 
 const ThinkingBlock: React.FC<{
   thinking: string;
@@ -800,6 +782,141 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const currentThinking = activeSession?.thinkingLevel ?? draftThinkingLevel;
   const hasConversation = messages.length > 0 || Boolean(streamingDraft) || approvals.length > 0;
 
+  // WorkBuddy-style unified task launcher state (used when starting a fresh task in Chat route)
+  const [selectedTaskCategoryId, setSelectedTaskCategoryId] = useState<TaskCategoryId>('doc');
+  const [mountedSkill, setMountedSkill] = useState<MountedSkillSelection | null>(null);
+  const [localFocusTick, setLocalFocusTick] = useState(0);
+
+  const activeTaskCategory = useMemo(
+    () => TASK_CATEGORIES.find((c) => c.id === selectedTaskCategoryId) || TASK_CATEGORIES[0],
+    [selectedTaskCategoryId]
+  );
+
+  useEffect(() => {
+    if (hasConversation) {
+      setMountedSkill(null);
+    }
+  }, [activeSession?.id, hasConversation]);
+
+  const handleSendWithMountedSkill = (text: string) => {
+    stickBottomRef.current = true;
+    const raw = text.trim();
+    const skillTag = mountedSkill ? `/skill:${mountedSkill.slug}` : '';
+    const finalPayload =
+      skillTag && raw && !raw.toLowerCase().includes(skillTag.toLowerCase())
+        ? `${skillTag}\n${raw}`
+        : text;
+    if (mountedSkill) setMountedSkill(null);
+    void onSendMessage(finalPayload);
+  };
+
+  const renderTaskComposer = (centered: boolean) => (
+    <Composer
+      value={composerText}
+      onChange={onComposerTextChange}
+      focusTick={composerFocusTick + localFocusTick}
+      centered={centered}
+      mountedSkill={mountedSkill}
+      onClearMountedSkill={() => setMountedSkill(null)}
+      onInsertStructuredTemplate={
+        mountedSkill
+          ? () => {
+              onComposerTextChange(activeTaskCategory.blankTemplate);
+              setLocalFocusTick((n) => n + 1);
+            }
+          : undefined
+      }
+      placeholder={centered ? activeTaskCategory.placeholder : undefined}
+      mode={currentMode}
+      permission={currentPermission}
+      model={currentModel}
+      thinkingLevel={currentThinking}
+      providers={providers}
+      knowledgeBases={knowledgeBases}
+      selectedKbIds={selectedKbIds}
+      activeExpert={activeExpert}
+      installedBots={installedBots}
+      skills={skills}
+      wikiPages={wikiPages}
+      isStreaming={isStreaming}
+      isEnhancing={isEnhancing}
+      canUndoEnhance={canUndoEnhance}
+      predictedNextInput={predictedNextInput}
+      onClearPrediction={onClearPrediction}
+      topSlot={(() => {
+        const pendingApprovals = approvals.filter((a) => a.status === 'pending');
+        const pendingClarities = clarities.filter((c) => c.status === 'pending');
+        if (
+          pendingApprovals.length === 0 &&
+          pendingClarities.length === 0 &&
+          queuedPrompts.length === 0 &&
+          !btwState
+        ) {
+          return null;
+        }
+        return (
+          <>
+            {(pendingApprovals.length > 0 || pendingClarities.length > 0) && (
+              <div className="composer-dock-alerts" aria-label="待你确认的澄清与操作权限">
+                {pendingApprovals.map((approval) => (
+                  <ApprovalCard
+                    key={approval.id}
+                    approval={approval}
+                    busy={Boolean(resolvingApprovalIds[approval.id])}
+                    onResolve={onResolveApproval}
+                  />
+                ))}
+                {pendingClarities.map((clarity) => (
+                  <ClarityCard
+                    key={clarity.id}
+                    clarity={clarity}
+                    submitting={Boolean(resolvingClarityIds[clarity.id])}
+                    onResolve={(cid, payload) => onResolveClarity?.(cid, payload)}
+                  />
+                ))}
+              </div>
+            )}
+            {queuedPrompts.length > 0 && onSteerQueuedPrompt && onWithdrawQueuedPrompt && (
+              <PromptQueueBar
+                items={queuedPrompts}
+                isStreaming={isStreaming}
+                steeringId={steeringQueueId}
+                onSteer={onSteerQueuedPrompt}
+                onWithdraw={onWithdrawQueuedPrompt}
+                onSendNow={onSendQueuedPrompt}
+              />
+            )}
+            {btwState ? <BtwSideCard state={btwState} onClose={() => setBtwState(null)} /> : null}
+          </>
+        );
+      })()}
+      onSend={handleSendWithMountedSkill}
+      onQueue={onQueueMessage}
+      onAskBtw={(q) => void handleAskBtw(q)}
+      onSteer={onSteerMessage}
+      onAbort={onAbortStream}
+      onEnhance={onEnhancePrompt}
+      onUndoEnhance={onUndoEnhance}
+      onChangeMode={onChangeMode}
+      onChangePermission={onChangePermission}
+      onChangeModel={onChangeModel}
+      onChangeThinkingLevel={onChangeThinkingLevel}
+      onToggleKb={onToggleKb}
+      onClearKbs={onClearKbs}
+      onOpenCreateKb={onOpenCreateKb}
+      onManageKbs={onManageKbs}
+      onInspectExpert={onInspectExpert}
+      onClearExpert={onClearExpert}
+      onExecuteSlashCommand={onExecuteSlashCommand}
+      onAttachFiles={onAttachFiles}
+      pendingAttachments={pendingAttachments}
+      onRemoveAttachment={onRemoveAttachment}
+      onClickAttachmentFile={onClickAttachmentFile}
+      onClickAttachmentImage={onClickAttachmentImage}
+      onOpenProviderSettings={onOpenProviderSettings}
+    />
+  );
+
   const handleAskBtw = async (question: string) => {
     setBtwState({ question, answer: '', loading: true, error: null });
     try {
@@ -981,46 +1098,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <p>正在加载会话记录...</p>
           </div>
         ) : !hasConversation ? (
-          <div className="empty-home">
-            <div
-              className="empty-home-logo"
-              style={{ background: 'transparent', boxShadow: 'none', padding: 0 }}
-            >
-              <TeloLogo size={52} motion="interactive" follow="page" seed="chat-home" />
-            </div>
-            <h2>{activeExpert ? activeExpert.name : `你好，${user.displayName || user.username}`}</h2>
-            <p>
-              {activeExpert
+          <TaskLauncherHome
+            greetingTitle={activeExpert ? activeExpert.name : `你好，${user.displayName || user.username}`}
+            greetingSubtitle={
+              activeExpert
                 ? activeExpert.summary
                 : activeSession?.projectId
-                  ? `当前已进入项目「${activeProjectName || activeSession.projectName || '当前项目'}」，可结合右侧文件管理器协同改稿，或在输入框 @ 助手参与。`
-                  : 'Telo 高校 AI 工作伙伴已就绪，输入 @ 可随时召唤空间助手协同完成教学、科研或项目任务。'}
-            </p>
-
-            <div className="starter-grid">
-              {STARTER_PROMPTS.map((item, idx) => {
-                const resolvedItem =
-                  idx === 2 && !activeSession?.projectId
-                    ? {
-                        title: '设计实验课考核评分量表',
-                        desc: '制定分维度评价标准、分值权重与评分细则',
-                        prompt: '请帮我设计一份高校计算机实验课程考核评分量表，包含方案设计、代码实现、实验报告与答辩四个维度及权重说明。'
-                      }
-                    : item;
-                return (
-                  <button
-                    key={resolvedItem.title}
-                    type="button"
-                    className="starter-chip"
-                    onClick={() => onComposerTextChange(resolvedItem.prompt)}
-                  >
-                    <span className="starter-chip-title">{resolvedItem.title}</span>
-                    <span className="starter-chip-desc">{resolvedItem.desc}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                  ? `当前已进入项目「${activeProjectName || activeSession.projectName || '当前项目'}」，可点选下方任务场景挂载技能并结合项目文件协作。`
+                  : '选择场景即可挂载对应技能与结构化模板，或直接输入指令开始任务。'
+            }
+            selectedCategoryId={selectedTaskCategoryId}
+            onSelectCategory={(cat) => {
+              setSelectedTaskCategoryId(cat.id);
+              setMountedSkill({ slug: cat.defaultSkillSlug, label: cat.defaultSkillLabel });
+            }}
+            onPickOfficeExample={(_cat, item) => {
+              setMountedSkill({ slug: item.skillSlug, label: item.skillLabel });
+              onComposerTextChange(item.templatePrompt);
+              setLocalFocusTick((n) => n + 1);
+            }}
+            onUseCreationTemplate={(_cat, tpl) => {
+              setMountedSkill({ slug: tpl.skillSlug, label: tpl.skillLabel });
+              onComposerTextChange(tpl.templatePrompt);
+              setLocalFocusTick((n) => n + 1);
+            }}
+            composerSlot={renderTaskComposer(true)}
+          />
         ) : (
           <div
             ref={scrollRef}
@@ -1033,6 +1136,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               {messages.map((msg) => {
                 if (msg.role === 'user') {
                   const parsedUser = parseMessageAttachments(msg.content);
+                  const skillPrefixMatch = parsedUser.text.match(/^\/skill:([A-Za-z0-9_.-]+)\s*\n?([\s\S]*)$/);
+                  const invokedSlug = skillPrefixMatch ? skillPrefixMatch[1] : null;
+                  const cleanUserBody = skillPrefixMatch ? skillPrefixMatch[2].trim() : parsedUser.text.trim();
+                  const invokedSkillLabel = invokedSlug
+                    ? skills.find((s) => s.slug === invokedSlug)?.label || invokedSlug
+                    : null;
                   return (
                     <div key={msg.id} className="msg-row user" data-outline-msg-id={msg.id}>
                       {parsedUser.attachments.length > 0 && (
@@ -1045,8 +1154,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           />
                         </div>
                       )}
-                      {parsedUser.text.trim() && (
-                        <div className="msg-bubble">{parsedUser.text}</div>
+                      {(invokedSkillLabel || cleanUserBody) && (
+                        <div className="msg-bubble">
+                          {invokedSkillLabel && (
+                            <div className="msg-user-skill-pill">技能：{invokedSkillLabel}</div>
+                          )}
+                          {cleanUserBody}
+                        </div>
                       )}
                     </div>
                   );
@@ -1541,7 +1655,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Bottom Floating Composer (with ephemeral /btw Side-Question Card cleanly stacked inside) */}
+        {/* Bottom Floating Composer (rendered here only when conversation is active or loading) */}
         {hasConversation && (
           <ChatOutlineNav
             items={messages.filter((m) => m.role === 'user')}
@@ -1549,101 +1663,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           />
         )}
 
-        <Composer
-          value={composerText}
-          onChange={onComposerTextChange}
-          focusTick={composerFocusTick}
-          mode={currentMode}
-          permission={currentPermission}
-          model={currentModel}
-          thinkingLevel={currentThinking}
-          providers={providers}
-          knowledgeBases={knowledgeBases}
-          selectedKbIds={selectedKbIds}
-          activeExpert={activeExpert}
-          installedBots={installedBots}
-          skills={skills}
-          wikiPages={wikiPages}
-          isStreaming={isStreaming}
-          isEnhancing={isEnhancing}
-          canUndoEnhance={canUndoEnhance}
-          predictedNextInput={predictedNextInput}
-          onClearPrediction={onClearPrediction}
-          topSlot={(() => {
-            const pendingApprovals = approvals.filter((a) => a.status === 'pending');
-            const pendingClarities = clarities.filter((c) => c.status === 'pending');
-            if (
-              pendingApprovals.length === 0 &&
-              pendingClarities.length === 0 &&
-              queuedPrompts.length === 0 &&
-              !btwState
-            ) {
-              return null;
-            }
-            return (
-              <>
-                {(pendingApprovals.length > 0 || pendingClarities.length > 0) && (
-                  <div className="composer-dock-alerts" aria-label="待你确认的澄清与操作权限">
-                    {pendingApprovals.map((approval) => (
-                      <ApprovalCard
-                        key={approval.id}
-                        approval={approval}
-                        busy={Boolean(resolvingApprovalIds[approval.id])}
-                        onResolve={onResolveApproval}
-                      />
-                    ))}
-                    {pendingClarities.map((clarity) => (
-                      <ClarityCard
-                        key={clarity.id}
-                        clarity={clarity}
-                        submitting={Boolean(resolvingClarityIds[clarity.id])}
-                        onResolve={(cid, payload) => onResolveClarity?.(cid, payload)}
-                      />
-                    ))}
-                  </div>
-                )}
-                {queuedPrompts.length > 0 && onSteerQueuedPrompt && onWithdrawQueuedPrompt && (
-                  <PromptQueueBar
-                    items={queuedPrompts}
-                    isStreaming={isStreaming}
-                    steeringId={steeringQueueId}
-                    onSteer={onSteerQueuedPrompt}
-                    onWithdraw={onWithdrawQueuedPrompt}
-                    onSendNow={onSendQueuedPrompt}
-                  />
-                )}
-                {btwState ? <BtwSideCard state={btwState} onClose={() => setBtwState(null)} /> : null}
-              </>
-            );
-          })()}
-          onSend={(text) => {
-            stickBottomRef.current = true;
-            onSendMessage(text);
-          }}
-          onQueue={onQueueMessage}
-          onAskBtw={(q) => void handleAskBtw(q)}
-          onSteer={onSteerMessage}
-          onAbort={onAbortStream}
-          onEnhance={onEnhancePrompt}
-          onUndoEnhance={onUndoEnhance}
-          onChangeMode={onChangeMode}
-          onChangePermission={onChangePermission}
-          onChangeModel={onChangeModel}
-          onChangeThinkingLevel={onChangeThinkingLevel}
-          onToggleKb={onToggleKb}
-          onClearKbs={onClearKbs}
-          onOpenCreateKb={onOpenCreateKb}
-          onManageKbs={onManageKbs}
-          onInspectExpert={onInspectExpert}
-          onClearExpert={onClearExpert}
-          onExecuteSlashCommand={onExecuteSlashCommand}
-          onAttachFiles={onAttachFiles}
-          pendingAttachments={pendingAttachments}
-          onRemoveAttachment={onRemoveAttachment}
-          onClickAttachmentFile={onClickAttachmentFile}
-          onClickAttachmentImage={onClickAttachmentImage}
-          onOpenProviderSettings={onOpenProviderSettings}
-        />
+        {(hasConversation || loadingMessages) && renderTaskComposer(false)}
       </div>
     </main>
   );
