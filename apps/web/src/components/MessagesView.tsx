@@ -43,6 +43,8 @@ import {
   Loader2,
   MessageCircleQuestion,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Paperclip,
   Pin,
   PinOff,
@@ -325,6 +327,8 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
       return nextMap;
     });
   };
+  // Left Messages rail width & collapsible state (matches Sidebar in 会话)
+  const [railCollapsed, setRailCollapsed] = useState(false);
   const [railWidth, setRailWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('telo_msg_sidebar_w'));
@@ -1853,11 +1857,11 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   };
 
   return (
-    <div className="telo-split-view">
-      {/* Left Messages List (exact Mira Fig 1 aesthetic!) */}
+    <div className={`telo-split-view telo-msg-split ${railCollapsed ? 'rail-collapsed' : ''}`}>
+      {/* Left Messages List (collapsible side rail, never flips into a top banner on narrow viewports) */}
       <aside
         className={`telo-sub-rail ${resizingRail ? 'resizing' : ''}`}
-        style={{ width: railWidth, flexBasis: railWidth }}
+        style={railCollapsed ? undefined : { width: railWidth, flexBasis: railWidth }}
       >
         <div className="telo-sub-header">
           <div>
@@ -1867,15 +1871,27 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
               <span>{user.displayName || user.username} 的 Telo</span>
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            title="拉多个助手建工作群"
-            aria-label="新建工作群"
-            onClick={openCreateGroupModal}
-          >
-            <Plus size={17} />
-          </button>
+          <div className="telo-sub-header-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              title="拉多个助手建工作群"
+              aria-label="新建工作群"
+              onClick={openCreateGroupModal}
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="折叠消息列表"
+              aria-label="折叠消息列表"
+              data-testid="msg-rail-collapse-btn"
+              onClick={() => setRailCollapsed(true)}
+            >
+              <PanelLeftClose size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="telo-sub-search">
@@ -2087,6 +2103,18 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
           <>
             <header className="telo-msg-header">
               <div className="telo-msg-header-left">
+                {railCollapsed && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="展开消息列表"
+                    aria-label="展开消息列表"
+                    data-testid="msg-rail-expand-btn"
+                    onClick={() => setRailCollapsed(false)}
+                  >
+                    <PanelLeftOpen size={16} />
+                  </button>
+                )}
                 {activeChannel.kind === 'group' ? (
                   <GroupAvatarCollage
                     members={activeChannel.memberBots.map((m) => ({
@@ -2637,17 +2665,6 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                                 <CornerUpLeft size={12} />
                                 引用回复
                               </button>
-                              {!isUser && m.taskSessionId && onOpenTaskSession && (
-                                <button
-                                  type="button"
-                                  className="telo-quote-reply-btn telo-task-link-btn"
-                                  onClick={() => onOpenTaskSession(m.taskSessionId!)}
-                                  title="跳转到独立任务会话查看完整过程与产出文件"
-                                >
-                                  <ExternalLink size={12} />
-                                  查看任务会话
-                                </button>
-                              )}
                             </div>
                           </div>
                         </div>
@@ -3453,7 +3470,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
             onMouseDown={(e) => e.stopPropagation()}
             onSubmit={handleCreateGroup}
           >
-            <div className="dialog-header">
+            <div className="dialog-head">
               <h3>新建多助手工作群</h3>
               <button type="button" className="icon-btn" onClick={() => setCreateGroupOpen(false)}>
                 <X size={16} />
@@ -3522,7 +3539,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
               </div>
             </div>
 
-            <div className="dialog-actions">
+            <div className="dialog-foot">
               <button type="button" className="btn" onClick={() => setCreateGroupOpen(false)}>
                 取消
               </button>

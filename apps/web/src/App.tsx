@@ -537,13 +537,28 @@ export const App: React.FC = () => {
     [channels, activeChannelId]
   );
 
+  const botChannelProjectIds = useMemo(
+    () =>
+      new Set(
+        channels
+          .map((c) => c.projectId)
+          .filter((id): id is string => Boolean(id))
+      ),
+    [channels]
+  );
+
+  const taskProjects = useMemo(
+    () => projects.filter((p) => !p.isBotWorkspace && !botChannelProjectIds.has(p.id)),
+    [projects, botChannelProjectIds]
+  );
+
   const activeProject = useMemo(() => {
     const pid =
       route === 'messages'
         ? pinnedPanelProjectId ?? activeChannel?.projectId ?? null
-        : activeSession?.projectId;
+        : activeSession?.projectId ?? draftProjectId;
     return pid ? projects.find((p) => p.id === pid) ?? null : null;
-  }, [projects, activeSession?.projectId, route, pinnedPanelProjectId, activeChannel?.projectId]);
+  }, [projects, activeSession?.projectId, draftProjectId, route, pinnedPanelProjectId, activeChannel?.projectId]);
 
   const installedBots = useMemo(() => bots.filter((b) => b.installed && b.enabled), [bots]);
   const runningBotCount = useMemo(() => agentRuns.filter((r) => r.status === 'running').length, [agentRuns]);
@@ -1444,6 +1459,7 @@ export const App: React.FC = () => {
     setRoute('chat');
     setActiveSessionId(null);
     activeSessionIdRef.current = null;
+    setDraftProjectId(null);
     activeProjectIdRef.current = null;
     setMessages([]);
     setApprovals([]);
@@ -1489,6 +1505,7 @@ export const App: React.FC = () => {
 
       const existing = sessions.find((s) => s.projectId === project.id);
       if (existing) {
+        setDraftProjectId(null);
         setActiveSessionId(existing.id);
         activeSessionIdRef.current = existing.id;
         setStreamingDraft(null);
@@ -1498,29 +1515,20 @@ export const App: React.FC = () => {
         return;
       }
 
-      try {
-        const { session } = await api.createSession({
-          projectId: project.id,
-          title: `${project.name} 对话`,
-          mode: settings.defaultMode,
-          permission: settings.defaultPermission,
-          model: resolveDefaultModel(settings, providers) || undefined,
-          thinkingLevel: settings.thinkingLevel
-        });
-        setSessions((prev) => [session, ...prev]);
-        setActiveSessionId(session.id);
-        activeSessionIdRef.current = session.id;
-        setMessages([]);
-        setApprovals([]);
-        setStreamingDraft(null);
-        setStreamError(null);
-        setPredictedNextInput('');
-        await loadProjectFiles(project.id);
-      } catch (err) {
-        handleApiFailure(err, '创建项目会话失败');
-      }
+      // Enter clean draft state bound to this project; real session row is created only on first message send
+      setActiveSessionId(null);
+      activeSessionIdRef.current = null;
+      setDraftProjectId(project.id);
+      setMessages([]);
+      setApprovals([]);
+      setClarities([]);
+      setStreamingDraft(null);
+      setStreamError(null);
+      setPredictedNextInput('');
+      await loadProjectFiles(project.id);
+      setComposerFocusTick((n) => n + 1);
     },
-    [handleApiFailure, loadProjectFiles, loadSessionDetail, providers, resolveDefaultModel, sessions, settings]
+    [loadProjectFiles, loadSessionDetail, sessions]
   );
 
   const handleRenameSession = async (sessionId: string, title: string) => {
@@ -1866,32 +1874,23 @@ export const App: React.FC = () => {
   };
 
   const handleNewSessionInProject = async (project: ProjectDTO) => {
-    try {
-      const { session } = await api.createSession({
-        projectId: project.id,
-        title: `${project.name} 对话`,
-        mode: draftMode,
-        permission: draftPermission,
-        model: draftModel || resolveDefaultModel(settings, providers) || undefined,
-        thinkingLevel: draftThinkingLevel
-      });
-      setSessions((prev) => [session, ...prev]);
-      setActiveSessionId(session.id);
-      activeSessionIdRef.current = session.id;
-      setPinnedPanelProjectId(project.id);
-      activeProjectIdRef.current = project.id;
-      setMessages([]);
-      setApprovals([]);
-      setClarities([]);
-      setStreamingDraft(null);
-      setStreamError(null);
-      setRoute('chat');
+    setActiveSessionId(null);
+    activeSessionIdRef.current = null;
+    setDraftProjectId(project.id);
+    setPinnedPanelProjectId(project.id);
+    activeProjectIdRef.current = project.id;
+    setMessages([]);
+    setApprovals([]);
+    setClarities([]);
+    setStreamingDraft(null);
+    setStreamError(null);
+    setPredictedNextInput('');
+    setRoute('chat');
+    if (window.innerWidth >= 1280) {
       openRightPanelTab('files');
-      void loadProjectFiles(project.id, true);
-      setComposerFocusTick((n) => n + 1);
-    } catch (err) {
-      handleApiFailure(err, '在项目中新建对话失败');
     }
+    void loadProjectFiles(project.id, true);
+    setComposerFocusTick((n) => n + 1);
   };
 
   const handleTogglePinProject = async (project: ProjectDTO) => {
@@ -3151,6 +3150,7 @@ export const App: React.FC = () => {
           }
           groups={groups}
           projects={projects}
+          botChannelProjectIds={botChannelProjectIds}
           activeProjectId={activeProject?.id ?? null}
           onCollapse={() => setSidebarCollapsed(true)}
           onNavigate={setRoute}
@@ -3322,7 +3322,7 @@ export const App: React.FC = () => {
           rightPanelOpen={rightPanelOpen}
           activeSession={activeSession}
           activeProjectName={activeProject?.name ?? activeSession?.projectName ?? null}
-          projects={projects}
+          projects={taskProjects}
           projectGroups={groups}
           selectedProjectId={activeSession ? activeSession.projectId : draftProjectId}
           onSelectTaskProject={(pid) => {

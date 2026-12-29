@@ -279,19 +279,36 @@ export function createSessionsRouter(
   router.get('/sessions', (req: AuthedRequest, res) => {
     const user = req.authUser!;
     const includeChannelTraces = String(req.query.includeChannelTraces || '') === '1';
-    const sql = includeChannelTraces
-      ? `SELECT s.*, p.name AS project_name
-         FROM chat_sessions s
-         LEFT JOIN projects p ON p.id = s.project_id
-         WHERE s.tenant_id = ? AND s.user_id = ?
-         ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC`
-      : `SELECT s.*, p.name AS project_name
-         FROM chat_sessions s
-         LEFT JOIN projects p ON p.id = s.project_id
-         WHERE s.tenant_id = ? AND s.user_id = ?
-           AND s.title NOT LIKE '[任务 · %'
-         ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC`;
-    const rows = appDb.db.prepare(sql).all(user.tenantId, user.id) as unknown as SessionRow[];
+    const rows = includeChannelTraces
+      ? (appDb.db
+          .prepare(
+            `SELECT s.*, p.name AS project_name
+             FROM chat_sessions s
+             LEFT JOIN projects p ON p.id = s.project_id
+             WHERE s.tenant_id = ? AND s.user_id = ?
+             ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC`
+          )
+          .all(user.tenantId, user.id) as unknown as SessionRow[])
+      : (appDb.db
+          .prepare(
+            `SELECT s.*, p.name AS project_name
+             FROM chat_sessions s
+             LEFT JOIN projects p ON p.id = s.project_id
+             WHERE s.tenant_id = ? AND s.user_id = ?
+               AND s.title NOT LIKE '[任务 · %'
+               AND NOT (
+                 s.project_id IS NOT NULL
+                 AND s.project_id IN (
+                   SELECT c.project_id FROM chat_channels c
+                   WHERE c.tenant_id = ? AND c.user_id = ? AND c.project_id IS NOT NULL
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM chat_messages m WHERE m.session_id = s.id
+                 )
+               )
+             ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC`
+          )
+          .all(user.tenantId, user.id, user.tenantId, user.id) as unknown as SessionRow[]);
     res.json({ sessions: rows.map(mapSession) });
   });
 

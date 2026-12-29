@@ -2010,25 +2010,34 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
   .work-panel-resizer {
     display: none;
   }
-  .app-shell.telo-dual-shell .sidebar {
+  .app-shell.telo-dual-shell:not(.sidebar-collapsed) .sidebar {
     width: 224px !important;
     min-width: 200px !important;
     flex-basis: 224px !important;
   }
-  .telo-sub-rail {
+  .app-shell.telo-dual-shell.sidebar-collapsed .sidebar {
+    width: 0 !important;
+    min-width: 0 !important;
+    flex-basis: 0 !important;
+    opacity: 0 !important;
+    border-right: none !important;
+    pointer-events: none !important;
+  }
+  .telo-split-view:not(.rail-collapsed) > .telo-sub-rail {
     width: 224px !important;
     min-width: 196px !important;
+    flex-basis: 224px !important;
   }
 }
 
 /* Standard 1280px laptop comfort: slightly trimmer side rails when 3 columns are open */
 @media (max-width: 1320px) and (min-width: 1181px) {
-  .app-shell.telo-dual-shell .sidebar {
+  .app-shell.telo-dual-shell:not(.sidebar-collapsed) .sidebar {
     width: 228px;
     min-width: 200px;
     flex-basis: 228px;
   }
-  .telo-sub-rail {
+  .telo-split-view:not(.rail-collapsed) > .telo-sub-rail {
     width: 232px;
     min-width: 200px;
   }
@@ -2037,16 +2046,21 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
   }
 }
 
-/* Mobile Web (<= 768px): stack Messages sub-rail as compact top channel bar so main chat keeps full width */
+/* Narrow viewports (<= 768px): keep Messages left rail vertical & collapsible; only stack Files/Members filter rails */
 @media (max-width: 768px) {
   .work-panel:not(.closed) {
     width: calc(100vw - 48px) !important;
     max-width: calc(100vw - 48px) !important;
   }
-  .telo-split-view {
+  .telo-split-view.telo-msg-split:not(.rail-collapsed) > .telo-sub-rail {
+    width: 206px !important;
+    min-width: 186px !important;
+    flex-basis: 206px !important;
+  }
+  .telo-split-view:not(.telo-msg-split) {
     flex-direction: column !important;
   }
-  .telo-split-view > .telo-sub-rail {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail {
     width: 100% !important;
     min-width: 0 !important;
     max-width: none !important;
@@ -2057,16 +2071,16 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     border-right: none !important;
     border-bottom: 1px solid var(--ds-border-default);
   }
-  .telo-split-view > .telo-sub-rail .telo-sub-header {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-header {
     padding: 8px 12px 4px;
   }
-  .telo-split-view > .telo-sub-rail .telo-space-pill,
-  .telo-split-view > .telo-sub-rail .telo-sub-search,
-  .telo-split-view > .telo-sub-rail .sidebar-resizer,
-  .telo-split-view > .telo-sub-rail .telo-sub-section-title {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-space-pill,
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-search,
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .sidebar-resizer,
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-section-title {
     display: none;
   }
-  .telo-split-view > .telo-sub-rail .telo-sub-nav {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-nav {
     display: flex;
     flex-direction: row;
     overflow-x: auto;
@@ -2074,21 +2088,21 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     gap: 6px;
     padding: 2px 10px 6px;
   }
-  .telo-split-view > .telo-sub-rail .telo-sub-nav-item {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-nav-item {
     flex: 0 0 auto;
     width: auto;
     padding: 5px 10px;
     gap: 6px;
     border-radius: 999px;
   }
-  .telo-split-view > .telo-sub-rail .telo-sub-nav-icon {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-nav-icon {
     width: 22px;
     height: 22px;
   }
-  .telo-split-view > .telo-sub-rail .telo-sub-nav-text small {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-nav-text small {
     display: none;
   }
-  .telo-split-view > .telo-sub-rail .telo-sub-scroll {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-sub-scroll {
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -2097,7 +2111,7 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     gap: 6px;
     padding: 2px 10px 8px;
   }
-  .telo-split-view > .telo-sub-rail .telo-lib-nav-group {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-lib-nav-group {
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -2105,24 +2119,24 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     gap: 6px;
     margin: 0;
   }
-  .telo-split-view > .telo-sub-rail .telo-lib-nav-item {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-lib-nav-item {
     flex: 0 0 auto;
     width: auto;
     white-space: nowrap;
     padding: 5px 10px;
     border-radius: 999px;
   }
-  .telo-split-view > .telo-sub-rail .telo-member-row {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-member-row {
     flex: 0 0 auto;
     width: auto;
     padding: 4px 10px 4px 6px;
     gap: 6px;
     border-radius: 999px;
   }
-  .telo-split-view > .telo-sub-rail .telo-member-row-body small {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-rail .telo-member-row-body small {
     display: none;
   }
-  .telo-split-view > .telo-sub-main {
+  .telo-split-view:not(.telo-msg-split) > .telo-sub-main {
     margin: 0 !important;
     border-radius: 0 !important;
     border: none !important;
@@ -2130,14 +2144,6 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     flex: 1 1 auto !important;
     min-height: 0 !important;
     padding: 14px 12px 32px !important;
-  }
-  .telo-split-view > .telo-sub-rail .telo-chan-item {
-    flex: 0 0 auto;
-    max-width: none;
-    padding: 5px 10px;
-  }
-  .telo-split-view > .telo-sub-rail .telo-chan-item p {
-    display: none;
   }
   .telo-starter-box {
     margin-left: 0 !important;
@@ -2151,10 +2157,18 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     min-width: 0 !important;
     flex: 1 1 auto !important;
   }
-  .app-shell.telo-dual-shell .sidebar:not(.collapsed) {
+  .app-shell.telo-dual-shell:not(.sidebar-collapsed) .sidebar {
     width: 214px !important;
     min-width: 204px !important;
     flex-basis: 214px !important;
+  }
+  .app-shell.telo-dual-shell.sidebar-collapsed .sidebar {
+    width: 0 !important;
+    min-width: 0 !important;
+    flex-basis: 0 !important;
+    opacity: 0 !important;
+    border-right: none !important;
+    pointer-events: none !important;
   }
   .telo-sub-main.telo-kb-full-main {
     padding: 14px 12px 28px !important;

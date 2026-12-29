@@ -40,6 +40,7 @@ interface SidebarProps {
   attentionSessionId?: string | null;
   groups: ProjectGroupDTO[];
   projects: ProjectDTO[];
+  botChannelProjectIds?: Set<string>;
   activeProjectId: string | null;
   onCollapse: () => void;
   onNavigate: (route: NavRoute) => void;
@@ -82,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   attentionSessionId = null,
   groups,
   projects,
+  botChannelProjectIds,
   activeProjectId,
   onCollapse,
   onNewTask,
@@ -297,7 +299,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const archivedSessions = sessions.filter((s) => Boolean(s.archived));
 
   const groupIds = new Set(groups.map((g) => g.id));
-  const manualProjects = projects.filter((p) => !p.isBotWorkspace || p.id === activeProjectId);
+  const manualProjects = projects.filter((p) => {
+    if (p.isBotWorkspace) return false;
+    if (botChannelProjectIds?.has(p.id)) return false;
+    return true;
+  });
   const ungroupedProjects = manualProjects.filter((p) => !p.groupId || !groupIds.has(p.groupId));
 
   const renderSessionRow = (s: SessionDTO, scope: SessionRowScope) => {

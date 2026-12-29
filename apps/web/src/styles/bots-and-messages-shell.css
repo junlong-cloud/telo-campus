@@ -217,6 +217,27 @@
   font-weight: 600;
 }
 
+.telo-sub-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.telo-split-view.telo-msg-split > .telo-sub-rail {
+  transition: width var(--dur-norm) var(--ease-out), flex-basis var(--dur-norm) var(--ease-out), opacity var(--dur-fast);
+}
+
+.telo-split-view.telo-msg-split.rail-collapsed > .telo-sub-rail {
+  width: 0 !important;
+  min-width: 0 !important;
+  flex-basis: 0 !important;
+  opacity: 0 !important;
+  border-right: none !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+}
+
 .telo-sub-scroll {
   flex: 1;
   overflow-y: auto;
