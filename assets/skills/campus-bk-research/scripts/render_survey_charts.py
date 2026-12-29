@@ -545,22 +545,44 @@ def render_cluster_dashboard(spec, out_path):
         d.text((cx + 30, y0 + 120), str(k.get("title", "")), font=f_bold(27), fill=PALETTE["text"])
         d.text((cx + 30, y0 + 168), str(k.get("sub", "")), font=f_reg(23), fill=PALETTE["slate"])
 
-    # Left: uniform 0-100% share bars with labels strictly outside track right edge
+    # Left: uniform 0-100% share bars with collision-free dynamic label gutter & 2-line wrapping
     lx0, ly0, lx1, ly1 = 84, 468, 1110, 1150
     d.rounded_rectangle([lx0, ly0, lx1, ly1], radius=18, fill=PALETTE["bg"], outline=PALETTE["grid"], width=3)
     d.text((lx0 + 34, ly0 + 28), spec.get("leftTitle", "核心占比指标（统一 0–100% 比例尺）"), font=f_bold(30), fill=PALETTE["navy"])
     bars = spec.get("leftBars") or []
-    bx0, bw = lx0 + 340, 340
-    label_x = bx0 + bw + 22
+    wrapped_labels = [wrap_label(str(b.get("label", "")), max_chars=12) for b in bars[:5]]
+    max_lbl_w = 0
+    for wl in wrapped_labels:
+        for ln in wl.split("\n"):
+            tw, _ = text_size(d, ln, f_bold(23))
+            if tw > max_lbl_w:
+                max_lbl_w = tw
+    max_val_w = 120
+    for b in bars[:5]:
+        pct_raw = safe_float(b.get("pct"))
+        vtxt = str(b.get("valueLabel") or ("待核实" if pct_raw is None else f"{pct_raw:g}%"))
+        tw, _ = text_size(d, vtxt, f_bold(23))
+        if tw + 16 > max_val_w:
+            max_val_w = min(220, tw + 16)
+    lbl_gutter = min(400, max(290, max_lbl_w + 26))
+    bx0 = lx0 + 34 + lbl_gutter
+    bw = max(220, (lx1 - 30 - max_val_w - 18) - bx0)
+    label_x = bx0 + bw + 18
     by = ly0 + 108
     for idx, b in enumerate(bars[:5]):
         pct_raw = safe_float(b.get("pct"))
         pct = max(0.0, min(100.0, pct_raw if pct_raw is not None else 0.0))
         col = resolve_color(b.get("color"), COLOR_CYCLE[idx % len(COLOR_CYCLE)])
-        d.text((lx0 + 34, by + 15), str(b.get("label", "")), font=f_bold(25), fill=PALETTE["text"])
+        wl = wrapped_labels[idx]
+        if "\n" in wl:
+            lns = wl.split("\n")
+            d.text((lx0 + 34, by + 4), lns[0], font=f_bold(22), fill=PALETTE["text"])
+            d.text((lx0 + 34, by + 34), lns[1], font=f_bold(22), fill=PALETTE["text"])
+        else:
+            d.text((lx0 + 34, by + 16), wl, font=f_bold(23), fill=PALETTE["text"])
         d.rounded_rectangle([bx0, by + 10, bx0 + bw, by + 56], radius=10, fill=(238, 243, 249))
         if pct_raw is None:
-            d.rounded_rectangle([bx0, by + 10, bx0 + 110, by + 56], radius=10, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=2)
+            d.rounded_rectangle([bx0, by + 10, bx0 + min(110, bw), by + 56], radius=10, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=2)
             d.text((label_x, by + 18), str(b.get("valueLabel") or "待核实"), font=f_bold(23), fill=PALETTE["amber_txt"])
         else:
             fill_w = max(20, int(bw * (pct / 100.0)))

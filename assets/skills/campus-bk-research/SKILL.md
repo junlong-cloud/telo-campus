@@ -14,13 +14,13 @@ description: 面向职业本科与高职专业建设，先分三批并行深研�
 
 ## 2. 三批附件并行深研（fast 档 + compactReturn 瘦身 + 供需硬算账）
 主控只传文件路径不吞大文本，按 4 条非重叠维度并行取证并沉淀 `evidence_sources.json`：
-- **第 1 批**：`teaching-expert` 写 `A1`（先判 2025 758 项标准覆盖路径）；`researcher` 写 `A2`（含 1–2 份贴专业专项技术政策）与 `A3`（必查本省同类本科近 3–5 年公开招生计划）。
+- **第 1 批**：`teaching-expert` 写 `A1`（先判 2025 758 项标准覆盖路径）；`researcher` 写 `A2`（含专项技术政策）与 `A3`（查本省同类本科近 3–5 年公开招生计划）。**调研助手单次搜索 ≤6 次，优先 `web_search`，非必要不开浏览器，拿到实数立即落盘。**
 - **第 2 批**：`researcher` 写 `B1`（含地市规上企业数/营收/出口实数、三级人才缺口锚点、协会与企业名录）；`teaching-expert` 写 `B2`（三级岗位阶梯）；`sheet-analyst` 写 `B3`（OSTA 2015→2022 双码与报考梯队）。
 - **第 3 批**：`sheet-analyst` 写 `C1`（实训对标 + 含学时表与三阶段迁徙的完整问卷）；`teaching-expert` 写 `C2`（含三维代表课程对照）。
 - 每批完工停下，聊天区**只报 3–5 条极简要点（≤250 字）**并引导老师点下方「A 继续下一批 / B 反馈问题」卡片（禁刷长表与文字版菜单）。
 
 ## 3. 正文强模型写 + 内置脚本一键出图 + 附件程序直拼
-- 终稿由强模型**只写正文 1–4 部分**落盘 `报告正文_1至4部分.md`，`sheet-analyst` 按 `04` 规范写 `survey_charts_spec.json`；调 `assemble_survey_report(mode="assemble", chartsSpecFileName="survey_charts_spec.json")` 自动出 6–8 张 PNG 图、直拼 14 附件与页底脚注并一键出 `.docx`，最后由 `reviewer` 落盘 `红队审校意见书.md`。
+- 终稿分两轮稳步收口（防单轮超时）：**合稿轮**由强模型只写 `报告正文_1至4部分.md`（图注直接写在 `![图 3-1 标题[^n]](file.png)` 内，勿在图下重复再写一行图题），`sheet-analyst` 写 `survey_charts_spec.json`，调 `assemble_survey_report(mode="assemble")` 自动出图、直拼 14 附件与脚注导 `.docx` 并附回传清单；**红队轮**单独派 `reviewer` 落盘 `红队审校意见书.md`。
 - 合稿交付末尾必附「校本补充回传清单」（问卷对应附件 9–11、实训/师资台账与纪要对应第三部分及附件 3/4/12/13、现场照对应附件 14）；后续收到回收问卷 Excel/CSV 或现场照，调 `assemble_survey_report(mode="refill_survey")` 自动实算、插实证图入正文、嵌照入附件 14 并重导新版 Word。
 
 ## 4. 铁律与红线

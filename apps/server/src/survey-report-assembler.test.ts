@@ -815,7 +815,7 @@ test('v0.21.3 MOE-submission hygiene: zero kb://, ontology, script, or batch-ID 
       agency: '人力资源和社会保障部',
       title: '《中华人民共和国职业分类大典（2022年版）》',
       period: '2022年',
-      url: 'kb://kbf_29e7aa7c12db45b2'
+      url: 'https://www.mohrss.gov.cn/SYrlzyhshbzb/zcfg/flfg/202209/t20220928_466100.html'
     }
   ];
 
@@ -855,7 +855,15 @@ test('v0.21.3 MOE-submission hygiene: zero kb://, ontology, script, or batch-ID 
   assert.ok(!res.assembledMarkdown.includes('脚本实算'), '脚本实算 must be stripped');
   assert.ok(!res.assembledMarkdown.includes('evidence_sources.json'), 'internal json filename must be stripped');
   assert.ok(!res.assembledMarkdown.includes('待补与缺口'), 'internal draft subsection must be stripped from Appendix 1');
-  assert.ok(res.assembledMarkdown.includes('[^1]:') && res.assembledMarkdown.includes('[^2]:'), 'alphanumeric footnotes must normalize to sequential numeric [^1] [^2]');
+  assert.ok(
+    res.assembledMarkdown.includes('[^1]:') && !res.assembledMarkdown.includes('[^2]:'),
+    'internal own-school ontology footnote must be dropped, leaving only verifiable external footnote [^1]'
+  );
+  assert.ok(
+    res.assembledMarkdown.includes('[https://www.mohrss.gov.cn/'),
+    'external verifiable footnote must display clickable https:// URL'
+  );
+  assert.ok(!res.assembledMarkdown.includes('学校专业建设档案'), 'dropped own-school footnote text must not appear in footnotes');
 
   // Chart sourceLabel sanitization
   const cleanChartSrc = sanitizeChartSourceLabel(
@@ -1000,6 +1008,30 @@ test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 emp
       `expected 6 distinct embedded images (4 empirical charts + 2 Appendix 14 photos), got ${mediaFiles.length}: ${mediaFiles.join(', ')}`
     );
     assert.equal(drawingCount, 6, `expected 6 <w:drawing> elements in document.xml, got ${drawingCount}`);
+
+    // 4. Duplicate figure caption dedup check: ![图 3-1 标题](img) followed by explicit "图 3-1 标题[^1][^2]" must emit strictly ONE caption while preserving footnotes
+    const dedupDocx = await buildProDocxBuffer({
+      title: '测试去重图题',
+      includeCover: false,
+      includeToc: false,
+      projectDir: tmpDir,
+      markdownBody: [
+        '## 第三部分 调研分析',
+        '',
+        '![图 3-1 山东与潍坊纺织服装产业基础及县域集群格局](photo_01_lutai.png)',
+        '',
+        '图 3-1 山东与潍坊纺织服装产业基础及县域集群格局[^1][^2]',
+        '',
+        '[^1]: 数据来源：山东省工信厅新闻发布会（2026年）',
+        '[^2]: 数据来源：潍坊市工信局（2025年）'
+      ].join('\n')
+    });
+    const dedupZip = readZipArchive(dedupDocx);
+    const dedupDocXml = dedupZip.get('word/document.xml')?.toString('utf8') || '';
+    const capMatches = dedupDocXml.match(/山东与潍坊纺织服装产业基础及县域集群格局/g) || [];
+    assert.equal(capMatches.length, 1, `expected strictly 1 deduplicated figure caption, got ${capMatches.length}`);
+    const fnRefMatches = dedupDocXml.match(/<w:footnoteReference /g) || [];
+    assert.equal(fnRefMatches.length, 2, `explicit caption footnotes [^1][^2] must be preserved, got ${fnRefMatches.length}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

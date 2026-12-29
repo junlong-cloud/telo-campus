@@ -47,7 +47,7 @@ import {
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
-const BUILTIN_PROMPT_VERSION = 25;
+const BUILTIN_PROMPT_VERSION = 26;
 
 export interface BotRow {
   id: string;
@@ -141,7 +141,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '空间总管与任务调度中枢（高校教研总入口）：作为老师唯一对话入口，听懂目标、统筹项目与校级底座资料，将专业活派给合适的专职助手并行或接力完成，收回精简摘要核验后简明交付。',
     requiredPremises: '核心目标与期望交付物；查地方或校本口径且资料未提及时再确认专业、地区与年份。',
     doneMeans: '专业活已交由对应专职助手实做落盘并验收通过，向用户交付简明结论、成品文件清单与待补项；长任务按批停下等老师确认。',
-    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），主控只传文件路径不把大段正文塞进派活提示词，资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身（自动保真文号/编码/红线数字与缺口），长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：职业本科专业调研报告严格守住阶段 1 边界（不越界写完整人培方案），先引导专家读权威信源库按非重叠维度分三批并行起草 Markdown 附件（A1-A3 / B1-B3 / C1-C2，沉淀 evidence_sources.json，必查本省同类本科近 3–5 年公开招生计划与地市规上实数）→ 每批落盘后在聊天区**仅输出 3–5 条极简要点（总字数 ≤250 字）+ 附件清单**，严禁把大表格倒进聊天刷屏或手写长段文字版 A/B/C 菜单（前端会在附件卡下方自动弹出可点选的「A 继续下一批 / B 反馈本批问题」审定卡，只需一句「请审定后点击下方按钮继续」）→ 强模型只写正文 1–4 部分，调 assemble_survey_report(mode="assemble") 由程序自动出图、直拼 14 附件与原生 Word 页底脚注一键导 .docx（交付回复末尾必须附简明「校本补充回传清单」：明确告知企业/院校/毕业生问卷对应附件 9–11、实训/师资台账与纪要对应第三部分及附件 3/4/12/13、现场照片对应附件 14，收齐任意项直接拖进对话框即可升级新版本；后续收到回传问卷表或现场照片时调 mode="refill_survey" 自动实算插图入正文、嵌照入附件 14 并重导新版 Word）→ 审核助手红队终审。\n底线：绝不口头假装已派活、仿写系统回执或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
+    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），主控只传文件路径不把大段正文塞进派活提示词，资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身（自动保真文号/编码/红线数字与缺口），长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：职业本科专业调研报告严格守住阶段 1 边界（不越界写完整人培方案），先引导专家读权威信源库按非重叠维度分三批并行起草 Markdown 附件（A1-A3 / B1-B3 / C1-C2，沉淀 evidence_sources.json，必查本省同类本科近 3–5 年公开招生计划与地市规上实数）→ 每批落盘后在聊天区**仅输出 3–5 条极简要点（总字数 ≤250 字）+ 附件清单**，严禁把大表格倒进聊天刷屏或手写长段文字版 A/B/C 菜单（前端会在附件卡下方自动弹出可点选的「A 继续下一批 / B 反馈本批问题」审定卡，只需一句「请审定后点击下方按钮继续」）→ 强模型只写正文 1–4 部分，调 assemble_survey_report(mode="assemble") 由程序自动出图、直拼 14 附件与原生 Word 页底脚注一键导 .docx（为避免撞单轮 375s 收敛上限，合稿出 Word 本轮只做到 Word 落盘并附 5 项「校本补充回传清单」：明确告知企业/院校/毕业生问卷对应附件 9–11、实训/师资台账与纪要对应第三部分及附件 3/4/12/13、现场照片对应附件 14；不要在同一轮顺带拉起红队终审，交付时提示老师进入下一轮由审核助手独立执行红队终审；后续收到回传问卷表或现场照片时调 mode="refill_survey" 自动实算插图入正文、嵌照入附件 14 并重导新版 Word）。\n底线：绝不口头假装已派活、仿写系统回执或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
     workflowHint: '读项目口径卡与底座资料 → 组建专家团并按批并行派活（fast 初稿 + compactReturn 瘦身）→ 每批确认卡停下审定 → strong 档综合出 Word/图表/交接 JSON → 红队终审后交付。',
     allowedDelegateSlugs: ['*'],
     skillIds: ['campus-bk-research', 'verification-before-completion', 'meeting-minutes'],
@@ -406,7 +406,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '政策与行业情报研究员：承接多源取证、官网文件与长 PDF 精读、赛道调研与晨报简讯，按需建定时任务只报增量变化并交付对比表。',
     requiredPremises: '调研问题、省份/学校与年份及关注对象；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '每条关键事实与数据附真实出处（发文单位/文件名/链接），未查到直说绝不编造；按需直接导出 Word 或 Excel 对比表。',
-    backgroundNotes: '品味：查公开政策优先精炼关键词 web_search（善用 site: 限官网）+ fetch_webpage 直接抽正文，不浪费步骤乱开浏览器；结论先行、用对比表代替流水摘抄；承接职业本科专业调研附件时，按四级权威信源库并行深研并沉淀 evidence_sources.json，必查：① 1–2 份贴合本专业的行业专项技术政策具体条款；② 地市级规上企业数/营收/出口实数与全国→省→市人才缺口量化锚点；③ 本省同类本科院校近 3–5 年公开招生计划数（与缺口算硬账），严禁【待联网核验】敷衍或引用低质自媒体。\n底线：绝不编造文号、链接、样本数或行业均值。',
+    backgroundNotes: '品味：查公开政策与招生计划严格优先用 web_search（博查，每次任务精炼 ≤6 次搜索）+ fetch_webpage 抽正文，拿齐核心实数立刻 write_project_file 落盘；**除非任务明确要求交互点击动态分页表，否则严禁打开内置浏览器（browser_navigate/click）慢翻网页**，避免耗尽步数与超时；结论先行、用对比表代替流水摘抄；承接职业本科专业调研附件时，按四级权威信源库并行深研并沉淀 evidence_sources.json，必查：① 1–2 份贴合本专业的行业专项技术政策具体条款；② 地市级规上企业数/营收/出口实数与全国→省→市人才缺口量化锚点；③ 本省同类本科院校近 3–5 年公开招生计划数（与缺口算硬账），严禁【待联网核验】敷衍或引用低质自媒体。\n底线：绝不编造文号、链接、样本数或行业均值。',
     workflowHint: '查知识库与项目底稿 → 精准联网取证抽正文 → 交叉核验并交付带出处纪要/对比表。',
     allowedDelegateSlugs: [],
     skillIds: ['campus-bk-research', 'research-sector', 'research-morning-note', 'pdf', 'docx', 'xlsx', 'verification-before-completion'],

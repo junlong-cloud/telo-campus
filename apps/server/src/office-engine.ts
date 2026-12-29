@@ -805,18 +805,48 @@ function parseMarkdownToDocxChildren(
       continue;
     }
 
-    // Markdown image: ![alt](path) (supports footnote markers like [^1] inside alt caption)
+    // Markdown image: ![alt](path) (supports footnote markers like [^1] inside alt caption,
+    // and deduplicates an immediately following explicit "图 3-1 ..." caption line while preserving its footnotes)
     const imgMatch = /^!\[((?:[^\[\]]|\[\^[^\s\]]+\])*)\]\(([^)]+)\)$/.exec(trimmed);
     if (imgMatch) {
       const alt = (imgMatch[1] || '').trim();
       const src = (imgMatch[2] || '').trim();
       const resolvedImg = opts.allowImages ? resolveProjectImage(src, opts.projectDir) : null;
+
+      // Peek ahead past blank lines for an explicit figure caption line (e.g. "图 3-1 标题[^1][^2]" or "**图 3-1 ...**")
+      let nextIdx = i + 1;
+      while (nextIdx < lines.length && !lines[nextIdx]!.trim()) nextIdx++;
+      let explicitCaption: string | null = null;
+      if (nextIdx < lines.length) {
+        const nextRaw = lines[nextIdx]!.trim();
+        const unwrapped = nextRaw
+          .replace(/^\*{1,2}(.+?)\*{1,2}$/, '$1')
+          .replace(/^_{1,2}(.+?)_{1,2}$/, '$1')
+          .trim();
+        const looksLikeFigCaption =
+          /^(?:图\s*[\dA-Za-z一二三四五六七八九十][\dA-Za-z一二三四五六七八九十\-.—–]*|图[:：])\s*\S+/.test(unwrapped) &&
+          unwrapped.length <= 160 &&
+          !unwrapped.includes('。') &&
+          !unwrapped.startsWith('#') &&
+          !unwrapped.startsWith('|');
+        if (looksLikeFigCaption) {
+          explicitCaption = unwrapped;
+        }
+      }
+
       if (resolvedImg) {
+        const effectiveCaption = explicitCaption
+          ? explicitCaption
+          : alt
+            ? /^(?:图\s*[\dA-Za-z一二三四五六七八九十]|图[:：])/.test(alt)
+              ? alt
+              : `图：${alt}`
+            : '';
         children.push(
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            keepNext: Boolean(alt),
-            spacing: { before: 120, after: alt ? 40 : 120 },
+            keepNext: Boolean(effectiveCaption),
+            spacing: { before: 120, after: effectiveCaption ? 40 : 120 },
             children: [
               new ImageRun({
                 data: resolvedImg.buffer,
@@ -826,13 +856,12 @@ function parseMarkdownToDocxChildren(
             ]
           })
         );
-        if (alt) {
-          const captionText = /^(?:图\s*[\dA-Za-z一二三四五六七八九十]|图[:：])/.test(alt) ? alt : `图：${alt}`;
+        if (effectiveCaption) {
           children.push(
             new Paragraph({
               alignment: AlignmentType.CENTER,
               spacing: { before: 0, after: 120 },
-              children: parseInlineRuns(captionText, {
+              children: parseInlineRuns(effectiveCaption, {
                 size: 18,
                 color: DOC_COLOR_MUTED,
                 footnoteRegistry: opts.footnoteRegistry
@@ -847,7 +876,7 @@ function parseMarkdownToDocxChildren(
             spacing: { before: 80, after: 100 },
             children: [
               new TextRun({
-                text: `[附图：${alt || src}]`,
+                text: `[附图：${explicitCaption || alt || src}]`,
                 size: 19,
                 color: DOC_COLOR_MUTED,
                 italics: true,
@@ -857,7 +886,7 @@ function parseMarkdownToDocxChildren(
           })
         );
       }
-      i++;
+      i = explicitCaption ? nextIdx + 1 : i + 1;
       continue;
     }
 

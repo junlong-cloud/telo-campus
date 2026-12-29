@@ -250,6 +250,43 @@ export function sanitizeChartSourceLabel(raw: string, meta?: Pick<SurveyReportMe
   return s;
 }
 
+export function isInternalSelfFootnote(src: EvidenceSourceItem, meta: SurveyReportMeta): boolean {
+  let rawUrl = String(src.url || '').trim();
+  if (!/^https?:\/\//i.test(rawUrl) && Array.isArray(src.mergedMembers)) {
+    for (const mem of src.mergedMembers) {
+      if (mem && typeof mem === 'object' && typeof mem.url === 'string' && /^https?:\/\//i.test(mem.url.trim())) {
+        rawUrl = mem.url.trim();
+        break;
+      }
+    }
+  }
+  // Any source with a real external public http(s) URL is verifiable and should be kept as a footnote
+  if (/^https?:\/\//i.test(rawUrl)) return false;
+
+  const agency = String(src.agency || src.publisher || src.organization || src.source || '').trim();
+  const title = String(src.title || '').trim();
+  const combined = `${agency} ${title} ${src.docNo || ''} ${src.period || ''}`;
+
+  // External national / provincial / municipal / industry / peer-college authoritative sources are kept
+  const externalAuthoritativeRe =
+    /教育部|工信部|工业和信息化部|人社部|人力资源|发改委|国家统计局|海关总署|商务部|财政部|市场监管|国家数据局|国务院|省人民政府|省政府|省工信厅|省教育厅|省发改委|省商务厅|省人社厅|市政府|市人民政府|市工信局|市商务局|市人社局|行业协会|纺织工业联合会|服装协会|职教集团|大众日报|齐鲁网|人民网|新华|中国纺织报|科创中国|职业分类大典|国家职业技能标准|专业简介|专业教学标准|教职成|工信部联|鲁工信|青岛大学|山东理工大学|德州学院|招生网|招生信息网/;
+  if (
+    externalAuthoritativeRe.test(agency) ||
+    /职业分类大典|国家职业技能标准|专业简介（2022|专业教学标准|教职成〔|工信部联|鲁工信/.test(title)
+  ) {
+    return false;
+  }
+
+  // Own-school / ontology / teaching-group / internal-gap self-citations do not belong in page-bottom footnotes
+  const ownSchoolOrInternalRe =
+    /本体库|专业本体|本体知识库|校本已审定|学校专业建设档案|项目口径卡|口径卡|本项目教研|教研建议|专业建设调研组|待补清单|待核实|待学校提供|待回收|现设方案基准|有效统计集|模块重构|已审定条目|概念实例|语义口径/;
+  if (ownSchoolOrInternalRe.test(combined)) return true;
+  if (meta.organization && agency.includes(meta.organization)) return true;
+  if (/山东科技职业大学/.test(agency) && !/招生|公报|年报/.test(title)) return true;
+  if (!agency || agency === '—') return true;
+  return false;
+}
+
 export function sanitizeOfficialFootnote(src: EvidenceSourceItem, meta: SurveyReportMeta): string {
   const schoolPlanLabel = `《${meta.majorName}${meta.majorCode ? `（${meta.majorCode}）` : ''}专业现行人才培养方案与教学计划》`;
   const schoolOrg = meta.organization || `${meta.majorName}专业建设调研组`;
@@ -348,12 +385,12 @@ export function sanitizeOfficialFootnote(src: EvidenceSourceItem, meta: SurveyRe
     if (normalizedInner) titlePart = `《${normalizedInner}》`;
   }
 
-  const agencyPart = publicUrl ? `[${agency}](${publicUrl})` : agency;
   const metaTail = [docNo && !titlePart.includes(docNo) ? docNo : '', period && !titlePart.includes(period) ? period : '']
     .filter(Boolean)
     .join('，');
   const suffix = metaTail ? `（${metaTail}）` : '';
-  return `数据来源：${agencyPart}${titlePart ? `：${titlePart}` : ''}${suffix}`;
+  const urlTail = publicUrl ? `，[${publicUrl}](${publicUrl})` : '';
+  return `数据来源：${agency}${titlePart ? `：${titlePart}` : ''}${suffix}${urlTail}`;
 }
 
 export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): string {
@@ -1126,26 +1163,49 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
       : appendicesBlockRaw;
 
   // Deterministic Footnote Compilation (supports numeric & alphanumeric IDs + idAliases,
-  // auto-normalizes alphanumeric IDs like [^B1-07] into clean sequential [^1]..[^N] for Word)
+  // drops self-referential internal/school-ontology footnotes during publication assembly,
+  // and normalizes remaining external/authoritative citations into clean sequential [^1]..[^N] with clickable URLs)
   let combinedWithoutDefs = `${cleanMainBody}\n\n${appendicesBlock}`;
-  const usedOrder: string[] = [];
-  const usedSet = new Set<string>();
+  const rawUsedOrder: string[] = [];
+  const rawUsedSet = new Set<string>();
   for (const m of combinedWithoutDefs.matchAll(/\[\^([^\s\]]+)\]/g)) {
     const key = m[1]!.trim();
-    if (!usedSet.has(key)) {
-      usedSet.add(key);
-      usedOrder.push(key);
+    if (!rawUsedSet.has(key)) {
+      rawUsedSet.add(key);
+      rawUsedOrder.push(key);
     }
   }
 
-  const hasNonNumericKeys = usedOrder.some((k) => !/^\d+$/.test(k));
+  const droppedSelfKeys = new Set<string>();
+  if (sanitizeForPublication) {
+    for (const key of rawUsedOrder) {
+      const src = sourceMap.get(key);
+      if (src && isInternalSelfFootnote(src, input.meta)) {
+        droppedSelfKeys.add(key);
+      } else if (!src && inlineDefs.has(key)) {
+        const defText = inlineDefs.get(key)!;
+        if (
+          !/https?:\/\//i.test(defText) &&
+          /校本已审定|学校专业建设档案|本体库|专业本体|项目口径卡|本项目教研/.test(defText)
+        ) {
+          droppedSelfKeys.add(key);
+        }
+      }
+    }
+  }
+
+  const usedOrder = rawUsedOrder.filter((k) => !droppedSelfKeys.has(k));
+  const usedSet = new Set(usedOrder);
+  const needsRewrite = droppedSelfKeys.size > 0 || usedOrder.some((k) => !/^\d+$/.test(k));
   const keyToOutputId = new Map<string, string>();
   usedOrder.forEach((origKey, idx) => {
-    keyToOutputId.set(origKey, hasNonNumericKeys ? String(idx + 1) : origKey);
+    keyToOutputId.set(origKey, needsRewrite ? String(idx + 1) : origKey);
   });
-  if (hasNonNumericKeys) {
+  if (needsRewrite) {
     combinedWithoutDefs = combinedWithoutDefs.replace(/\[\^([^\s\]]+)\]/g, (_full, rawKey: string) => {
-      const mapped = keyToOutputId.get(rawKey.trim());
+      const k = rawKey.trim();
+      if (droppedSelfKeys.has(k)) return '';
+      const mapped = keyToOutputId.get(k);
       return mapped ? `[^${mapped}]` : _full;
     });
   }
