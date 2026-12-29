@@ -1,9 +1,9 @@
 import type { KbWikiPageType, OntologyVerificationStatus } from '@teachcub/shared';
 
 // ============================================================================
-// Built-in Higher-Ed Read-Only Ontology Seed Data (Shandong Polytechnic Univ.)
-// 1) Campus-Wide Public Base (National Vocational-Bachelor Policies / Catalog / OSTA)
-// 2) Major-Scoped Ontology KB: 280402 服装工程技术 (strictly major-permission scoped)
+// Built-in Unified Read-Only Campus Ontology KB Seed (Shandong Polytechnic Univ.)
+// Single unified KB card (`山科职本专业本体知识库`), scoped internally by major
+// across National Standards + Campus Governance + 5 First-Batch Majors.
 // ============================================================================
 
 export interface SeedKbFolder {
@@ -82,23 +82,63 @@ export interface BuiltinOntologyKbSeed {
   proposals: SeedOntologyProposal[];
 }
 
+export const SHANKE_FIVE_MAJORS_ORG_SEED: Array<{
+  deptCode: string;
+  deptName: string;
+  sortOrder: number;
+  majors: Array<{ code: string; name: string }>;
+}> = [
+  {
+    deptCode: 'D01',
+    deptName: '服装与纺织学院',
+    sortOrder: 1,
+    majors: [{ code: '280402', name: '服装工程技术' }]
+  },
+  {
+    deptCode: 'D03',
+    deptName: '机电与机器人学院',
+    sortOrder: 3,
+    majors: [
+      { code: '260304', name: '机器人技术' },
+      { code: '260101', name: '机械设计制造及自动化' }
+    ]
+  },
+  {
+    deptCode: 'D04',
+    deptName: '汽车工程学院',
+    sortOrder: 4,
+    majors: [{ code: '260702', name: '新能源汽车工程技术' }]
+  },
+  {
+    deptCode: 'D05',
+    deptName: '信息工程学院',
+    sortOrder: 5,
+    majors: [{ code: '310203', name: '软件工程技术' }]
+  }
+];
+
 export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
   {
-    idPrefix: 'kb_official_campus_base_',
-    name: '全校公共底座｜国家职本与产教政策本体库',
+    idPrefix: 'kb_official_campus_ontology_',
+    name: '山科职本专业本体知识库',
     description:
-      '全校师生只读共享：汇总教育部职业本科专业目录（339专业）、2025教学标准体系、OSTA 职业分类大典（1,687细类）及职业本科人培五大硬红线。',
+      '校级内置只读专业本体中枢：融合国家标准域、校级治理域与专业本体域（首批覆盖服装工程技术、机器人技术、新能源汽车工程技术、软件工程技术、机械设计制造及自动化 5 大职本专业），按所属专业/院系权限自动隔离。',
     visibility: 'campus_shared',
+    deptCode: 'D01',
+    deptName: '服装与纺织学院',
+    majorCode: '280402',
+    majorName: '服装工程技术',
     folders: [
-      { path: '/国家政策', name: '国家政策', parentPath: '/' },
-      { path: '/专业目录与国标', name: '专业目录与国标', parentPath: '/' },
-      { path: '/校级人培红线', name: '校级人培红线', parentPath: '/' }
+      { path: '/国家政策与教学标准', name: '国家政策与教学标准', parentPath: '/' },
+      { path: '/校级治理与人培红线', name: '校级治理与人培红线', parentPath: '/' },
+      { path: '/行业调研与标杆院校', name: '行业调研与标杆院校', parentPath: '/' },
+      { path: '/岗课能力与证书标准', name: '岗课能力与证书标准', parentPath: '/' }
     ],
     docs: [
       {
         key: 'doc_moe_2026_1',
         name: '教职成〔2026〕1号-深化职业教育教学关键要素改革意见.md',
-        folderPath: '/国家政策',
+        folderPath: '/国家政策与教学标准',
         tags: ['国家官方', '五大关键要素', '职业本科'],
         content: `# 教育部关于深化职业教育教学关键要素改革的意见（教职成〔2026〕1号）
 
@@ -112,280 +152,106 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
       {
         key: 'doc_redlines',
         name: '职业本科人才培养方案五大红线与省厅7表规范.md',
-        folderPath: '/校级人培红线',
+        folderPath: '/校级治理与人培红线',
         tags: ['校级规范', '人培红线', '省厅7表'],
         content: `# 职业本科人才培养方案量化红线与省厅导入表规范
 
 ## 一、五大硬红线（一票否决）
 1. **实践教学学时占比 > 60%**（按有效统计集合 S_eff 计算）；
 2. **选修课学时占比 > 10%**；
-3. **公共基础课学时占比 > 25%**；
-4. **专业拓展课程须同时包含必修与选修**（省厅平台无「专业选修课」独立入口）；
-5. **总学时 = 理论学时 + 实践学时**、各学期周学时与总学分三维守恒。
-
-## 二、省厅 7 张导入表（TPL-01 ~ TPL-07）
-覆盖专业基本情况、课程设置总表、教学进程安排表、实践教学体系表、职业资格证书对应表、师资与实训条件表，编码遵循 BK 规范并支持零依赖自动核验。`
+3. **公共基础课学时占比 > 25%**（全校 17 门公共基础必修课底板锁定）；
+4. **专业拓展课程须同时包含必修课与选修课**（省厅无独立专业选修入口）；
+5. **总学分、总学时与理论/实践学时保持三维严格守恒**。`
       },
       {
         key: 'doc_osta_catalog',
-        name: '国家职业分类大典(2022)与职本专业目录索引摘要.md',
-        folderPath: '/专业目录与国标',
-        tags: ['OSTA', '专业目录', '官方底座'],
-        content: `# 国家职业教育专业目录与 OSTA 职业大典索引摘要
+        name: '教育部2025教学标准与OSTA职业分类大典对照索引.md',
+        folderPath: '/国家政策与教学标准',
+        tags: ['OSTA大典', '专业目录', '教学标准'],
+        content: `# 教育部职业教育专业目录（339职本专业）与 OSTA 职业分类大典索引
 
-- 教育部职业教育专业目录覆盖 **339 个职业本科专业**（含工学、管理学、艺术学等学士学位对应关系）；
-- 教育部 2022 版职业本科专业简介共 **90 份**，2025 版职业本科专业教学标准共 **64 项**；
-- 人社部 OSTA《中华人民共和国职业分类大典（2022年版）》收录 **1,687 个细类职业**、**759 项国家职业技能标准**；
-- 凡涉及职业编码与技能等级证书，必须以 OSTA 官方编码核验，严禁编造。`
-      }
-    ],
-    wikis: [
-      {
-        slug: 'overview-campus-base',
-        title: '全校职本公共底座总览',
-        pageType: 'summary',
-        folder: '概览',
-        sourceDocKeys: ['doc_moe_2026_1', 'doc_redlines', 'doc_osta_catalog'],
-        linkedSlugs: ['concept-five-redlines', 'concept-seven-elements', 'entity-osta-standard'],
-        content: `# 全校职本公共底座总览
-
-本知识库面向全校师生开放（只读），沉淀职业本科专业调研、人才培养方案编制、课程能力图谱与课程标准共用的国家权威政策、专业目录、OSTA 职业编码与校级量化红线。
-
-- 政策依据：[[concept-seven-elements|教育部教职成〔2026〕1号五大关键要素改革]]
-- 质量底线：[[concept-five-redlines|职业本科人培五大硬红线与省厅 7 表]]
-- 编码准绳：[[entity-osta-standard|OSTA 职业分类大典与 339 职本专业目录]]`
+- **280402 服装工程技术**：四年制工学学士，主依据 2022 版专业简介（暂无 2025 职本国标），对接服装制版师（6-14-01-01）、服装裁剪工（6-14-01-02）。
+- **260304 机器人技术**：依据 2025 版职业本科教学标准，对接工业机器人系统操作员（6-31-01-12）。
+- **260702 新能源汽车工程技术**：依据 2025 版职业本科教学标准，对接汽车维修工（4-12-01-01）。
+- **310203 软件工程技术**：依据 2025 版职业本科教学标准，对接计算机软件测试员（4-04-05-03）。
+- **260101 机械设计制造及自动化**：依据 2025 版职业本科教学标准，对接多工序数控机床操作调整工（6-18-01-10）。`
       },
-      {
-        slug: 'concept-five-redlines',
-        title: '职业本科人培五大硬红线',
-        pageType: 'concept',
-        folder: '规范与红线',
-        sourceDocKeys: ['doc_redlines'],
-        linkedSlugs: ['overview-campus-base', 'concept-seven-elements'],
-        content: `# 职业本科人培五大硬红线
-
-在编制与修订四年制职业本科人才培养方案时，系统校验器强制核查以下五条硬规则：
-1. 实践学时占比 **> 60%**；
-2. 选修课学时占比 **> 10%**；
-3. 公共基础课学时占比 **> 25%**；
-4. 专业拓展课程同时含必修与选修；
-5. 总学时、理论/实践学时与学分三维平衡。
-
-相关上位改革要求见 [[concept-seven-elements|五大关键要素与七要素能力图谱]]。`
-      },
-      {
-        slug: 'concept-seven-elements',
-        title: '五大关键要素与七要素课程能力图谱',
-        pageType: 'synthesis',
-        folder: '国家政策',
-        sourceDocKeys: ['doc_moe_2026_1'],
-        linkedSlugs: ['overview-campus-base', 'concept-five-redlines', 'entity-osta-standard'],
-        content: `# 五大关键要素与七要素课程能力图谱
-
-依据《教职成〔2026〕1号》，职业本科核心课需按七要素打穿岗课对接链路：
-\`核心工作项目 → 典型工作任务 → 标准工作流程 → 核心职业能力 → 技能点 → 知识点 → 素养点\`。
-
-在人培结构约束上需同步满足 [[concept-five-redlines|职业本科五大硬红线]]，职业与证书编码对齐 [[entity-osta-standard|OSTA 职业分类大典]]。`
-      },
-      {
-        slug: 'entity-osta-standard',
-        title: 'OSTA 职业分类大典与职本专业目录',
-        pageType: 'entity',
-        folder: '标准索引',
-        sourceDocKeys: ['doc_osta_catalog'],
-        linkedSlugs: ['overview-campus-base', 'concept-seven-elements'],
-        content: `# OSTA 职业分类大典与职本专业目录
-
-- 339 个职业本科专业目录及学士学位对应表；
-- 90 份 2022 版专业简介 + 64 项 2025 版国家教学标准；
-- 1,687 个细类职业编码 + 759 项国家职业技能标准。`
-      }
-    ],
-    entities: [
-      {
-        entityKey: 'policy:moe-2026-1',
-        entityType: '政策依据',
-        name: '教职成〔2026〕1号（教学关键要素改革）',
-        aliases: ['2026年1号文', '五大关键要素意见'],
-        summary: '教育部关于深化职业教育教学关键要素改革的指导文件，确立核心课七要素图谱要求。',
-        properties: { docNumber: '教职成〔2026〕1号', issuer: '教育部', effectiveYear: 2026 },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_moe_2026_1'],
-        confidence: 1.0
-      },
-      {
-        entityKey: 'standard:vb-catalog-339',
-        entityType: '国家标准',
-        name: '职业教育专业目录（339 职本专业）',
-        aliases: ['职本专业目录', '专业目录339'],
-        summary: '教育部现行职业本科专业代码、大类归属及学士学位授予门类权威目录。',
-        properties: { majorCount: 339, brief2022Count: 90, standard2025Count: 64 },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_osta_catalog'],
-        confidence: 1.0
-      },
-      {
-        entityKey: 'standard:osta-2022',
-        entityType: '国家标准',
-        name: 'OSTA 职业分类大典（2022版）',
-        aliases: ['职业分类大典', '1687细类职业'],
-        summary: '人社部权威职业编码库（1,687 细类职业）与 759 项国家职业技能标准索引。',
-        properties: { occupationCount: 1687, skillStandardCount: 759, source: 'osta.org.cn' },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_osta_catalog'],
-        confidence: 1.0
-      },
-      {
-        entityKey: 'rule:vb-practice-60',
-        entityType: '硬红线规则',
-        name: '职业本科实践学时占比 > 60%',
-        aliases: ['实践红线60%', '职本学时红线'],
-        summary: '四年制职业本科人培方案实践教学学时占总学时必须严格大于 60%，选修 > 10%，公基 > 25%。',
-        properties: { practiceMinPct: 60, electiveMinPct: 10, generalMinPct: 25, extensionDualMode: true },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_redlines'],
-        confidence: 1.0
-      },
-      {
-        entityKey: 'rule:provincial-7tables',
-        entityType: '硬红线规则',
-        name: '省厅 7 张职业本科人培导入表（TPL-01~07）',
-        aliases: ['省厅7表', '人培导入模板'],
-        summary: '山东省职业本科人培平台标准 7 张导入表结构与自动校验规约。',
-        properties: { tableCount: 7, validator: 'check_provincial_7tables.py' },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_redlines'],
-        confidence: 1.0
-      }
-    ],
-    relations: [
-      {
-        fromEntityKey: 'policy:moe-2026-1',
-        relType: 'governs',
-        toEntityKey: 'rule:vb-practice-60',
-        label: '指导确立',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_moe_2026_1'
-      },
-      {
-        fromEntityKey: 'rule:vb-practice-60',
-        relType: 'validated_by',
-        toEntityKey: 'rule:provincial-7tables',
-        label: '落表核验',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_redlines'
-      },
-      {
-        fromEntityKey: 'standard:vb-catalog-339',
-        relType: 'aligns_with',
-        toEntityKey: 'standard:osta-2022',
-        label: '对接职业编码',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_osta_catalog'
-      },
-      {
-        fromEntityKey: 'policy:moe-2026-1',
-        relType: 'references',
-        toEntityKey: 'standard:vb-catalog-339',
-        label: '依据专业目录',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_osta_catalog'
-      }
-    ],
-    proposals: []
-  },
-  {
-    idPrefix: 'kb_official_major_280402_',
-    name: '服装工程技术（280402）专业本体库',
-    description:
-      '服装工程技术职业本科专属本体知识库（只读）：沉淀 280402 行业调研证据链、岗位群、典型工作任务、职业能力、核心支撑课程与 OSTA 职业技能标准映射。',
-    visibility: 'major_shared',
-    deptCode: 'D01',
-    deptName: '服装与纺织学院',
-    majorCode: '280402',
-    majorName: '服装工程技术',
-    folders: [
-      { path: '/行业调研与政策', name: '行业调研与政策', parentPath: '/' },
-      { path: '/岗课能力映射', name: '岗课能力映射', parentPath: '/' },
-      { path: '/课程与证书标准', name: '课程与证书标准', parentPath: '/' }
-    ],
-    docs: [
       {
         key: 'doc_280402_survey',
-        name: '服装工程技术(280402)人才需求调研核心证据摘要.md',
-        folderPath: '/行业调研与政策',
-        tags: ['280402', '行业调研', '山东产业'],
-        content: `# 服装工程技术（280402）人才需求调研核心证据摘要
+        name: '服装工程技术(280402)人才需求调研与8校标杆对标摘要.md',
+        folderPath: '/行业调研与标杆院校',
+        tags: ['280402', '行业调研', '标杆院校'],
+        content: `# 服装工程技术（280402）人才需求调研与 8 校标杆对标核心摘要
 
 - **产业底座**：山东拥有规上纺织服装企业 **2,909 家**、国家级产业集群 **22 个**；潍坊规上服装企业 **547 家**，营收 **495.9 亿元**（占全省 15.1%）。
-- **省内供给缺口**：山东省 3 所公办本科 2025 年公开服装工程类招生计划合计 **196 人**，全省仅 1 所职业本科开设 280402，高端智能制版与数智产线工程人才存在结构性缺口。
-- **专项政策**：依据《纺织工业数字化转型实施方案》《工信部联消费〔2026〕98号》推动 3D 虚拟试衣、智能吊挂与 MES 产线深度融合。`
+- **省内供给缺口**：山东省 3 所公办本科 2025 年公开服装工程类招生计划合计 **196 人**，全省仅 1 所职业本科开设 280402。
+- **8 校标杆对标**：已采集浙江纺织服装、成都轻工、武汉纺织等 8 所标杆高校培养方案原件，形成学分/实践占比/核心课隔离对标矩阵。`
       },
       {
         key: 'doc_280402_jobs',
         name: '表3-2-1与表4-3-1-服装工程技术岗位任务能力课程对应表.md',
-        folderPath: '/岗课能力映射',
-        tags: ['岗课对接', '能力图谱', '表3-2-1'],
+        folderPath: '/岗课能力与证书标准',
+        tags: ['岗课对接', '能力图谱', '280402'],
         content: `# 服装工程技术（280402）岗位—能力—核心课程对应矩阵
 
 | 核心岗位群 | OSTA 职业编码 | 核心职业能力 | 核心支撑课程（学时 / 实践学时） |
 | :--- | :--- | :--- | :--- |
-| 智能制版与3D打版工程师 | 6-14-01-01（服装制版师） | 3D虚拟试衣与工业版型修正、CAD智能推板 | 《女装版型设计》（64/44）、《3D服装虚拟仿真与智能制版》（72/52） |
+| 智能制版与3D打版工程师 | 6-14-01-01（服装制版师） | 3D虚拟试衣与工业版型修正、CAD智能推板 | 《女装版型设计》（80/52）、《3D服装虚拟仿真与智能制版》（72/52） |
 | 数字化服装工艺工程师 | 6-14-01-02（服装裁剪工） | 智能工艺单编制、特种面料工艺参数优化 | 《智能服装工艺设计》（64/42） |
 | 智能缝制产线运营工程师 | 4-01-06-02（数字化管理师） | 吊挂产线节拍平衡、RFID与MES追溯调度 | 《服装智能制造与MES系统应用》（64/44） |`
       },
       {
         key: 'doc_280402_cert',
         name: '2022版专业简介与服装制版师四级标准要点.md',
-        folderPath: '/课程与证书标准',
+        folderPath: '/岗课能力与证书标准',
         tags: ['2022专业简介', '职业资格', '服装制版师'],
         content: `# 服装工程技术（280402）2022专业简介与证书对接
 
 - 专业代码：**280402**，修业年限：四年，授予工学学士学位；
-- 说明：280402 暂无 2025 版职本国家教学标准，主依据教育部 2022 版专业简介并融合地方产业转型需求；
 - 核心证书：**服装制版师（四级/中级工，OSTA 6-14-01-01）**，职业本科应届生在校可直报四级并冲刺三级（高级工）。`
       }
     ],
     wikis: [
       {
-        slug: 'major-280402-overview',
-        title: '服装工程技术（280402）专业知识总览',
+        slug: 'major-overview',
+        title: '山科职业本科专业本体与五专业建设总览',
         pageType: 'summary',
         folder: '专业概览',
-        sourceDocKeys: ['doc_280402_survey', 'doc_280402_cert'],
-        linkedSlugs: ['major-280402-jobs-courses', 'major-280402-industry-gap', 'major-280402-certs'],
-        content: `# 服装工程技术（280402）专业知识总览
+        sourceDocKeys: ['doc_moe_2026_1', 'doc_osta_catalog'],
+        linkedSlugs: ['redline-rules', 'major-280402-jobs-courses', 'major-280402-certs'],
+        content: `# 山科职业本科专业本体总览
 
-本专业面向山东及潍坊高端纺织服装数智转型，聚焦「智能制版、数字化工艺、智能产线运营」三大技术方向。
+本本体库统一承载 **国家标准域 + 校级治理域 + 专业本体域（21 概念骨架）**，首批上线 5 个职业本科专业。
 
-- 产业供需证据：[[major-280402-industry-gap|山东与潍坊服装产业及省内本科供给缺口]]
-- 岗课能力主线：[[major-280402-jobs-courses|岗位—典型任务—职业能力—核心课程映射]]
-- 标准与证书：[[major-280402-certs|2022专业简介与服装制版师四级标准]]`
+- 硬红线规约：[[redline-rules|职业本科五大硬红线与省厅 7 表口径]]
+- 岗课能力映射：[[major-280402-jobs-courses|服装工程技术岗位—能力—课程谱系]]
+- 课证融通标准：[[major-280402-certs|服装制版师四级/三级直报标准]]`
       },
       {
-        slug: 'major-280402-industry-gap',
-        title: '山东与潍坊服装产业供需缺口综述',
-        pageType: 'comparison',
-        folder: '行业调研',
-        sourceDocKeys: ['doc_280402_survey'],
-        linkedSlugs: ['major-280402-overview', 'major-280402-jobs-courses'],
-        content: `# 山东与潍坊服装产业供需缺口综述
+        slug: 'redline-rules',
+        title: '职业本科人培五大硬红线与三态锁保护规范',
+        pageType: 'concept',
+        folder: '校级治理',
+        sourceDocKeys: ['doc_redlines'],
+        linkedSlugs: ['major-overview'],
+        content: `# 职业本科人培五大硬红线
 
-山东规上服装企业 2,909 家，潍坊 547 家贡献 495.9 亿元营收；同期省内公办本科同类年招生仅 196 人，支撑本专业职本层次错位培养「懂工艺、会 3D 打版、能调智能产线」的复合工程人才。`
+1. 实践学时占比 > 60%（服装 280402 实测 62.6%）；
+2. 选修课学时占比 > 10%（实测 13.22%）；
+3. 公共基础课学时占比 > 25%（实测 35.82%，17 门公基必修课锁定）；
+4. 专业拓展课须同时包含必修与选修；
+5. 三态锁（已锁定 / 变动提醒 / 自动联动）保护成熟核心课程不被上游误覆盖。`
       },
       {
         slug: 'major-280402-jobs-courses',
-        title: '280402 岗位—能力—课程映射谱系',
+        title: '280402 岗位—能力—课程映射与 7 要素示范',
         pageType: 'synthesis',
         folder: '岗课体系',
-        sourceDocKeys: ['doc_280402_jobs'],
-        linkedSlugs: ['major-280402-overview', 'major-280402-certs', 'major-280402-industry-gap'],
-        content: `# 280402 岗位—能力—课程映射谱系
+        sourceDocKeys: ['doc_280402_jobs', 'doc_280402_survey'],
+        linkedSlugs: ['major-overview', 'major-280402-certs'],
+        content: `# 280402 岗位—能力—课程映射与 7 要素示范
 
-核心课程严格对齐企业岗位群与实践红线（>60%）：
-- 智能制版工程师 → 《女装版型设计》《3D服装虚拟仿真与智能制版》
-- 数字化工艺工程师 → 《智能服装工艺设计》
-- 智能产线运营工程师 → 《服装智能制造与MES系统应用》`
+示范核心课《女装版型设计》（5 学分 / 80 学时，理论 28 + 实践 52）已完成 **5 核心项目 / 19 典型任务 / 171 要素** 拆解，并与 8 所标杆高校形成定量对标。`
       },
       {
         slug: 'major-280402-certs',
@@ -393,20 +259,55 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         pageType: 'entity',
         folder: '标准与证书',
         sourceDocKeys: ['doc_280402_cert'],
-        linkedSlugs: ['major-280402-overview', 'major-280402-jobs-courses'],
+        linkedSlugs: ['major-overview', 'major-280402-jobs-courses'],
         content: `# 服装制版师（四级/三级）课证融通要点
 
 依据 OSTA 编码 \`6-14-01-01\`，在校生通过《女装版型设计》《3D服装虚拟仿真与智能制版》实训模块可无缝衔接四级/三级取证考核。`
       }
     ],
     entities: [
+      // National & Campus-Wide Standards (majorCode: '' -> visible to all authenticated campus users)
+      {
+        entityKey: 'policy:moe-2026-1',
+        entityType: '政策依据',
+        name: '教育部2026年1号文（五大教学关键要素改革）',
+        aliases: ['教职成〔2026〕1号', '五大关键要素'],
+        summary: '深化职业教育专业、课程、教材、教师、实习实训五大关键要素改革的顶层纲领文件。',
+        properties: { majorCode: '', docNumber: '教职成〔2026〕1号', domain: '国家标准域' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_moe_2026_1'],
+        confidence: 1.0
+      },
+      {
+        entityKey: 'rule:bk-five-redlines',
+        entityType: '硬红线规则',
+        name: '职业本科人培五大硬红线',
+        aliases: ['实践>60%', '职本红线'],
+        summary: '实践>60%、选修>10%、公共基础>25%、拓展课双性质、总学分学时三维守恒。',
+        properties: { majorCode: '', practiceMin: '>60%', electiveMin: '>10%', publicBaseMin: '>25%', domain: '校级治理域' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_redlines'],
+        confidence: 1.0
+      },
+      {
+        entityKey: 'std:moe-bk-catalog-2026',
+        entityType: '国家标准',
+        name: '教育部职业教育专业目录（339职本专业）',
+        aliases: ['职本专业目录', '2025教学标准体系'],
+        summary: '涵盖 339 个职业本科专业及 64 项 2025 版国家教学标准与 90 份 2022 版专业简介。',
+        properties: { majorCode: '', totalMajors: 339, domain: '国家标准域' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_osta_catalog'],
+        confidence: 1.0
+      },
+      // 280402 Clothing Engineering Technology Entities (majorCode: '280402' -> strictly isolated per major!)
       {
         entityKey: 'major:280402',
         entityType: '专业',
         name: '服装工程技术（280402）',
         aliases: ['280402', '服装职本'],
-        summary: '四年制职业本科专业，工学学士，聚焦智能制版、数字化工艺与智能缝制产线。',
-        properties: { code: '280402', degree: '工学学士', years: 4, practiceRatioTarget: '>60%' },
+        summary: '四年制职业本科专业，工学学士，实践学时占比 62.6%，覆盖 63 门课程与 8 校标杆对标。',
+        properties: { majorCode: '280402', code: '280402', degree: '工学学士', years: 4, practiceRatio: '62.6%' },
         verificationStatus: 'confirmed',
         sourceDocKeys: ['doc_280402_cert', 'doc_280402_survey'],
         confidence: 1.0
@@ -417,21 +318,10 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         name: '智能制版与3D打版工程师',
         aliases: ['服装制版师', '3D打版师'],
         summary: '负责 3D 虚拟试衣、工业版型数字化修正与 CAD 智能推板的核心岗位。',
-        properties: { ostaCode: '6-14-01-01', salaryBand: '8k-15k/月' },
+        properties: { majorCode: '280402', ostaCode: '6-14-01-01' },
         verificationStatus: 'confirmed',
         sourceDocKeys: ['doc_280402_jobs'],
         confidence: 0.98
-      },
-      {
-        entityKey: 'job:280402-smart-line',
-        entityType: '岗位',
-        name: '智能缝制产线运营工程师',
-        aliases: ['产线IE工程师', '服装MES运维'],
-        summary: '负责智能吊挂产线节拍平衡、RFID 智能仓储与 MES 质量追溯。',
-        properties: { ostaCode: '4-01-06-02', demandTrend: '高增长' },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_280402_jobs'],
-        confidence: 0.96
       },
       {
         entityKey: 'ability:280402-3d-fitting',
@@ -439,29 +329,18 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         name: '3D虚拟试衣与工业版型修正能力',
         aliases: ['三维打版能力'],
         summary: '能运用 CLO3D/Style3D 完成虚拟样衣压力分析、版型参数修正并输出生产样板。',
-        properties: { level: '职业本科高阶技术技能' },
+        properties: { majorCode: '280402', level: '职业本科高阶技术技能' },
         verificationStatus: 'confirmed',
         sourceDocKeys: ['doc_280402_jobs'],
         confidence: 0.97
-      },
-      {
-        entityKey: 'ability:280402-mes-balance',
-        entityType: '职业能力',
-        name: '吊挂产线节拍平衡与MES追溯能力',
-        aliases: ['产线均衡能力'],
-        summary: '能识别瓶颈工位、重排缝制工序并配置 RFID/MES 生产追踪看板。',
-        properties: { level: '职业本科复杂工程能力' },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_280402_jobs'],
-        confidence: 0.96
       },
       {
         entityKey: 'course:280402-womenswear-pattern',
         entityType: '课程',
         name: '女装版型设计',
         aliases: ['女装结构设计'],
-        summary: '专业核心课（64学时，实践44学时，占比68.8%），已建成七要素课程能力图谱。',
-        properties: { totalHours: 64, practiceHours: 44, credits: 4, hasSevenElements: true },
+        summary: '专业核心课（5学分/80学时，理论28+实践52），已完成 5 项目 / 19 任务 / 171 要素拆解。',
+        properties: { majorCode: '280402', totalHours: 80, practiceHours: 52, credits: 5, hasSevenElements: true },
         verificationStatus: 'confirmed',
         sourceDocKeys: ['doc_280402_jobs'],
         confidence: 1.0
@@ -472,18 +351,7 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         name: '3D服装虚拟仿真与智能制版',
         aliases: ['3D智能打版'],
         summary: '专业核心课（72学时，实践52学时，占比72.2%），直接对接服装制版师取证与企业打版岗位。',
-        properties: { totalHours: 72, practiceHours: 52, credits: 4.5 },
-        verificationStatus: 'confirmed',
-        sourceDocKeys: ['doc_280402_jobs'],
-        confidence: 1.0
-      },
-      {
-        entityKey: 'course:280402-smart-mes',
-        entityType: '课程',
-        name: '服装智能制造与MES系统应用',
-        aliases: ['服装MES应用'],
-        summary: '专业核心课（64学时，实践44学时，占比68.8%），覆盖智能吊挂与产线节拍优化。',
-        properties: { totalHours: 64, practiceHours: 44, credits: 4 },
+        properties: { majorCode: '280402', totalHours: 72, practiceHours: 52, credits: 4.5 },
         verificationStatus: 'confirmed',
         sourceDocKeys: ['doc_280402_jobs'],
         confidence: 1.0
@@ -494,7 +362,7 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         name: '服装制版师（四级/三级）',
         aliases: ['6-14-01-01', '制版师证书'],
         summary: 'OSTA 国家职业技能标准，职业本科应届生可直报四级并冲刺三级高级工。',
-        properties: { ostaCode: '6-14-01-01', level: '四级/中级工 -> 三级/高级工' },
+        properties: { majorCode: '280402', ostaCode: '6-14-01-01', level: '四级/中级工 -> 三级/高级工' },
         verificationStatus: 'confirmed',
         sourceDocKeys: ['doc_280402_cert'],
         confidence: 1.0
@@ -505,13 +373,66 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         name: '传统手工服装画技法（旧版）',
         aliases: ['传统手绘表现'],
         summary: '2024 旧版方案保留课程（48学时），2026 企业调研建议缩减并迭代为 AI 辅助设计。',
-        properties: { totalHours: 48, practiceHours: 24 },
+        properties: { majorCode: '280402', totalHours: 48, practiceHours: 24 },
         verificationStatus: 'historical',
         sourceDocKeys: ['doc_280402_survey'],
         confidence: 0.9
+      },
+      // Sample confirmed entities for the other 4 first-batch majors (majorCode scoped)
+      {
+        entityKey: 'major:260304',
+        entityType: '专业',
+        name: '机器人技术（260304）',
+        aliases: ['260304', '机器人职本'],
+        summary: '依据教育部 2025 版职业本科教学标准建设，示范核心课《机器人应用系统集成技术》。',
+        properties: { majorCode: '260304', code: '260304', degree: '工学学士', basis: '2025版职本国标' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_osta_catalog'],
+        confidence: 1.0
+      },
+      {
+        entityKey: 'major:260702',
+        entityType: '专业',
+        name: '新能源汽车工程技术（260702）',
+        aliases: ['260702', '新能源职本'],
+        summary: '依据教育部 2025 版职业本科教学标准建设，示范核心课《新能源汽车动力系统原理与设计》。',
+        properties: { majorCode: '260702', code: '260702', degree: '工学学士', basis: '2025版职本国标' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_osta_catalog'],
+        confidence: 1.0
+      },
+      {
+        entityKey: 'major:310203',
+        entityType: '专业',
+        name: '软件工程技术（310203）',
+        aliases: ['310203', '软件职本'],
+        summary: '依据教育部 2025 版职业本科教学标准建设，示范核心课《软件体系结构与架构技术》。',
+        properties: { majorCode: '310203', code: '310203', degree: '工学学士', basis: '2025版职本国标' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_osta_catalog'],
+        confidence: 1.0
+      },
+      {
+        entityKey: 'major:260101',
+        entityType: '专业',
+        name: '机械设计制造及自动化（260101）',
+        aliases: ['260101', '机械职本'],
+        summary: '依据教育部 2025 版职业本科教学标准建设，示范核心课《数字化制造技术》。',
+        properties: { majorCode: '260101', code: '260101', degree: '工学学士', basis: '2025版职本国标' },
+        verificationStatus: 'confirmed',
+        sourceDocKeys: ['doc_osta_catalog'],
+        confidence: 1.0
       }
     ],
     relations: [
+      {
+        fromEntityKey: 'major:280402',
+        relType: 'follows_rule',
+        toEntityKey: 'rule:bk-five-redlines',
+        label: '遵循红线',
+        verificationStatus: 'confirmed',
+        evidenceDocKey: 'doc_redlines'
+      },
       {
         fromEntityKey: 'major:280402',
         relType: 'targets_job',
@@ -521,25 +442,9 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         evidenceDocKey: 'doc_280402_jobs'
       },
       {
-        fromEntityKey: 'major:280402',
-        relType: 'targets_job',
-        toEntityKey: 'job:280402-smart-line',
-        label: '面向岗位',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_280402_jobs'
-      },
-      {
         fromEntityKey: 'job:280402-smart-pattern',
         relType: 'requires_ability',
         toEntityKey: 'ability:280402-3d-fitting',
-        label: '要求能力',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_280402_jobs'
-      },
-      {
-        fromEntityKey: 'job:280402-smart-line',
-        relType: 'requires_ability',
-        toEntityKey: 'ability:280402-mes-balance',
         label: '要求能力',
         verificationStatus: 'confirmed',
         evidenceDocKey: 'doc_280402_jobs'
@@ -556,14 +461,6 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         fromEntityKey: 'course:280402-3d-pattern',
         relType: 'supports_ability',
         toEntityKey: 'ability:280402-3d-fitting',
-        label: '支撑能力',
-        verificationStatus: 'confirmed',
-        evidenceDocKey: 'doc_280402_jobs'
-      },
-      {
-        fromEntityKey: 'course:280402-smart-mes',
-        relType: 'supports_ability',
-        toEntityKey: 'ability:280402-mes-balance',
         label: '支撑能力',
         verificationStatus: 'confirmed',
         evidenceDocKey: 'doc_280402_jobs'
@@ -589,12 +486,12 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
         beforeData: {
           name: '3D服装虚拟仿真与智能制版',
           summary: '专业核心课（72学时，实践52学时，占比72.2%），直接对接服装制版师取证与企业打版岗位。',
-          properties: { totalHours: 72, practiceHours: 52, credits: 4.5 }
+          properties: { majorCode: '280402', totalHours: 72, practiceHours: 52, credits: 4.5 }
         },
         afterData: {
           name: '3D服装虚拟仿真与智能制版',
           summary: '专业核心课（80学时，实践60学时，占比75.0%），新增 AI 版型生成与虚拟压力仿真模块，对接服装制版师取证。',
-          properties: { totalHours: 80, practiceHours: 60, credits: 5, includesAiDesign: true }
+          properties: { majorCode: '280402', totalHours: 80, practiceHours: 60, credits: 5, includesAiDesign: true }
         },
         evidenceDocKey: 'doc_280402_survey'
       },
@@ -612,7 +509,7 @@ export const BUILTIN_ONTOLOGY_KB_SEEDS: BuiltinOntologyKbSeed[] = [
           name: '工信部联消费〔2026〕98号（纺织服装数智化专项）',
           aliases: ['2026年98号文'],
           summary: '推动 3D 虚拟试衣、智能吊挂与 MES 产线深度融合的行业专项政策文件。',
-          properties: { docNumber: '工信部联消费〔2026〕98号', issuer: '工业和信息化部等部门' },
+          properties: { majorCode: '280402', docNumber: '工信部联消费〔2026〕98号', issuer: '工业和信息化部等部门' },
           verificationStatus: 'confirmed',
           confidence: 0.94
         },

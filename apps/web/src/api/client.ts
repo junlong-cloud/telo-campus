@@ -1880,6 +1880,40 @@ export const api = {
     requestJson<KbSemanticGraphResponse>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/semantic-graph`),
   getKbOntologyGraph: (kbId: string) =>
     requestJson<OntologyGraphResponse>(`/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-graph`),
+  getKbOntologyWorkspace: (kbId: string, scope?: string) =>
+    requestJson<import('../components/kb/ontologyWorkspaceTypes').OntologyWorkspaceResponse>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-workspace${
+        scope ? `?scope=${encodeURIComponent(scope)}` : ''
+      }`
+    ),
+  getKbOntologyConceptInstances: (kbId: string, conceptKey: string, scope: string) =>
+    requestJson<import('../components/kb/ontologyWorkspaceTypes').ConceptInstancesPayload>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-workspace/instances/${encodeURIComponent(conceptKey)}?scope=${encodeURIComponent(scope)}`
+    ),
+  runKbOntologyAction: (kbId: string, action: 'validate' | 'simulate', body: Record<string, unknown>) =>
+    requestJson<Record<string, unknown>>(
+      `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-workspace/actions/${action}`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  saveKbOntologySemantic: (kbId: string, termId: string | null, body: Record<string, unknown>) =>
+    requestJson<{ item: Record<string, unknown> }>(
+      termId
+        ? `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-workspace/semantics/${encodeURIComponent(termId)}`
+        : `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology-workspace/semantics`,
+      { method: termId ? 'PUT' : 'POST', body: JSON.stringify(body) }
+    ),
+  getAdminOntologyGatewayStatus: () =>
+    requestJson<{
+      gateway: {
+        mode: 'external-docker' | 'bundled-5majors';
+        serviceUrl: string;
+        hmacSigningEnabled: boolean;
+        timeoutMs: number;
+        bundledMajorsCount: number;
+        lastReachable: boolean | null;
+        lastError: string;
+      };
+    }>('/api/admin/campus/ontology/gateway-status'),
   triggerKbDocExtract: (kbId: string, body: { fileId?: string; title?: string; content?: string }) =>
     requestJson<{ autoAppliedEntities: number; stagedProposals: OntologyProposalDTO[] }>(
       `/api/knowledge-bases/${encodeURIComponent(kbId)}/ontology/extract-doc`,

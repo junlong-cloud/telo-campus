@@ -23,8 +23,10 @@ import {
   upsertDepartment,
   upsertMajor
 } from '../campus-org.js';
+import { mirrorCampusDeleteToMysql } from '../db/mysql-adapter.js';
 import { chunkText, isProtectedExternalKbId, mirrorKbFileRowById, mirrorKbRowById } from '../kb.js';
-import { BUILTIN_ONTOLOGY_KB_SEEDS } from './seed-data.js';
+import { BUILTIN_ONTOLOGY_KB_SEEDS, SHANKE_FIVE_MAJORS_ORG_SEED } from './seed-data.js';
+import { resolveAllowedMajorScopeInfo } from './docker-gateway.js';
 
 // ============================================================================
 // Built-in Multi-Tenant Ontology Engine, Dual-Track Auto-Update & Dual-MCP Core
@@ -98,6 +100,63 @@ export function ensureBuiltinOntologyKbs(
   ownerUserId: string
 ): void {
   const now = new Date().toISOString();
+
+  // Idempotently seed the 5 first-batch Shanke majors across departments (leaving D02 free for admin CRUD tests)
+  for (const dSeed of SHANKE_FIVE_MAJORS_ORG_SEED) {
+    let deptId: string;
+    const existingDept = appDb.db
+      .prepare('SELECT id FROM org_departments WHERE tenant_id = ? AND code = ? LIMIT 1')
+      .get(tenantId, dSeed.deptCode) as { id: string } | undefined;
+    if (existingDept) {
+      deptId = existingDept.id;
+    } else {
+      deptId = upsertDepartment(appDb, tenantId, {
+        code: dSeed.deptCode,
+        name: dSeed.deptName,
+        sortOrder: dSeed.sortOrder
+      }).id;
+    }
+    for (const mSeed of dSeed.majors) {
+      const existingMajor = appDb.db
+        .prepare('SELECT id FROM org_majors WHERE tenant_id = ? AND code = ? LIMIT 1')
+        .get(tenantId, mSeed.code) as { id: string } | undefined;
+      if (!existingMajor) {
+        upsertMajor(appDb, tenantId, {
+          deptId,
+          code: mSeed.code,
+          name: mSeed.name,
+          degreeLevel: '职业本科'
+        });
+      }
+    }
+  }
+
+  // Cleanly retire legacy split built-in ontology KBs if present from an earlier dev DB
+  for (const legacyPrefix of ['kb_official_campus_base_', 'kb_official_major_280402_']) {
+    const legacyId = `${legacyPrefix}${tenantId}`;
+    const hasLegacy = appDb.db
+      .prepare('SELECT id FROM knowledge_bases WHERE id = ? AND tenant_id = ? LIMIT 1')
+      .get(legacyId, tenantId) as { id: string } | undefined;
+    if (hasLegacy) {
+      const legacyFiles = appDb.db
+        .prepare('SELECT id FROM kb_files WHERE tenant_id = ? AND kb_id = ?')
+        .all(tenantId, legacyId) as Array<{ id: string }>;
+      appDb.db.prepare('DELETE FROM ontology_proposals WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM ontology_relations WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM ontology_entities WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM kb_wiki_pages WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM kb_folders WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM kb_chunks WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM kb_files WHERE tenant_id = ? AND kb_id = ?').run(tenantId, legacyId);
+      appDb.db.prepare('DELETE FROM knowledge_bases WHERE tenant_id = ? AND id = ?').run(tenantId, legacyId);
+      if (appDb.mysqlPool) {
+        for (const f of legacyFiles) {
+          mirrorCampusDeleteToMysql(appDb.mysqlPool, 'kb_files', f.id);
+        }
+        mirrorCampusDeleteToMysql(appDb.mysqlPool, 'knowledge_bases', legacyId);
+      }
+    }
+  }
 
   for (const seed of BUILTIN_ONTOLOGY_KB_SEEDS) {
     const kbId = `${seed.idPrefix}${tenantId}`;
@@ -1385,6 +1444,16 @@ export function decideOntologyProposal(
 // Standard Read-Only Ontology MCP Tool Implementations (Role + Major Scoped!)
 // ============================================================================
 
+function isEntityPermittedForMajorCodes(
+  entity: OntologyEntityDTO,
+  allowedMajorCodes: Set<string> | null
+): boolean {
+  if (allowedMajorCodes === null) return true;
+  const mc = String(entity.properties?.majorCode || '').trim();
+  if (!mc) return true; // National & campus-wide standards visible to all authenticated campus users
+  return allowedMajorCodes.has(mc);
+}
+
 export function executeOntologyMcpTool(
   appDb: AppDatabase,
   user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
@@ -1393,6 +1462,8 @@ export function executeOntologyMcpTool(
   scopedKbIds?: string[]
 ): Record<string, unknown> {
   const authorizedKbIds = listAuthorizedOntologyKbIds(appDb, user);
+  const perm = resolveAllowedMajorScopeInfo(appDb, user);
+  const allowedMajorCodes = perm.isUnrestricted ? null : perm.allowedMajorCodes;
   const activeKbIds =
     scopedKbIds && scopedKbIds.length > 0
       ? authorizedKbIds.filter((id) => scopedKbIds.includes(id))
@@ -1418,7 +1489,13 @@ export function executeOntologyMcpTool(
          ORDER BY CASE WHEN visibility = 'campus_shared' THEN 0 ELSE 1 END, name ASC`
       )
       .all(user.tenantId, ...activeKbIds);
-    return { authorizedKbCount: activeKbIds.length, knowledgeBases: kbs, allowedEntityTypes: ALLOWED_ONTOLOGY_ENTITY_TYPES };
+    return {
+      authorizedKbCount: activeKbIds.length,
+      allowedScopes: perm.allowedScopes,
+      allowedMajors: perm.allowedMajors.map((m) => ({ code: m.major_code, name: m.major_name, scope: m.scope })),
+      knowledgeBases: kbs,
+      allowedEntityTypes: ALLOWED_ONTOLOGY_ENTITY_TYPES
+    };
   }
 
   if (toolName === 'ontology_query') {
@@ -1432,6 +1509,7 @@ export function executeOntologyMcpTool(
       .all(user.tenantId, ...activeKbIds) as Array<Record<string, unknown>>;
     const matched = rows
       .map(mapEntityRow)
+      .filter((e) => isEntityPermittedForMajorCodes(e, allowedMajorCodes))
       .filter(
         (e) =>
           (!entityType || e.entityType === entityType) &&
@@ -1460,6 +1538,9 @@ export function executeOntologyMcpTool(
       .get(user.tenantId, ...activeKbIds, key) as Record<string, unknown> | undefined;
     if (!row) return { found: false, object_id: key };
     const entity = mapEntityRow(row);
+    if (!isEntityPermittedForMajorCodes(entity, allowedMajorCodes)) {
+      return { found: false, object_id: key, reason: '无权访问该专业实体' };
+    }
     const rels = (
       appDb.db
         .prepare(
@@ -1478,6 +1559,7 @@ export function executeOntologyMcpTool(
       .all(user.tenantId, ...activeKbIds) as Array<Record<string, unknown>>;
     const matches = rows
       .map(mapEntityRow)
+      .filter((e) => isEntityPermittedForMajorCodes(e, allowedMajorCodes))
       .filter(
         (e) =>
           e.name.toLowerCase() === query ||
@@ -1526,7 +1608,9 @@ export function executeOntologyMcpTool(
       appDb.db
         .prepare(`SELECT * FROM ontology_entities WHERE tenant_id = ? AND kb_id IN (${placeholders})`)
         .all(user.tenantId, ...activeKbIds) as Array<Record<string, unknown>>
-    ).map(mapEntityRow);
+    )
+      .map(mapEntityRow)
+      .filter((e) => isEntityPermittedForMajorCodes(e, allowedMajorCodes));
     const pendingProposals = Number(
       (
         appDb.db
@@ -1555,7 +1639,9 @@ export function executeOntologyMcpTool(
     appDb.db
       .prepare(`SELECT * FROM ontology_entities WHERE tenant_id = ? AND kb_id IN (${placeholders})`)
       .all(user.tenantId, ...activeKbIds) as Array<Record<string, unknown>>
-  ).map(mapEntityRow);
+  )
+    .map(mapEntityRow)
+    .filter((e) => isEntityPermittedForMajorCodes(e, allowedMajorCodes));
   const relations = (
     appDb.db
       .prepare(`SELECT * FROM ontology_relations WHERE tenant_id = ? AND kb_id IN (${placeholders})`)

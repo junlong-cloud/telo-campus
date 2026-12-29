@@ -419,13 +419,18 @@ export const AdminResourceExtrasPanel: React.FC<AdminResourceExtrasProps> = ({
           <div className="campus-panel">
             <div className="campus-panel-title">
               <Network size={14} style={{ marginRight: 6, verticalAlign: -2 }} />
-              MCP 2 · Ontology 专业本体只读协议端点
+              MCP 2 · 独立本体 Docker 代理网关 & 只读协议端点
             </div>
             <p className="admin-v21-sub" style={{ marginBottom: 8 }}>
-              内置标准 HTTP MCP 端点：<code>/api/mcp/ontology</code>（自动按当前用户专业与角色隔离）
+              标准 HTTP MCP 端点：<code>/api/mcp/ontology</code>（自动按当前用户专业与角色强制隔离）
             </p>
-            <div style={{ fontSize: 12, color: 'var(--ds-text-muted)' }}>
-              外部覆盖地址：{govSettings?.serviceStatus.externalOntologyUrl || '未配置（默认使用同库内置本体引擎）'}
+            <div style={{ fontSize: 12, color: 'var(--ds-text-muted)', lineHeight: 1.6 }}>
+              独立本体 Docker 地址：
+              <strong>
+                {govSettings?.serviceStatus.externalOntologyUrl
+                  ? `${govSettings.serviceStatus.externalOntologyUrl}（已配置 HMAC 签名透传）`
+                  : '未配置 TELO_ONTOLOGY_SERVICE_URL（当前由首批 5 专业快照兜底运行）'}
+              </strong>
             </div>
           </div>
         </div>

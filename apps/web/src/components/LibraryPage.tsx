@@ -45,6 +45,9 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { InlineDocumentWorkspace } from './InlineDocumentWorkspace';
 import { KbWikiView } from './kb/KbWikiView';
 import { KbGraphCanvas } from './kb/KbGraphCanvas';
+import { KbSemanticMindmapView } from './kb/KbSemanticMindmapView';
+import { KbOntologyRichGraphView } from './kb/KbOntologyRichGraphView';
+import type { OntologyWorkspaceResponse } from './kb/ontologyWorkspaceTypes';
 
 type ScopeFilter = 'all' | 'ontology' | 'personal' | 'shared' | 'official';
 type KbDetailTab = 'documents' | 'wiki' | 'semantic' | 'ontology';
@@ -106,6 +109,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
   const [focusWikiSlug, setFocusWikiSlug] = useState<string | null>(null);
   const [semanticGraph, setSemanticGraph] = useState<KbSemanticGraphResponse | null>(null);
   const [ontologyGraph, setOntologyGraph] = useState<OntologyGraphResponse | null>(null);
+  const [ontologyWorkspace, setOntologyWorkspace] = useState<OntologyWorkspaceResponse | null>(null);
+  const [ontologyWorkspaceError, setOntologyWorkspaceError] = useState<string | null>(null);
+  const [selectedMajorScope, setSelectedMajorScope] = useState<string>('');
+  const [focusSemanticTermId, setFocusSemanticTermId] = useState<string | null>(null);
+  const [pendingOntologyDrill, setPendingOntologyDrill] = useState<{ conceptKey: string; subMode?: string } | null>(null);
   const [loadingSubView, setLoadingSubView] = useState(false);
   const [fileSearch, setFileSearch] = useState('');
   const [kbFiles, setKbFiles] = useState<KbFileDTO[]>([]);
@@ -305,8 +313,13 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     setDetailTab('documents');
     setSelectedFolderPath('ALL');
     setFocusWikiSlug(null);
+    setFocusSemanticTermId(null);
+    setPendingOntologyDrill(null);
     setSemanticGraph(null);
     setOntologyGraph(null);
+    setOntologyWorkspace(null);
+    setOntologyWorkspaceError(null);
+    setSelectedMajorScope('');
     if (!activeKbId) {
       setKbFolders([]);
       setWikiPages([]);
@@ -326,8 +339,34 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     };
   }, [activeKbId]);
 
+  // Load rich 5-major ontology workspace (standalone Docker gateway OR bundled 5-major fallback)
+  const loadOntologyWorkspace = useCallback(
+    async (kbId: string, scope?: string) => {
+      setLoadingSubView(true);
+      setOntologyWorkspaceError(null);
+      try {
+        const res = await api.getKbOntologyWorkspace(kbId, scope || undefined);
+        setOntologyWorkspace(res);
+        setSelectedMajorScope(res.snapshot.scope);
+      } catch (err) {
+        setOntologyWorkspace(null);
+        setOntologyWorkspaceError(err instanceof ApiError ? err.message : '加载专业本体工作台失败');
+      } finally {
+        setLoadingSubView(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!activeKbId || !activeKb?.hasOntology) return;
+    void loadOntologyWorkspace(activeKbId, selectedMajorScope || undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKbId, activeKb?.hasOntology]);
+
   useEffect(() => {
     if (!activeKbId) return;
+    if (activeKb?.hasOntology) return;
     let cancelled = false;
     if (detailTab === 'semantic' && !semanticGraph) {
       setLoadingSubView(true);
@@ -357,7 +396,28 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeKbId, detailTab, onNotify, ontologyGraph, semanticGraph]);
+  }, [activeKbId, activeKb?.hasOntology, detailTab, onNotify, ontologyGraph, semanticGraph]);
+
+  const effectiveWikiPages = useMemo<KbWikiPageDTO[]>(() => {
+    const richPages = ontologyWorkspace?.snapshot?.wiki_pages;
+    if (activeKb?.hasOntology && Array.isArray(richPages) && richPages.length > 0) {
+      return richPages.map((p, idx) => ({
+        id: `ont_wiki_${ontologyWorkspace!.snapshot.scope}_${p.slug || idx}`,
+        kbId: activeKb.id,
+        slug: p.slug || `wiki-${idx}`,
+        title: p.title || '专题 Wiki',
+        pageType: 'summary' as KbWikiPageType,
+        folder: p.domain || ontologyWorkspace!.snapshot.active_major?.major_name || '专题综述',
+        content: p.markdown || p.body_md || p.content || p.summary || '',
+        sourceFileIds: [],
+        linkedSlugs: [],
+        updatedBy: '专业本体中枢',
+        createdAt: p.updated_at || new Date().toISOString(),
+        updatedAt: p.updated_at || new Date().toISOString()
+      }));
+    }
+    return wikiPages;
+  }, [activeKb?.hasOntology, activeKb?.id, ontologyWorkspace, wikiPages]);
 
   const handleCreateFolderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -680,7 +740,34 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                   ) : (
                     <span className="badge">{activeKb.scope === 'shared' ? '团队共享' : '个人库'}</span>
                   )}
-                  {activeKb.majorName && (
+                  {activeKb.hasOntology && ontologyWorkspace && (
+                    <>
+                      <select
+                        className="select-input is-compact"
+                        data-testid="kb-major-scope-select"
+                        aria-label="切换专业本体空间"
+                        style={{ minWidth: 185 }}
+                        value={selectedMajorScope || ontologyWorkspace.snapshot.scope}
+                        onChange={(e) => {
+                          const nextScope = e.target.value;
+                          setSelectedMajorScope(nextScope);
+                          void loadOntologyWorkspace(activeKb.id, nextScope);
+                        }}
+                      >
+                        {ontologyWorkspace.allowedMajors.map((m) => (
+                          <option key={m.scope} value={m.scope}>
+                            {m.major_code} {m.major_name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="badge">
+                        {ontologyWorkspace.gatewayMode === 'external-docker'
+                          ? '独立本体 Docker'
+                          : `首批 ${ontologyWorkspace.allowedMajors.length} 专业权限范围`}
+                      </span>
+                    </>
+                  )}
+                  {!activeKb.hasOntology && activeKb.majorName && (
                     <span className="badge">
                       {activeKb.majorCode ? `${activeKb.majorCode} ` : ''}
                       {activeKb.majorName}
@@ -799,7 +886,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               >
                 <BookOpen size={14} />
                 <span>Wiki</span>
-                <span className="kb-detail-tab-cnt">{wikiPages.length}</span>
+                <span className="kb-detail-tab-cnt">{effectiveWikiPages.length}</span>
               </button>
               {activeKb.hasOntology && (
                 <>
@@ -811,7 +898,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                     onClick={() => setDetailTab('semantic')}
                   >
                     <GitBranch size={14} />
-                    <span>语义图谱</span>
+                    <span>语义</span>
+                    {(ontologyWorkspace?.snapshot.semantics?.length ?? 0) > 0 && (
+                      <span className="kb-detail-tab-cnt">{ontologyWorkspace!.snapshot.semantics.length}</span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -822,8 +912,10 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                   >
                     <Network size={14} />
                     <span>本体图谱</span>
-                    {(activeKb.ontologyEntityCount ?? 0) > 0 && (
-                      <span className="kb-detail-tab-cnt">{activeKb.ontologyEntityCount}</span>
+                    {(ontologyWorkspace?.snapshot.tri_color_graph?.nodes?.length ?? activeKb.ontologyEntityCount ?? 0) > 0 && (
+                      <span className="kb-detail-tab-cnt">
+                        {ontologyWorkspace?.snapshot.tri_color_graph?.nodes?.length ?? activeKb.ontologyEntityCount}
+                      </span>
                     )}
                   </button>
                 </>
@@ -833,9 +925,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             {detailTab === 'wiki' ? (
               <KbWikiView
                 kbId={activeKb.id}
-                pages={wikiPages}
+                pages={effectiveWikiPages}
                 files={kbFiles}
-                writable={canWriteActiveKb}
+                writable={!activeKb.hasOntology && canWriteActiveKb}
                 initialSlug={focusWikiSlug}
                 onSavePage={async (payload) => {
                   await api.saveKbWikiPage(activeKb.id, payload);
@@ -856,11 +948,43 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 onOpenSourceFile={(f) => void openKbDocReader(activeKb.id, f)}
               />
             ) : detailTab === 'semantic' ? (
-              loadingSubView && !semanticGraph ? (
-                <div className="telo-loading-row">
-                  <Loader2 size={15} className="spin" />
-                  <span>正在加载语义图谱…</span>
-                </div>
+              activeKb.hasOntology ? (
+                loadingSubView && !ontologyWorkspace ? (
+                  <div className="telo-loading-row">
+                    <Loader2 size={15} className="spin" />
+                    <span>正在加载 5 级语义脑图与口径库…</span>
+                  </div>
+                ) : ontologyWorkspaceError ? (
+                  <div className="telo-empty-card">{ontologyWorkspaceError}</div>
+                ) : ontologyWorkspace ? (
+                  <KbSemanticMindmapView
+                    snapshot={ontologyWorkspace.snapshot}
+                    canEdit={ontologyWorkspace.canEditSemantics}
+                    initialTermId={focusSemanticTermId}
+                    onSaveSemantic={async (termId, payload) => {
+                      await api.saveKbOntologySemantic(activeKb.id, termId, payload);
+                      onNotify(`已保存语义口径「${String(payload.term_name || '')}」`);
+                      await loadOntologyWorkspace(activeKb.id, ontologyWorkspace.snapshot.scope);
+                    }}
+                    onJumpToOntologyDrill={(conceptKey, subMode) => {
+                      setPendingOntologyDrill({ conceptKey, subMode });
+                      setDetailTab('ontology');
+                    }}
+                    onJumpToWiki={(slug) => {
+                      setFocusWikiSlug(slug);
+                      setDetailTab('wiki');
+                    }}
+                    onRunValidate={() => {
+                      setDetailTab('ontology');
+                      onNotify('请在右侧节点「挂载行动」中点击实跑红线校验');
+                    }}
+                    onRunSimulate={() => {
+                      setDetailTab('ontology');
+                      onNotify('请在右侧节点「挂载行动」中点击演练上游修订穿透');
+                    }}
+                    onNotify={onNotify}
+                  />
+                ) : null
               ) : (
                 <KbGraphCanvas
                   mode="semantic"
@@ -876,22 +1000,64 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
                 />
               )
             ) : detailTab === 'ontology' ? (
-              loadingSubView && !ontologyGraph ? (
-                <div className="telo-loading-row">
-                  <Loader2 size={15} className="spin" />
-                  <span>正在加载本体对象关系图谱…</span>
-                </div>
+              activeKb.hasOntology ? (
+                loadingSubView && !ontologyWorkspace ? (
+                  <div className="telo-loading-row">
+                    <Loader2 size={15} className="spin" />
+                    <span>正在加载专业本体三色图谱与三域架构…</span>
+                  </div>
+                ) : ontologyWorkspaceError ? (
+                  <div className="telo-empty-card">{ontologyWorkspaceError}</div>
+                ) : ontologyWorkspace ? (
+                  <KbOntologyRichGraphView
+                    snapshot={ontologyWorkspace.snapshot}
+                    initialDrill={pendingOntologyDrill}
+                    onConsumeInitialDrill={() => setPendingOntologyDrill(null)}
+                    onFetchConceptInstances={async (conceptKey) => {
+                      try {
+                        return await api.getKbOntologyConceptInstances(
+                          activeKb.id,
+                          conceptKey,
+                          ontologyWorkspace.snapshot.scope
+                        );
+                      } catch (err) {
+                        onNotify(err instanceof ApiError ? err.message : '加载实例明细失败', 'error');
+                        return null;
+                      }
+                    }}
+                    onRunAction={async (action, payload) => {
+                      try {
+                        return await api.runKbOntologyAction(activeKb.id, action, {
+                          scope: ontologyWorkspace.snapshot.scope,
+                          ...(payload || {})
+                        });
+                      } catch (err) {
+                        onNotify(err instanceof ApiError ? err.message : '执行本体行动失败', 'error');
+                        return null;
+                      }
+                    }}
+                    onJumpToSemantic={(termId) => {
+                      setFocusSemanticTermId(termId);
+                      setDetailTab('semantic');
+                    }}
+                    onJumpToWiki={(slug) => {
+                      setFocusWikiSlug(slug);
+                      setDetailTab('wiki');
+                    }}
+                    onJumpToDocs={(query) => {
+                      if (query) setFileSearch(query);
+                      setDetailTab('documents');
+                    }}
+                    onNotify={onNotify}
+                  />
+                ) : null
               ) : (
                 <KbGraphCanvas
                   mode="ontology"
                   nodes={ontologyGraph?.nodes || []}
                   edges={ontologyGraph?.edges || []}
                   files={kbFiles}
-                  sourceLabel={
-                    ontologyGraph && ontologyGraph.pendingProposalCount > 0
-                      ? `内置本体 · ${ontologyGraph.pendingProposalCount} 条变更待审`
-                      : '内置只读本体图谱'
-                  }
+                  sourceLabel="本体关系图谱"
                   onOpenFile={(f) => void openKbDocReader(activeKb.id, f)}
                 />
               )

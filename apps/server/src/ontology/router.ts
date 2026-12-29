@@ -22,9 +22,13 @@ import {
   type StructuredOntologyIngestInput
 } from './engine.js';
 
-// ============================================================================
-// Knowledge Base 4-View REST APIs + Standard Streamable-HTTP Ontology MCP
-// ============================================================================
+import {
+  getOntologyConceptInstances,
+  getOntologyGatewayStatus,
+  getOntologyWorkspaceSnapshot,
+  runOntologyWorkspaceAction,
+  saveOntologySemanticItem
+} from './docker-gateway.js';
 
 const ONTOLOGY_MCP_TOOL_DEFS = [
   {
@@ -481,6 +485,90 @@ export function createOntologyRouter(appDb: AppDatabase): Router {
         .run(body.readonlyBuiltin ? 1 : 0, kbId);
     }
     res.json({ ok: true });
+  });
+
+  // Expose rich 5-major ontology workspace (proxies to standalone Ontology Docker if configured, else real bundled snapshots)
+  router.get('/knowledge-bases/:id/ontology-workspace', async (req: AuthedRequest, res) => {
+    const access = checkKbReadAccess(appDb, req, req.params.id);
+    if (!access.ok) {
+      res.status(403).json({ error: '无权访问该本体知识库' });
+      return;
+    }
+    const requestedScope = typeof req.query.scope === 'string' ? req.query.scope.trim() : undefined;
+    const out = await getOntologyWorkspaceSnapshot(appDb, req.authUser!, requestedScope);
+    if (!out.ok) {
+      res.status(out.status).json({ error: out.error });
+      return;
+    }
+    res.json(out);
+  });
+
+  router.get('/knowledge-bases/:id/ontology-workspace/instances/:conceptKey', async (req: AuthedRequest, res) => {
+    const access = checkKbReadAccess(appDb, req, req.params.id);
+    if (!access.ok) {
+      res.status(403).json({ error: '无权访问该本体知识库' });
+      return;
+    }
+    const scope = typeof req.query.scope === 'string' ? req.query.scope.trim() : '';
+    const out = await getOntologyConceptInstances(appDb, req.authUser!, scope, req.params.conceptKey);
+    if (!out.ok) {
+      res.status(out.status).json({ error: out.error });
+      return;
+    }
+    res.json(out.data);
+  });
+
+  router.post('/knowledge-bases/:id/ontology-workspace/actions/:action', async (req: AuthedRequest, res) => {
+    const access = checkKbReadAccess(appDb, req, req.params.id);
+    if (!access.ok) {
+      res.status(403).json({ error: '无权操作该本体知识库' });
+      return;
+    }
+    const action = req.params.action === 'simulate' ? 'simulate' : 'validate';
+    const body = (req.body || {}) as Record<string, unknown>;
+    const scope = String(body.scope || '').trim();
+    const out = await runOntologyWorkspaceAction(appDb, req.authUser!, scope, action, body);
+    if (!out.ok) {
+      res.status(out.status).json({ error: out.error });
+      return;
+    }
+    res.json(out.data);
+  });
+
+  router.post('/knowledge-bases/:id/ontology-workspace/semantics', async (req: AuthedRequest, res) => {
+    const access = checkKbReadAccess(appDb, req, req.params.id);
+    if (!access.ok) {
+      res.status(403).json({ error: '无权操作该本体知识库' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const scope = String(body.scope || '').trim();
+    const out = await saveOntologySemanticItem(appDb, req.authUser!, scope, null, body);
+    if (!out.ok) {
+      res.status(out.status).json({ error: out.error });
+      return;
+    }
+    res.status(201).json({ item: out.item });
+  });
+
+  router.put('/knowledge-bases/:id/ontology-workspace/semantics/:termId', async (req: AuthedRequest, res) => {
+    const access = checkKbReadAccess(appDb, req, req.params.id);
+    if (!access.ok) {
+      res.status(403).json({ error: '无权操作该本体知识库' });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const scope = String(body.scope || '').trim();
+    const out = await saveOntologySemanticItem(appDb, req.authUser!, scope, req.params.termId, body);
+    if (!out.ok) {
+      res.status(out.status).json({ error: out.error });
+      return;
+    }
+    res.json({ item: out.item });
+  });
+
+  router.get('/admin/campus/ontology/gateway-status', requireAdmin, (_req: AuthedRequest, res) => {
+    res.json({ gateway: getOntologyGatewayStatus() });
   });
 
   // Expose readonly helper for non-admin guard tests

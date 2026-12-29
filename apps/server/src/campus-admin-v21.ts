@@ -126,7 +126,10 @@ export function getCampusGovernanceSettings(
       weknoraMode: kbEngineRow?.base_url ? 'weknora' : 'local-fallback',
       weknoraHealthy: true,
       ontologyEngineReady: true,
-      externalOntologyUrl: extOntConnector?.endpoint_url || ''
+      externalOntologyUrl:
+        String(process.env.TELO_ONTOLOGY_SERVICE_URL || '').trim() ||
+        extOntConnector?.endpoint_url ||
+        ''
     }
   };
 }
