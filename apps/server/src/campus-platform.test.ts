@@ -132,8 +132,8 @@ test('Campus SSO bridge, 3-tier shared spaces, personal memory privacy, open tas
     const teacherAHeaders = {
       'X-Campus-Service-Key': 'test-campus-service-key-2026',
       'X-Campus-User-Id': 'ry-1001',
-      'X-Campus-Username': 'zhai_teacher',
-      'X-Campus-Display-Name': encodeURIComponent('翟老师'),
+      'X-Campus-Username': 'demo_teacher_a',
+      'X-Campus-Display-Name': encodeURIComponent('张老师'),
       'X-Campus-Role': 'teacher',
       'X-Campus-Dept-Code': 'D01',
       'X-Campus-Dept-Name': encodeURIComponent('服装与纺织学院'),
@@ -223,7 +223,7 @@ test('Campus SSO bridge, 3-tier shared spaces, personal memory privacy, open tas
     const addMemRes = await fetch(`${base}/api/memories`, {
       method: 'POST',
       headers: { ...teacherAHeaders, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: '翟老师个人隐私偏好：汇报喜欢分点短段落' })
+      body: JSON.stringify({ content: '张老师个人隐私偏好：汇报喜欢分点短段落' })
     });
     assert.equal(addMemRes.status, 201);
 
@@ -253,7 +253,7 @@ test('Campus SSO bridge, 3-tier shared spaces, personal memory privacy, open tas
       explicitMemories: Array<{ content: string }>;
     };
     assert.ok(
-      !memsB.explicitMemories.some((m) => m.content.includes('翟老师个人隐私偏好')),
+      !memsB.explicitMemories.some((m) => m.content.includes('张老师个人隐私偏好')),
       'Personal user_memories must remain strictly isolated per user'
     );
 

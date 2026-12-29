@@ -1,6 +1,6 @@
 # Telo-Campus 高校业务系统对接规范（v0.19.0 · 若依 / MySQL / 产教本体）
 
-本文档面向后端与平台联调团队（安兆亮、王洋洋、祥波、志涛），说明如何将 **Telo-Campus v0.19.0** 作为校级垂域智能体服务端接入若依（RuoYi）、校内 MySQL 8.0 / 达梦数据库与产教本体底座。
+本文档面向后端、若依业务集成与本体数据联调团队，说明如何将 **Telo-Campus v0.19.0** 作为校级垂域智能体服务端接入若依（RuoYi）、校内 MySQL 8.0 / 达梦数据库与产教本体底座。
 
 ---
 
@@ -81,7 +81,7 @@ TELO_WEKNORA_SEARCH_TIMEOUT_MS=4500   # WeKnora 单次外部检索超时（毫�
 | `X-Campus-Service-Key` | 是 | 与服务端 `TELO_CAMPUS_SERVICE_KEY` 一致（须 ≥16 位非占位高熵密钥，恒定时间比对） |
 | `X-Campus-User-Id` | 是 | 若依侧用户唯一 ID（优先按 `external_user_id` 匹配，阻断撞名接管本地 `admin`） |
 | `X-Campus-Username` | 否 | 登录名（默认同 User-Id；仅当目标账号 `auth_source='sso'` 时允许按用户名匹配） |
-| `X-Campus-Display-Name` | 否 | 姓名（中文必须 UTF-8 URL 编码，如 `encodeURIComponent('翟老师')`） |
+| `X-Campus-Display-Name` | 否 | 姓名（中文必须 UTF-8 URL 编码，如 `encodeURIComponent('张老师')`） |
 | `X-Campus-Role` | 否 | `teacher`（默认） / `student`；**`admin` 默认禁止经服务头提权**（需显式 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1` 方可放开） |
 | `X-Campus-Org-Role` | 否 | 组织内角色：`member` / `dept_admin`（院系管理员，可查 `scope=dept` 任务） / `campus_admin`（**默认禁止经服务头提权**，须 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=1`） |
 | `X-Campus-Dept-Code` / `X-Campus-Dept-Name` | 否 | 院系编码与名称（自动建院系并绑定成员；中文须 URL 编码） |
@@ -244,7 +244,7 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 
 ---
 
-## 五、产教本体 / 三路召回 MCP 连接器对接（祥波侧）
+## 五、产教本体 / 三路召回 MCP 连接器对接（本体服务侧）
 
 校级本体库与 WeKnora 三路召回服务只需暴露标准 Streamable HTTP MCP 接口（JSON-RPC 2.0，实现 `initialize`、`tools/list`、`tools/call`）：
 

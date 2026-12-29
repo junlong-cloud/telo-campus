@@ -70,13 +70,13 @@
 
 ## 三、团队开箱联调与进校部署指引
 
-1. **安兆亮（后端 / MySQL / 进校运维）**：
+1. **后端 / MySQL / 进校运维侧**：
    - 复制 `.env.example` 为 `.env`（直跑 `npm run start` 会自动加载根目录 `.env`，命令行/Docker 显式环境变量优先），逐项完成**上线 5 步检查**：① 替换 32+ 位 `TELO_CAMPUS_SERVICE_KEY` / `TELO_CAMPUS_SSO_SECRET` 与 64 位 hex `TELO_MASTER_KEY`（占位串 `replace_with_*` 会被服务端拒绝）；② 配置 ≥8 位 `TELO_INITIAL_ADMIN_PASSWORD`（首登后再改密）；③ 配置 `TELO_ALLOWED_ORIGINS` / `TELO_FRAME_ANCESTORS`（支持 `https://*.campus.edu.cn`）与 HTTPS（或 `TELO_COOKIE_SECURE=1`），**跨站 HTTPS iframe 嵌入若依务必设置 `TELO_COOKIE_SAMESITE=none`**；④ 评估 `TELO_ALLOW_PRIVATE_CALLBACKS`（仅开放 RFC1918）并配置 `TELO_ALLOWED_CALLBACK_HOSTS` 回调白名单，按容量配置 `TELO_MAX_CONCURRENT_CAMPUS_TASKS`（默认 50）/ `TELO_MAX_CONCURRENT_CAMPUS_TASKS_PER_USER`（默认 5）并保持 `TELO_CAMPUS_ALLOW_HEADER_ADMIN=0`；⑤ 配置 `TELO_PROTECTED_EXTERNAL_KB_IDS` 保护外部历史库、`TELO_WEKNORA_CIRCUIT_BREAKER_MS=30000`、`TELO_WEKNORA_SEARCH_TIMEOUT_MS=4500` 与按需配置 `TELO_TRUST_PROXY`；核对 `docker-compose.yml` MySQL 默认仅绑定 `127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306` 且已透传全部上述变量。
    - 执行 `npm run db:init-mysql -- --verify-idempotent` 验通 39 张表 0 告警，或直接 `docker compose up -d --build` 拉起 MySQL 8.0 + Telo-Campus 双容器栈，再跑 `npm run smoke:campus` 3 分钟验通若依全链路 + `db-health?reconcile=1`（`inSync: true`）+ SSO 防重放（注意 `./data` 与 `mysql_data` 卷须成对备份/重置）。
-2. **王洋洋（若依系统集成 / 前端嵌入）**：
+2. **若依系统集成 / 前端嵌入侧**：
    - 可直接复用 `docs/ruoyi-integration-examples/` 下零依赖 JDK 11+ 参考类（`TeloCampusSsoSigner.java` / `TeloCampusTaskClient.java` / `TeloWebhookVerifier.java`），对照 `docs/campus-integration-api.md` 与 `docs/campus-dev-quickstart-and-troubleshooting.md` 签发带 `exp` + `jti` 的一次性 `campusToken`，在若依「系统管理」挂接 `?embed=campus-admin&campusToken=...`（令牌单次消费不可复用且**同步禁止作为 `Authorization: Bearer` 复用**，页面加载后会立即从地址栏剥离；若依父页请监听 `telo:auth-expired` 自动重新签发一次性票据）；
    - 业务模块调用 `/api/v1/tasks` 时中文 Header 必须 UTF-8 URL 编码；Webhook 回调请使用 `TeloWebhookVerifier` 校验 `X-Telo-Signature` 与 `X-Telo-Timestamp` 并按 `X-Telo-Delivery-Id` 做幂等去重；删除院系/专业前如遇 `409` 先在治理台点击「移除归属」或调 `DELETE /api/admin/campus/org/members/:id`；默认禁止通过 `X-Campus-Role: admin` 提权，请使用管理员 SSO 令牌或后台分配角色。
-3. **祥波（产教本体 / WeKnora 三路召回）**：
+3. **产教本体 / WeKnora 三路召回侧**：
    - 将本体检索服务封装为标准 Streamable HTTP MCP 端点（`initialize` / `tools/list` / `tools/call`），由校级管理员在「连接器中心」选 `campus-ontology-graph` 预设并发布为 `campus_shared` 全校共享连接器。
 
 ## 四、7 道质量门禁命令速查

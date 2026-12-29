@@ -33,8 +33,8 @@ String iframeUrl = TeloCampusSsoSigner.buildCampusAdminEmbedUrl("https://telo.ca
 ```java
 TeloCampusTaskClient client = new TeloCampusTaskClient("http://10.0.0.20:3100", serviceKey);
 TeloCampusTaskClient.CampusIdentity teacher = TeloCampusTaskClient.CampusIdentity.builder("1001")
-    .username("zhai_teacher")
-    .displayName("翟老师")
+    .username("demo_teacher")
+    .displayName("张老师")
     .dept("D01", "服装与纺织学院")
     .major("280402", "服装工程技术")
     .orgRole("dept_admin")

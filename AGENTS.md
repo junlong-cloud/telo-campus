@@ -7,10 +7,10 @@
 
 ## 团队接口分工
 
-- **安兆亮（Pi / Telo-Campus 服务端）**：维护 `apps/server`、`campus-tasks.ts`、`campus-org.ts`、`campus-sso.ts`、`db/mysql-adapter.ts` 与 Skill/Worker 编排。
-- **王洋洋（若依业务系统 / 数据库）**：对照 `apps/server/src/db/schema.mysql.sql` 统一校级 MySQL 库表命名与迁移，通过 `docs/campus-integration-api.md` 调用 `/api/v1/tasks/*` 并在若依「系统管理」内嵌 `?embed=campus-admin`。
-- **祥波（产教本体 / 知识图谱 / WeKnora 三路召回）**：将本体检索接口封装为标准 HTTP MCP 端点，由管理员在「连接器中心」选择 `campus-ontology-graph` 预设并发布为 `campus_shared` 全校共享连接器。
-- **志涛（行业与教学数据流水线）**：输出结构化招聘/课程/产业底座数据，落入专业共享项目或校级知识库供阶段 1–6 智能体直接调用。
+- **服务端与智能体引擎（Pi / Telo-Campus 服务端）**：维护 `apps/server`、`campus-tasks.ts`、`campus-org.ts`、`campus-sso.ts`、`db/mysql-adapter.ts` 与 Skill/Worker 编排。
+- **校园业务系统与数据库集成（若依业务系统 / 数据库）**：对照 `apps/server/src/db/schema.mysql.sql` 统一校级 MySQL 库表命名与迁移，通过 `docs/campus-integration-api.md` 调用 `/api/v1/tasks/*` 并在若依「系统管理」内嵌 `?embed=campus-admin`。
+- **本体与知识图谱服务（产教本体 / 知识图谱 / WeKnora 三路召回）**：将本体检索接口封装为标准 HTTP MCP 端点或独立 Docker 服务（参见 `docs/ontology-docker-integration-api.md`），由管理员在「连接器中心」选择 `campus-ontology-graph` 预设并发布为 `campus_shared` 全校共享连接器。
+- **行业与教学数据流水线**：输出结构化招聘/课程/产业底座数据，落入专业共享项目或校级知识库供阶段 1–6 智能体直接调用。
 
 ## 开发与安全红线
 

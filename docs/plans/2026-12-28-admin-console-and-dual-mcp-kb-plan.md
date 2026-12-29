@@ -6,10 +6,10 @@
 
 ### 1. 现有代码事实（已核对）
 
-- **Telo-Campus 管理后台**：当前位于 [AdminPage.tsx](file:///C:/Users/50395/Documents/Codex/Workspace/DXZN/Telo-Campus/apps/web/src/components/AdminPage.tsx) 与 [CampusAdminConsole.tsx](file:///C:/Users/50395/Documents/Codex/Workspace/DXZN/Telo-Campus/apps/web/src/components/CampusAdminConsole.tsx)，采用「顶层 6 个横向页签 + 高校治理中心内嵌 6 个子页签」两层结构，已具备院系/专业/成员管理、四级额度池与账本、五类资产分发、开放任务监控、Harness 观测、SSO 与基础审计。
-- **Telo-Campus 知识库页**：当前位于 [LibraryPage.tsx](file:///C:/Users/50395/Documents/Codex/Workspace/DXZN/Telo-Campus/apps/web/src/components/LibraryPage.tsx) 与 [kb.ts](file:///C:/Users/50395/Documents/Codex/Workspace/DXZN/Telo-Campus/apps/server/src/kb.ts)，已具备首页卡片网格、库内文件列表与在线阅读、外部 WeKnora 混合检索（含 15s 单库隔离与 2-strike 熔断）及受保护外部库屏蔽（`TELO_PROTECTED_EXTERNAL_KB_IDS`），但**库内尚无目录树、Wiki 浏览页、语义图谱与本体图谱**。
-- **本机 WeKnora 代码库**：已具备完整知识库卡片页（`KnowledgeBaseList.vue`）、库内 `文档 / Wiki / 图谱 / 图库` 四视图（`KnowledgeBase.vue`、`WikiBrowser.vue`）、文件夹树接口及 `/api/v1/knowledgebase/:kb_id/wiki/pages`、`/wiki/graph`、`/wiki/search` 等 REST 与 MCP 能力。
-- **本机 auto-ontology 代码库**：[ontology_mcp.py](file:///C:/Users/50395/Documents/Codex/Workspace/ontology/scripts/ontology_mcp.py) 已提供只读结构化查询工具（`ontology_browse`、`context_assemble`、`ontology_query`、`ontology_get_object`、`resolve_entity`、`evidence_read`、`quality_report`），每个实体已通过 `evidence_documents[].weknora_id` 与 `weknora_kb_id` 锚定回 WeKnora 原文，并严格区分 `confirmed / proposed / suggestion / historical / needs_review` 确认状态；但当前实现为本机单用户 `stdio` 服务，缺少面向 Web 多租户的 HTTP/Streamable-HTTP MCP 入口与只读图谱视图接口。
+- **Telo-Campus 管理后台**：当前位于 `apps/web/src/components/AdminPage.tsx` 与 `apps/web/src/components/CampusAdminConsole.tsx`，采用「顶层 6 个横向页签 + 高校治理中心内嵌 6 个子页签」两层结构，已具备院系/专业/成员管理、四级额度池与账本、五类资产分发、开放任务监控、Harness 观测、SSO 与基础审计。
+- **Telo-Campus 知识库页**：当前位于 `apps/web/src/components/LibraryPage.tsx` 与 `apps/server/src/kb.ts`，已具备首页卡片网格、库内文件列表与在线阅读、外部 WeKnora 混合检索（含 15s 单库隔离与 2-strike 熔断）及受保护外部库屏蔽（`TELO_PROTECTED_EXTERNAL_KB_IDS`），但**库内尚无目录树、Wiki 浏览页、语义图谱与本体图谱**。
+- **外部 WeKnora 知识库底座**：已具备完整知识库卡片页（`KnowledgeBaseList.vue`）、库内 `文档 / Wiki / 图谱 / 图库` 四视图（`KnowledgeBase.vue`、`WikiBrowser.vue`）、文件夹树接口及 `/api/v1/knowledgebase/:kb_id/wiki/pages`、`/wiki/graph`、`/wiki/search` 等 REST 与 MCP 能力。
+- **外部 auto-ontology 引擎**：`ontology_mcp.py` 已提供只读结构化查询工具（`ontology_browse`、`context_assemble`、`ontology_query`、`ontology_get_object`、`resolve_entity`、`evidence_read`、`quality_report`），每个实体已通过 `evidence_documents[].weknora_id` 与 `weknora_kb_id` 锚定回 WeKnora 原文，并严格区分 `confirmed / proposed / suggestion / historical / needs_review` 确认状态；但当前实现为单用户 `stdio` 服务，缺少面向 Web 多租户的 HTTP/Streamable-HTTP MCP 入口与只读图谱视图接口。
 
 ---
 

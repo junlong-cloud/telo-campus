@@ -368,7 +368,7 @@ test('PowerPoint (.pptx) QA passes clean decks, detects slide/shape/table/image/
           table: {
             headers: ['专业群', '负责人', '完成度'],
             rows: [
-              ['服装工程技术', '翟老师', '100%'],
+              ['服装工程技术', '张老师', '100%'],
               ['智能制造技术', '李老师', '92%']
             ]
           }
