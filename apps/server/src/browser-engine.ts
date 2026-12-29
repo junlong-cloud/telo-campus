@@ -1818,20 +1818,33 @@ export class BrowserEngineManager {
     // 1. Optional Official Search API (Bocha / Tavily) — fast, clean JSON, never degraded by anti-bot HTML
     if (provider === 'bocha' && apiKey) {
       try {
-        const endpoint = options?.bochaEndpoint || 'https://api.bochaai.com/v1/web-search';
-        const resp = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ query, count: maxCount, summary: true }),
-          signal: AbortSignal.timeout(10000)
-        });
-        if (!resp.ok) {
-          throw new Error(`博查接口返回 HTTP ${resp.status}`);
+        const bochaCandidates = options?.bochaEndpoint
+          ? [options.bochaEndpoint]
+          : ['https://api.bocha.cn/v1/web-search', 'https://api.bochaai.com/v1/web-search'];
+        let json: any = null;
+        let lastErr: Error | null = null;
+        for (const endpoint of bochaCandidates) {
+          try {
+            const resp = await fetch(endpoint, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({ query, count: maxCount, summary: true }),
+              signal: AbortSignal.timeout(10000)
+            });
+            if (!resp.ok) {
+              throw new Error(`博查接口返回 HTTP ${resp.status}`);
+            }
+            json = (await resp.json()) as any;
+            lastErr = null;
+            break;
+          } catch (e) {
+            lastErr = e instanceof Error ? e : new Error(String(e));
+          }
         }
-        const json = (await resp.json()) as any;
+        if (lastErr) throw lastErr;
         const rawItems: any[] =
           json?.data?.webPages?.value || json?.webPages?.value || json?.results || [];
         const items: WebSearchResultDTO[] = [];

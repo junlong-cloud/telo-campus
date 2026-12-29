@@ -1586,7 +1586,8 @@ export function resolveConfiguredSearchConnector(
     const url = String(row.endpoint_url || '').toLowerCase();
     const name = String(row.name || '').toLowerCase();
 
-    const isBocha = preset === 'bocha-search' || url.includes('bochaai.com') || /\bbocha\b|博查/.test(name);
+    const isBocha =
+      preset === 'bocha-search' || url.includes('bochaai.com') || url.includes('bocha.cn') || /\bbocha\b|博查/.test(name);
     if (isBocha) {
       const key = extractApiKey(row);
       if (key) return { provider: 'bocha', apiKey: key, connectorName: row.name };
