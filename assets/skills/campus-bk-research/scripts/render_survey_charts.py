@@ -155,6 +155,46 @@ def wrap_label(text, max_chars=9):
     return "\n".join(parts[:2]) if len(parts) <= 2 else parts[0] + "\n" + "".join(parts[1:])[: max_chars - 1] + "…"
 
 
+def wrap_pixel_lines(draw, text, font, max_w, max_lines=2):
+    s = str(text or "").strip()
+    if not s:
+        return []
+    lines = []
+    for para in s.split("\n"):
+        cur = ""
+        for ch in para:
+            cand = cur + ch
+            tw, _ = text_size(draw, cand, font)
+            if tw <= max_w or not cur:
+                cur = cand
+            else:
+                lines.append(cur)
+                cur = ch
+                if len(lines) >= max_lines:
+                    break
+        if len(lines) < max_lines and cur:
+            lines.append(cur)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+    joined = "".join(lines)
+    if len(joined) < len(s.replace("\n", "")) and lines:
+        last = lines[-1]
+        while last and text_size(draw, last + "…", font)[0] > max_w:
+            last = last[:-1]
+        lines[-1] = (last + "…") if last else "…"
+    return lines
+
+
+def sanitize_chart_text(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"（[^）]*(?:原口径未核到|未核到公开出处|标【待核实】|脚本(?:实算|复核)|实算)[^）]*）", "", s)
+    s = re.sub(r"\([^)]*(?:原口径未核到|未核到公开出处|脚本)[^)]*\)", "", s)
+    s = re.sub(r"【待核实】", "", s)
+    return re.sub(r"\s{2,}", " ", s).strip()
+
+
 import re
 
 
@@ -590,19 +630,29 @@ def render_cluster_dashboard(spec, out_path):
             d.text((label_x, by + 18), str(b.get("valueLabel", f"{pct:g}%")), font=f_bold(23), fill=col)
         by += 108
 
-    # Right: regional cluster cards
+    # Right: regional cluster cards (pixel-measured wrapping so long desc NEVER overflows card border)
     rx0, ry0, rx1, ry1 = 1146, 468, W - 84, 1150
     d.rounded_rectangle([rx0, ry0, rx1, ry1], radius=18, fill=PALETTE["bg"], outline=PALETTE["grid"], width=3)
     d.text((rx0 + 34, ry0 + 28), spec.get("rightTitle", "区域特色产业集群布局"), font=f_bold(30), fill=PALETTE["navy"])
-    clusters = spec.get("clusters") or []
-    cy = ry0 + 102
-    for idx, cl in enumerate(clusters[:5]):
+    clusters = (spec.get("clusters") or [])[:5]
+    n_cl = max(1, len(clusters))
+    avail_h = (ry1 - 24) - (ry0 + 100)
+    card_gap = 14
+    card_h = min(132, max(96, (avail_h - card_gap * (n_cl - 1)) // n_cl))
+    desc_max_w = (rx1 - 50) - (rx0 + 64)
+    cy = ry0 + 100
+    for idx, cl in enumerate(clusters):
         col = resolve_color(cl.get("color"), COLOR_CYCLE[idx % len(COLOR_CYCLE)])
-        d.rounded_rectangle([rx0 + 32, cy, rx1 - 32, cy + 98], radius=12, fill=PALETTE["panel"], outline=PALETTE["grid"], width=2)
-        d.rounded_rectangle([rx0 + 32, cy, rx0 + 46, cy + 98], radius=4, fill=col)
-        d.text((rx0 + 64, cy + 14), str(cl.get("title", "")), font=f_bold(26), fill=col)
-        d.text((rx0 + 64, cy + 54), str(cl.get("desc", "")), font=f_reg(22), fill=PALETTE["text"])
-        cy += 112
+        d.rounded_rectangle([rx0 + 32, cy, rx1 - 32, cy + card_h], radius=12, fill=PALETTE["panel"], outline=PALETTE["grid"], width=2)
+        d.rounded_rectangle([rx0 + 32, cy, rx0 + 46, cy + card_h], radius=4, fill=col)
+        d.text((rx0 + 64, cy + 12), str(cl.get("title", "")), font=f_bold(25), fill=col)
+        desc_font = f_reg(20)
+        desc_lines = wrap_pixel_lines(d, cl.get("desc", ""), desc_font, desc_max_w, max_lines=2 if card_h >= 104 else 1)
+        dy = cy + 48
+        for dl in desc_lines:
+            d.text((rx0 + 64, dy), dl, font=desc_font, fill=PALETTE["text"])
+            dy += 28
+        cy += card_h + card_gap
 
     if spec.get("sourceLabel"):
         d.text((84, H - 56), spec["sourceLabel"], font=f_reg(22), fill=PALETTE["slate"])
@@ -836,9 +886,16 @@ def main():
     for idx, spec in enumerate(charts):
         if not isinstance(spec, dict):
             continue
+        spec = dict(spec)
         if spec.get("sourceLabel"):
-            spec = dict(spec)
             spec["sourceLabel"] = sanitize_source_label(spec["sourceLabel"])
+        if spec.get("subtitle"):
+            spec["subtitle"] = sanitize_chart_text(spec["subtitle"])
+        if isinstance(spec.get("leftBars"), list):
+            spec["leftBars"] = [
+                {**b, "label": sanitize_chart_text(b.get("label", ""))} if isinstance(b, dict) else b
+                for b in spec["leftBars"]
+            ]
         ctype = str(spec.get("chartType") or spec.get("type") or "bar").strip().lower()
         fn = DISPATCH.get(ctype)
         if not fn:

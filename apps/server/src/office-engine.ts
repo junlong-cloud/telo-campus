@@ -13,6 +13,7 @@ import {
   ImageRun,
   InternalHyperlink,
   LeaderType,
+  LineRuleType,
   Packer,
   PageBreak,
   PageNumber,
@@ -55,6 +56,12 @@ const DOC_COLOR_GAP_TEXT = 'B45309';
 const DOC_COLOR_GAP_FILL = 'FEF3C7';
 const DOC_COLOR_BK_HIGHLIGHT = 'EFF6FF';
 const DOC_CONTENT_WIDTH_TWIPS = 9026; // A4 (11906) - 2 * 1440 (1 inch margins)
+const OFFICIAL_CONTENT_WIDTH_TWIPS = 8844; // GB/T 9704: A4 (11906) - 2 * 1531 (2.7 cm left/right margins)
+const OFFICIAL_COLOR_BLACK = '000000';
+const OFFICIAL_COLOR_BORDER = '4B5563';
+const OFFICIAL_COLOR_TH_FILL = 'F2F4F7';
+
+export type DocxStyleProfile = 'modern' | 'campus-official';
 
 export interface ProDocxOptions {
   title: string;
@@ -68,6 +75,10 @@ export interface ProDocxOptions {
   headerText?: string;
   projectDir?: string;
   templateBuffer?: Buffer;
+  styleProfile?: DocxStyleProfile;
+  coverTitleLines?: string[];
+  coverLogoPath?: string;
+  repoRoot?: string;
 }
 
 export interface ProXlsxSheetInput {
@@ -82,13 +93,75 @@ export interface ProXlsxOptions {
   title?: string;
 }
 
-function makeFont(font = DOC_FONT_EA) {
+function makeFont(font = DOC_FONT_EA, asciiFont?: string) {
+  if (font === 'Consolas') {
+    return { ascii: 'Consolas', hAnsi: 'Consolas', eastAsia: DOC_FONT_EA, cs: DOC_FONT_EA };
+  }
+  const ascii = asciiFont || (font === DOC_FONT_EA ? DOC_FONT_ASCII : 'Times New Roman');
   return {
-    ascii: font === 'Consolas' ? 'Consolas' : DOC_FONT_ASCII,
-    hAnsi: font === 'Consolas' ? 'Consolas' : DOC_FONT_ASCII,
-    eastAsia: font === 'Consolas' ? DOC_FONT_EA : DOC_FONT_EA,
-    cs: DOC_FONT_EA
+    ascii,
+    hAnsi: ascii,
+    eastAsia: font,
+    cs: font
   };
+}
+
+export function formatChineseOfficialDate(raw?: string): string {
+  const s = String(raw || '').trim();
+  const digits = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  const toCnYear = (y: string) =>
+    y
+      .split('')
+      .map((ch) => digits[Number(ch)] ?? ch)
+      .join('');
+  const toCnMonth = (mNum: number) => {
+    const months = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
+    return months[mNum] || String(mNum);
+  };
+  if (/^[二一〇零两\u4e00-\u9fa5]{4}年[一二三四五六七八九十]{1,2}月/.test(s)) {
+    return s;
+  }
+  const ym = /(\d{4})\s*[-/.年]\s*(\d{1,2})/.exec(s);
+  if (ym) {
+    return `${toCnYear(ym[1]!)}年${toCnMonth(Number(ym[2]))}月`;
+  }
+  const now = new Date();
+  return `${toCnYear(String(now.getFullYear()))}年${toCnMonth(now.getMonth() + 1)}月`;
+}
+
+function resolveCoverLogoImage(opts: ProDocxOptions): { buffer: Buffer; type: 'png' | 'jpg'; width: number; height: number } | null {
+  const candidates: string[] = [];
+  if (opts.coverLogoPath && opts.coverLogoPath.trim()) {
+    candidates.push(opts.coverLogoPath.trim());
+  }
+  const roots = [opts.repoRoot, process.env.TEACHCUB_REPO_ROOT, process.cwd(), path.resolve(process.cwd(), '..', '..')].filter(
+    (x): x is string => Boolean(x && x.trim())
+  );
+  for (const r of roots) {
+    candidates.push(path.join(r, 'assets', 'branding', 'shanke-logo.png'));
+  }
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        const ext = path.extname(cand).toLowerCase().replace(/^\./, '');
+        const imgType = ext === 'jpg' || ext === 'jpeg' ? 'jpg' : ext === 'png' ? 'png' : null;
+        if (!imgType) continue;
+        const buffer = fs.readFileSync(cand);
+        const dims = readImageDimensions(buffer, ext) || { width: 303, height: 72 };
+        const targetW = 240;
+        const scale = targetW / Math.max(1, dims.width);
+        return {
+          buffer,
+          type: imgType,
+          width: Math.round(dims.width * scale),
+          height: Math.round(dims.height * scale)
+        };
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
 }
 
 function visualTextWidth(text: string): number {
@@ -185,6 +258,7 @@ function parseInlineRuns(
     bold?: boolean;
     italics?: boolean;
     subtleLinks?: boolean;
+    fontFamily?: string;
     footnoteRegistry?: FootnoteRegistry;
     depth?: number;
   } = {}
@@ -194,6 +268,7 @@ function parseInlineRuns(
   const runs: Array<TextRun | ExternalHyperlink | FootnoteReferenceRun> = [];
   const size = base.size ?? 21; // 10.5pt
   const color = base.color ?? DOC_COLOR_TEXT;
+  const fontObj = makeFont(base.fontFamily || DOC_FONT_EA);
   const depth = base.depth ?? 0;
 
   // Match Markdown footnotes [^id], bold-wrapped/plain 【待...】 gap tags, **bold** (allowing single * or `code` inside), *italic* (without eating trailing role markers like 工程师*、规划师*), `code`, [label](url), or bare http(s):// URLs
@@ -219,7 +294,7 @@ function parseInlineRuns(
             color,
             bold: base.bold,
             italics: base.italics,
-            font: makeFont()
+            font: fontObj
           })
         );
       }
@@ -237,7 +312,7 @@ function parseInlineRuns(
                 superScript: true,
                 size: Math.max(16, size - 2),
                 color,
-                font: makeFont()
+                font: fontObj
               })
             );
           }
@@ -250,7 +325,7 @@ function parseInlineRuns(
               color,
               bold: base.bold,
               italics: base.italics,
-              font: makeFont()
+              font: fontObj
             })
           );
         }
@@ -261,7 +336,7 @@ function parseInlineRuns(
             size,
             color: DOC_COLOR_GAP_TEXT,
             bold: true,
-            font: makeFont(),
+            font: fontObj,
             shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_GAP_FILL }
           })
         );
@@ -283,7 +358,7 @@ function parseInlineRuns(
               color,
               bold: true,
               italics: base.italics,
-              font: makeFont()
+              font: fontObj
             })
           );
         }
@@ -295,7 +370,7 @@ function parseInlineRuns(
             color,
             bold: base.bold,
             italics: true,
-            font: makeFont()
+            font: fontObj
           })
         );
       } else if (token.startsWith('`') && token.endsWith('`')) {
@@ -322,13 +397,13 @@ function parseInlineRuns(
                   color: base.subtleLinks ? '2C4A7C' : '1D4ED8',
                   bold: base.bold,
                   underline: base.subtleLinks ? undefined : {},
-                  font: makeFont()
+                  font: fontObj
                 })
               ]
             })
           );
         } else {
-          runs.push(new TextRun({ text: token, size, color, bold: base.bold, font: makeFont() }));
+          runs.push(new TextRun({ text: token, size, color, bold: base.bold, font: fontObj }));
         }
       } else if (/^https?:\/\//i.test(token)) {
         const cleanUrl = token.replace(/[.,;:!?。，；：！？]+$/, '');
@@ -348,7 +423,7 @@ function parseInlineRuns(
           })
         );
         if (trailing) {
-          runs.push(new TextRun({ text: trailing, size, color, bold: base.bold, font: makeFont() }));
+          runs.push(new TextRun({ text: trailing, size, color, bold: base.bold, font: fontObj }));
         }
       }
       lastIndex = match.index + token.length;
@@ -362,7 +437,7 @@ function parseInlineRuns(
           color,
           bold: base.bold,
           italics: base.italics,
-          font: makeFont()
+          font: fontObj
         })
       );
     }
@@ -508,8 +583,11 @@ function buildStyledDocxTable(
   headers: string[],
   rows: string[][],
   explicitAligns: Array<(typeof AlignmentType)[keyof typeof AlignmentType] | null>,
-  footnoteRegistry?: FootnoteRegistry
+  footnoteRegistry?: FootnoteRegistry,
+  styleProfile: DocxStyleProfile = 'modern'
 ): Table {
+  const isOfficial = styleProfile === 'campus-official';
+  const contentWidthTwips = isOfficial ? OFFICIAL_CONTENT_WIDTH_TWIPS : DOC_CONTENT_WIDTH_TWIPS;
   const colCount = Math.max(1, headers.length, ...rows.map((r) => r.length));
   const paddedHeaders = Array.from({ length: colCount }, (_, i) => headers[i] ?? '');
   const paddedRows = rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ''));
@@ -532,14 +610,12 @@ function buildStyledDocxTable(
     }
     const avgW = sampleRows.length > 0 ? sumW / sampleRows.length : maxW;
     const blended = Math.round(maxW * 0.65 + avgW * 0.35);
-    // Keep pure short index columns compact so wide engineering columns have breathing room
     if (/^(?:序号|层级)$/.test(headerPlain) && maxW <= 8) {
       return Math.min(7, Math.max(5, blended));
     }
     if (/^编号$/.test(headerPlain) && maxW <= 8) {
       return Math.min(8, Math.max(6, blended));
     }
-    // Protect ID / OSTA code / major-code / docNo / URL columns from awkward mid-token wraps
     if (/(?:编号|编码|代码|文号|等级|域名|出处|网址)/.test(headerPlain)) {
       return Math.min(42, Math.max(15, blended));
     }
@@ -554,17 +630,16 @@ function buildStyledDocxTable(
     if (/(?:网址|链接)/.test(headerPlain) && colCount <= 7) return 1850;
     if (/(?:专业.*代码|代码|编码|域名|出处)/.test(headerPlain) && colCount <= 7) return 1450;
     if (/(?:等级|文号)/.test(headerPlain) && colCount <= 7) return 1020;
-    return Math.min(840, Math.floor(DOC_CONTENT_WIDTH_TWIPS / colCount));
+    return Math.min(840, Math.floor(contentWidthTwips / colCount));
   });
   const rawWidths = colWeights.map((w, ci) =>
-    Math.max(colFloors[ci]!, Math.floor((w / totalWeight) * DOC_CONTENT_WIDTH_TWIPS))
+    Math.max(colFloors[ci]!, Math.floor((w / totalWeight) * contentWidthTwips))
   );
   const rawSum = rawWidths.reduce((a, b) => a + b, 0);
   const colWidths = rawWidths.map((w, ci) =>
-    Math.max(Math.min(colFloors[ci]!, 1500), Math.floor((w / rawSum) * DOC_CONTENT_WIDTH_TWIPS))
+    Math.max(Math.min(colFloors[ci]!, 1500), Math.floor((w / rawSum) * contentWidthTwips))
   );
-  // Adjust rounding difference onto widest column
-  const diff = DOC_CONTENT_WIDTH_TWIPS - colWidths.reduce((a, b) => a + b, 0);
+  const diff = contentWidthTwips - colWidths.reduce((a, b) => a + b, 0);
   if (colWidths.length > 0 && diff !== 0) {
     let maxIdx = 0;
     for (let i = 1; i < colWidths.length; i++) {
@@ -573,7 +648,6 @@ function buildStyledDocxTable(
     colWidths[maxIdx] = Math.max(600, colWidths[maxIdx]! + diff);
   }
 
-  // Detect horizontal 3-tier comparison tables (a dedicated "职业本科" column alongside 专科/本科 columns)
   const hasOtherEduTierHeader = paddedHeaders.some((h) => /(?:高职专科|应用型本科|普通.*本科)/.test(h || ''));
   const bkFocusColIndices = new Set<number>();
   if (hasOtherEduTierHeader) {
@@ -582,7 +656,6 @@ function buildStyledDocxTable(
     });
   }
 
-  // Detect numeric columns & URL columns automatically
   const colIsNumeric = Array.from({ length: colCount }, (_, ci) => {
     if (explicitAligns[ci]) return false;
     const nonEmpty = paddedRows.map((r) => r[ci] || '').filter((v) => v.trim().length > 0);
@@ -597,31 +670,37 @@ function buildStyledDocxTable(
     return urlCount / nonEmpty.length >= 0.5;
   });
 
-  const cellMargins = { top: 90, bottom: 90, left: 120, right: 120 };
-  const fontSize = colCount >= 7 ? 17 : colCount >= 5 ? 18 : 19;
+  const cellMargins = { top: 80, bottom: 80, left: 105, right: 105 };
+  const fontSize = colCount >= 7 ? 17 : colCount >= 5 ? 19 : 21;
+  const tblFont = isOfficial ? '宋体' : DOC_FONT_EA;
+  const hdrBorderColor = isOfficial ? OFFICIAL_COLOR_BORDER : DOC_COLOR_PRIMARY;
+  const gridBorderColor = isOfficial ? '8C959F' : DOC_COLOR_BORDER;
+  const hdrFill = isOfficial ? OFFICIAL_COLOR_TH_FILL : DOC_COLOR_TH_FILL;
+  const hdrTextColor = isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_PRIMARY;
+  const bodyTextColor = isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_TEXT;
 
   const headerRow = new TableRow({
     tableHeader: true,
     cantSplit: true,
     children: paddedHeaders.map((h, ci) => {
-      const align = explicitAligns[ci] ?? (colIsNumeric[ci] ? AlignmentType.RIGHT : AlignmentType.LEFT);
+      const align = explicitAligns[ci] ?? (isOfficial ? AlignmentType.CENTER : colIsNumeric[ci] ? AlignmentType.RIGHT : AlignmentType.LEFT);
       return new TableCell({
         width: { size: colWidths[ci]!, type: WidthType.DXA },
         verticalAlign: VerticalAlign.CENTER,
         margins: cellMargins,
-        shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_TH_FILL },
+        shading: { type: ShadingType.CLEAR, color: 'auto', fill: hdrFill },
         borders: {
-          top: { style: BorderStyle.SINGLE, size: 8, color: DOC_COLOR_PRIMARY },
-          bottom: { style: BorderStyle.SINGLE, size: 8, color: DOC_COLOR_PRIMARY },
-          left: { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER },
-          right: { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER }
+          top: { style: BorderStyle.SINGLE, size: 8, color: hdrBorderColor },
+          bottom: { style: BorderStyle.SINGLE, size: 6, color: hdrBorderColor },
+          left: { style: BorderStyle.SINGLE, size: 4, color: gridBorderColor },
+          right: { style: BorderStyle.SINGLE, size: 4, color: gridBorderColor }
         },
         children: [
           new Paragraph({
             alignment: align,
             keepNext: true,
             spacing: { before: 20, after: 20, line: 260 },
-            children: parseInlineRuns(h, { size: fontSize, color: DOC_COLOR_PRIMARY, bold: true, footnoteRegistry })
+            children: parseInlineRuns(h, { size: fontSize, color: hdrTextColor, bold: true, fontFamily: tblFont, footnoteRegistry })
           })
         ]
       });
@@ -637,13 +716,19 @@ function buildStyledDocxTable(
       (row.some((c) => /职业本科[^，。；]{0,12}\*|\*（职业本科）/.test(c || '')) ||
         (row.some((c) => /^职业本科(?:（[^）]{1,16}）)?\*?$/.test((c || '').replace(/\*\*/g, '').trim())) &&
           !row.some((c) => /高职专科/.test(c || ''))));
-    const rowBaseFill = isTotalRow
-      ? DOC_COLOR_TOTAL_FILL
-      : isBkFocusRow
-        ? DOC_COLOR_BK_HIGHLIGHT
-        : ri % 2 === 1
-          ? DOC_COLOR_ZEBRA
-          : 'FFFFFF';
+    const rowBaseFill = isOfficial
+      ? isTotalRow
+        ? 'F3F4F6'
+        : isBkFocusRow
+          ? 'F5F8FC'
+          : 'FFFFFF'
+      : isTotalRow
+        ? DOC_COLOR_TOTAL_FILL
+        : isBkFocusRow
+          ? DOC_COLOR_BK_HIGHLIGHT
+          : ri % 2 === 1
+            ? DOC_COLOR_ZEBRA
+            : 'FFFFFF';
     const isLast = ri === paddedRows.length - 1;
 
     return new TableRow({
@@ -651,7 +736,7 @@ function buildStyledDocxTable(
       children: row.map((cellText, ci) => {
         const align =
           explicitAligns[ci] ?? (colIsNumeric[ci] || isNumericCellText(cellText) ? AlignmentType.RIGHT : AlignmentType.LEFT);
-        const cellFill = !isTotalRow && bkFocusColIndices.has(ci) ? DOC_COLOR_BK_HIGHLIGHT : rowBaseFill;
+        const cellFill = !isTotalRow && bkFocusColIndices.has(ci) ? (isOfficial ? 'F5F8FC' : DOC_COLOR_BK_HIGHLIGHT) : rowBaseFill;
         return new TableCell({
           width: { size: colWidths[ci]!, type: WidthType.DXA },
           verticalAlign: VerticalAlign.CENTER,
@@ -659,13 +744,13 @@ function buildStyledDocxTable(
           shading: { type: ShadingType.CLEAR, color: 'auto', fill: cellFill },
           borders: {
             top: isTotalRow
-              ? { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_PRIMARY }
-              : { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER },
+              ? { style: BorderStyle.SINGLE, size: 6, color: hdrBorderColor }
+              : { style: BorderStyle.SINGLE, size: 4, color: gridBorderColor },
             bottom: isLast
-              ? { style: BorderStyle.SINGLE, size: 8, color: DOC_COLOR_PRIMARY }
-              : { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER },
-            left: { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER },
-            right: { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER }
+              ? { style: BorderStyle.SINGLE, size: 8, color: hdrBorderColor }
+              : { style: BorderStyle.SINGLE, size: 4, color: gridBorderColor },
+            left: { style: BorderStyle.SINGLE, size: 4, color: gridBorderColor },
+            right: { style: BorderStyle.SINGLE, size: 4, color: gridBorderColor }
           },
           children: [
             new Paragraph({
@@ -673,8 +758,9 @@ function buildStyledDocxTable(
               spacing: { before: 15, after: 15, line: 260 },
               children: parseInlineRuns(cellText, {
                 size: colIsUrl[ci] ? Math.max(15, fontSize - 2) : fontSize,
-                color: isTotalRow ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT,
+                color: isTotalRow ? hdrTextColor : bodyTextColor,
                 bold: isTotalRow,
+                fontFamily: tblFont,
                 footnoteRegistry
               })
             })
@@ -686,15 +772,23 @@ function buildStyledDocxTable(
 
   return new Table({
     layout: TableLayoutType.FIXED,
-    width: { size: DOC_CONTENT_WIDTH_TWIPS, type: WidthType.DXA },
+    width: { size: contentWidthTwips, type: WidthType.DXA },
     columnWidths: colWidths,
     rows: [headerRow, ...bodyRows]
   });
 }
 
+function shouldIncludeInOutline(level: number, cleanHeadingText: string, inAppendix: boolean): boolean {
+  if (level > 3) return false;
+  if (!inAppendix) return true;
+  if (level === 1) return true;
+  return level === 2 && /^(?:附\s*[录件]\s*\d+)/.test(cleanHeadingText);
+}
+
 function extractOutlineHeadings(markdownBody: string): Array<{ level: number; text: string; bookmarkId: string }> {
   const out: Array<{ level: number; text: string; bookmarkId: string }> = [];
   let inCode = false;
+  let inAppendix = false;
   let seq = 0;
   for (const raw of markdownBody.replace(/\r\n/g, '\n').split('\n')) {
     if (raw.trim().startsWith('```')) {
@@ -704,10 +798,16 @@ function extractOutlineHeadings(markdownBody: string): Array<{ level: number; te
     if (inCode) continue;
     const m = /^(#{1,3})\s+(.+)$/.exec(raw.trim());
     if (m) {
+      const level = m[1]!.length;
+      const text = m[2]!.replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
+      if (level === 1 && /^附\s*[录件]/.test(text)) {
+        inAppendix = true;
+      }
+      if (!shouldIncludeInOutline(level, text, inAppendix)) continue;
       seq += 1;
       out.push({
-        level: m[1]!.length,
-        text: m[2]!.replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*/g, '').replace(/`/g, '').trim(),
+        level,
+        text,
         bookmarkId: `toc_sec_${seq}`
       });
     }
@@ -721,15 +821,22 @@ function parseMarkdownToDocxChildren(
     projectDir?: string;
     allowImages: boolean;
     formalChineseIndent?: boolean;
+    styleProfile?: DocxStyleProfile;
     footnoteRegistry?: FootnoteRegistry;
     emitHeadingBookmarks?: boolean;
   }
 ): Array<Paragraph | Table> {
+  const isOfficial = opts.styleProfile === 'campus-official';
+  const bodyFont = isOfficial ? '仿宋_GB2312' : DOC_FONT_EA;
+  const bodySize = isOfficial ? 32 : 21; // GB/T 9704 三号 16pt vs modern 10.5pt
+  const bodyColor = isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_TEXT;
+  const officialLineSpacing = { before: 0, after: 0, line: 560, lineRule: LineRuleType.AT_LEAST };
   const lines = cleanText(markdownBody).replace(/\r\n/g, '\n').split('\n');
   const children: Array<Paragraph | Table> = [];
   let i = 0;
   let seenFirstMajorPart = false;
   let justEmittedAppendixBanner = false;
+  let inAppendixSection = false;
   let tocHeadingSeq = 0;
 
   while (i < lines.length) {
@@ -800,8 +907,10 @@ function parseMarkdownToDocxChildren(
         rows.push(splitTableRow(rowLine));
         i++;
       }
-      children.push(buildStyledDocxTable(headers, rows, aligns, opts.footnoteRegistry));
-      children.push(new Paragraph({ spacing: { before: 0, after: 100 }, children: [] }));
+      children.push(buildStyledDocxTable(headers, rows, aligns, opts.footnoteRegistry, opts.styleProfile || 'modern'));
+      if (!isOfficial) {
+        children.push(new Paragraph({ spacing: { before: 0, after: 100 }, children: [] }));
+      }
       continue;
     }
 
@@ -860,10 +969,12 @@ function parseMarkdownToDocxChildren(
           children.push(
             new Paragraph({
               alignment: AlignmentType.CENTER,
-              spacing: { before: 0, after: 120 },
+              spacing: { before: 40, after: 160, line: 280 },
               children: parseInlineRuns(effectiveCaption, {
-                size: 18,
-                color: DOC_COLOR_MUTED,
+                size: isOfficial ? 21 : 18,
+                color: isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_MUTED,
+                bold: isOfficial,
+                fontFamily: isOfficial ? '宋体' : DOC_FONT_EA,
                 footnoteRegistry: opts.footnoteRegistry
               })
             })
@@ -907,7 +1018,6 @@ function parseMarkdownToDocxChildren(
                 : level === 5
                   ? HeadingLevel.HEADING_5
                   : HeadingLevel.HEADING_6;
-      const size = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
       const isMajorPart = level === 1 && /^(?:第[一二三四五六七八九十]+部分|附\s*[录件])/.test(headingText);
       const isAppendixBanner = level === 1 && /^附\s*[录件]/.test(headingText);
       const isAppendixStart = level === 2 && /^附\s*[录件]\s*\d+/.test(headingText);
@@ -915,15 +1025,63 @@ function parseMarkdownToDocxChildren(
         (isMajorPart && seenFirstMajorPart) ||
         (isAppendixStart && seenFirstMajorPart && !justEmittedAppendixBanner);
       if (isMajorPart) seenFirstMajorPart = true;
+      if (isAppendixBanner) inAppendixSection = true;
       justEmittedAppendixBanner = isAppendixBanner;
+
+      let hSize = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
+      let hColor = level <= 2 ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT;
+      let hBold = true;
+      let hFont = DOC_FONT_EA;
+      let hAlign: (typeof AlignmentType)[keyof typeof AlignmentType] | undefined = undefined;
+      let hIndent: { firstLine?: number } | undefined = undefined;
+      let hSpacing: any = { before: level === 1 ? 260 : level === 2 ? 200 : 140, after: level <= 2 ? 120 : 80, line: 280 };
+      let hBorder: any =
+        level === 1 ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_BORDER } } : undefined;
+
+      if (isOfficial) {
+        hColor = OFFICIAL_COLOR_BLACK;
+        hBorder = undefined;
+        if (level === 1) {
+          // 第一部分 调研背景及目标: 华文中宋 15pt 加粗居中
+          hFont = '华文中宋';
+          hSize = 30;
+          hBold = true;
+          hAlign = AlignmentType.CENTER;
+          hSpacing = { before: 120, after: 200, line: 560, lineRule: LineRuleType.AT_LEAST };
+        } else if (level === 2) {
+          // 一、调研背景 / 附件 1：...: 黑体 三号 16pt 首行缩进2字
+          hFont = '黑体';
+          hSize = 32;
+          hBold = false;
+          hIndent = isAppendixStart ? undefined : { firstLine: 640 };
+          hSpacing = { before: 160, after: 80, line: 560, lineRule: LineRuleType.AT_LEAST };
+        } else if (level === 3) {
+          // （一）国家战略和区域经济发展要求: 楷体_GB2312 三号 加粗 首行缩进2字
+          hFont = '楷体_GB2312';
+          hSize = 32;
+          hBold = true;
+          hIndent = { firstLine: 640 };
+          hSpacing = { before: 100, after: 40, line: 560, lineRule: LineRuleType.AT_LEAST };
+        } else {
+          // 1.国家战略要求: 仿宋_GB2312 三号 加粗 首行缩进2字
+          hFont = '仿宋_GB2312';
+          hSize = 32;
+          hBold = true;
+          hIndent = { firstLine: 640 };
+          hSpacing = { before: 60, after: 20, line: 560, lineRule: LineRuleType.AT_LEAST };
+        }
+      }
+
       const headingRuns = parseInlineRuns(headingText, {
-        size,
-        color: level <= 2 ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT,
-        bold: true,
+        size: hSize,
+        color: hColor,
+        bold: hBold,
+        fontFamily: hFont,
         footnoteRegistry: opts.footnoteRegistry
       });
+      const cleanHeadingForOutline = headingText.replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
       let paraChildren: Array<TextRun | ExternalHyperlink | FootnoteReferenceRun | Bookmark> = headingRuns;
-      if (opts.emitHeadingBookmarks && level <= 3) {
+      if (opts.emitHeadingBookmarks && shouldIncludeInOutline(level, cleanHeadingForOutline, inAppendixSection)) {
         tocHeadingSeq += 1;
         paraChildren = [
           new Bookmark({
@@ -935,13 +1093,12 @@ function parseMarkdownToDocxChildren(
       children.push(
         new Paragraph({
           heading: levelEnum,
+          alignment: hAlign,
           keepNext: true,
           pageBreakBefore: shouldPageBreakBefore,
-          spacing: { before: level === 1 ? 260 : level === 2 ? 200 : 140, after: level <= 2 ? 120 : 80, line: 280 },
-          border:
-            level === 1
-              ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_BORDER } }
-              : undefined,
+          indent: hIndent,
+          spacing: hSpacing,
+          border: hBorder,
           children: paraChildren
         })
       );
@@ -951,27 +1108,45 @@ function parseMarkdownToDocxChildren(
 
     justEmittedAppendixBanner = false;
 
-    // Blockquote (merge consecutive > lines)
+    // Blockquote (merge consecutive > lines; in campus-official mode NEVER draw yellow/gold boxes)
     if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i]!.trim().startsWith('>')) {
         quoteLines.push(lines[i]!.trim().replace(/^>\s?/, ''));
         i++;
       }
-      children.push(
-        new Paragraph({
-          spacing: { before: 90, after: 110, line: 300 },
-          indent: { left: 220, right: 160 },
-          shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_QUOTE_FILL },
-          border: {
-            left: { style: BorderStyle.SINGLE, size: 18, color: DOC_COLOR_ACCENT }
-          },
-          children: quoteLines.flatMap((ql, idx) => {
-            const runs = parseInlineRuns(ql, { size: 20, color: DOC_COLOR_MUTED, footnoteRegistry: opts.footnoteRegistry });
-            return idx === 0 ? runs : [new TextRun({ break: 1 }), ...runs];
+      if (isOfficial) {
+        const joined = quoteLines.join(' ').trim();
+        if (joined && !/^(?:数据来源|来源|注[:：]\s*数据来源)[:：]/.test(joined)) {
+          children.push(
+            new Paragraph({
+              spacing: officialLineSpacing,
+              indent: { firstLine: 640 },
+              children: parseInlineRuns(joined, {
+                size: bodySize,
+                color: bodyColor,
+                fontFamily: bodyFont,
+                footnoteRegistry: opts.footnoteRegistry
+              })
+            })
+          );
+        }
+      } else {
+        children.push(
+          new Paragraph({
+            spacing: { before: 90, after: 110, line: 300 },
+            indent: { left: 220, right: 160 },
+            shading: { type: ShadingType.CLEAR, color: 'auto', fill: DOC_COLOR_QUOTE_FILL },
+            border: {
+              left: { style: BorderStyle.SINGLE, size: 18, color: DOC_COLOR_ACCENT }
+            },
+            children: quoteLines.flatMap((ql, idx) => {
+              const runs = parseInlineRuns(ql, { size: 20, color: DOC_COLOR_MUTED, footnoteRegistry: opts.footnoteRegistry });
+              return idx === 0 ? runs : [new TextRun({ break: 1 }), ...runs];
+            })
           })
-        })
-      );
+        );
+      }
       continue;
     }
 
@@ -982,19 +1157,24 @@ function parseMarkdownToDocxChildren(
       const bulletChar = depth === 0 ? '• ' : depth === 1 ? '◦ ' : '▪ ';
       children.push(
         new Paragraph({
-          spacing: { before: 40, after: 65, line: 310 },
-          indent: { left: 360 + depth * 280, hanging: 200 },
+          spacing: isOfficial ? officialLineSpacing : { before: 40, after: 65, line: 310 },
+          indent: isOfficial ? { firstLine: 640 } : { left: 360 + depth * 280, hanging: 200 },
           children: [
-            new TextRun({
-              text: bulletChar,
-              size: 21,
-              color: DOC_COLOR_ACCENT,
-              bold: true,
-              font: makeFont()
-            }),
+            ...(isOfficial
+              ? []
+              : [
+                  new TextRun({
+                    text: bulletChar,
+                    size: 21,
+                    color: DOC_COLOR_ACCENT,
+                    bold: true,
+                    font: makeFont()
+                  })
+                ]),
             ...parseInlineRuns(ulMatch[2]!.trim(), {
-              size: 21,
-              color: DOC_COLOR_TEXT,
+              size: bodySize,
+              color: bodyColor,
+              fontFamily: bodyFont,
               footnoteRegistry: opts.footnoteRegistry
             })
           ]
@@ -1010,19 +1190,20 @@ function parseMarkdownToDocxChildren(
       const depth = Math.min(2, Math.floor((olMatch[1]?.length || 0) / 2));
       children.push(
         new Paragraph({
-          spacing: { before: 40, after: 65, line: 310 },
-          indent: { left: 400 + depth * 280, hanging: 260 },
+          spacing: isOfficial ? officialLineSpacing : { before: 40, after: 65, line: 310 },
+          indent: isOfficial ? { firstLine: 640 } : { left: 400 + depth * 280, hanging: 260 },
           children: [
             new TextRun({
-              text: `${olMatch[2]}. `,
-              size: 21,
-              color: DOC_COLOR_PRIMARY,
-              bold: true,
-              font: makeFont()
+              text: isOfficial ? `${olMatch[2]}.` : `${olMatch[2]}. `,
+              size: bodySize,
+              color: isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_PRIMARY,
+              bold: !isOfficial,
+              font: makeFont(bodyFont)
             }),
             ...parseInlineRuns(olMatch[3]!.trim(), {
-              size: 21,
-              color: DOC_COLOR_TEXT,
+              size: bodySize,
+              color: bodyColor,
+              fontFamily: bodyFont,
               footnoteRegistry: opts.footnoteRegistry
             })
           ]
@@ -1039,11 +1220,12 @@ function parseMarkdownToDocxChildren(
         new Paragraph({
           alignment: AlignmentType.CENTER,
           keepNext: true,
-          spacing: { before: 140, after: 60, line: 260 },
+          spacing: { before: 140, after: 60, line: 280 },
           children: parseInlineRuns(plainCaption, {
-            size: 20,
-            color: DOC_COLOR_PRIMARY,
+            size: isOfficial ? 21 : 20,
+            color: isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_PRIMARY,
             bold: true,
+            fontFamily: isOfficial ? '黑体' : DOC_FONT_EA,
             footnoteRegistry: opts.footnoteRegistry
           })
         })
@@ -1057,11 +1239,12 @@ function parseMarkdownToDocxChildren(
       children.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { before: 40, after: 120, line: 260 },
+          spacing: { before: 40, after: 140, line: 280 },
           children: parseInlineRuns(plainCaption, {
-            size: 18,
-            color: DOC_COLOR_MUTED,
-            bold: false,
+            size: isOfficial ? 21 : 18,
+            color: isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_MUTED,
+            bold: isOfficial,
+            fontFamily: isOfficial ? '宋体' : DOC_FONT_EA,
             footnoteRegistry: opts.footnoteRegistry
           })
         })
@@ -1070,18 +1253,20 @@ function parseMarkdownToDocxChildren(
       continue;
     }
 
-    // Normal paragraph (apply formal 2-char Chinese first-line indent on narrative paragraphs in formal reports)
-    const applyIndent =
-      Boolean(opts.formalChineseIndent) &&
-      trimmed.length >= 42 &&
-      !/^(?:备注|注[:：]|说明[:：]|来源[:：]|数据来源[:：]|□|☐|①|②|③|④|\*\*[^*]+[:：])/.test(trimmed);
+    // Normal paragraph (in campus-official mode, apply exact 2-char 640-twip first-line indent including bold-lead paragraphs!)
+    const applyIndent = isOfficial
+      ? !/^(?:备注[:：]|注[:：]|□|☐)/.test(trimmed)
+      : Boolean(opts.formalChineseIndent) &&
+        trimmed.length >= 42 &&
+        !/^(?:备注|注[:：]|说明[:：]|来源[:：]|数据来源[:：]|□|☐|①|②|③|④|\*\*[^*]+[:：])/.test(trimmed);
     children.push(
       new Paragraph({
-        spacing: { before: 40, after: 110, line: 324 },
-        indent: applyIndent ? { firstLine: 420 } : undefined,
+        spacing: isOfficial ? officialLineSpacing : { before: 40, after: 110, line: 324 },
+        indent: applyIndent ? { firstLine: isOfficial ? 640 : 420 } : undefined,
         children: parseInlineRuns(trimmed, {
-          size: 21,
-          color: DOC_COLOR_TEXT,
+          size: bodySize,
+          color: bodyColor,
+          fontFamily: bodyFont,
           footnoteRegistry: opts.footnoteRegistry
         })
       })
@@ -1205,6 +1390,8 @@ function injectIntoDocxTemplate(
 export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> {
   const title = cleanText(opts.title || '未命名文档').trim() || '未命名文档';
   const rawMarkdownBody = cleanText(opts.markdownBody || '');
+  const styleProfile: DocxStyleProfile = opts.styleProfile || 'modern';
+  const isOfficial = styleProfile === 'campus-official';
   const useTemplate = Boolean(opts.templateBuffer && opts.templateBuffer.length > 0);
   const extractedFootnotes = extractMarkdownFootnotes(rawMarkdownBody);
   const markdownBody = extractedFootnotes.cleanedBody;
@@ -1218,6 +1405,7 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
     projectDir: opts.projectDir,
     allowImages: !useTemplate,
     formalChineseIndent: Boolean(opts.includeCover),
+    styleProfile,
     footnoteRegistry,
     emitHeadingBookmarks: shouldEmitToc && outlineHeadings.length > 0
   });
@@ -1226,88 +1414,169 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
 
   if (!useTemplate) {
     if (opts.includeCover) {
-      if (opts.docNumber) {
-        children.push(
-          new Paragraph({
-            alignment: AlignmentType.RIGHT,
-            spacing: { before: 0, after: 600 },
-            children: [
-              new TextRun({ text: cleanText(opts.docNumber), size: 20, color: DOC_COLOR_MUTED, font: makeFont() })
-            ]
-          })
-        );
-      } else {
-        children.push(new Paragraph({ spacing: { before: 1200, after: 400 }, children: [] }));
-      }
-      children.push(
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { before: 400, after: 220 },
-          border: {
-            top: { style: BorderStyle.SINGLE, size: 18, color: DOC_COLOR_ACCENT },
-            bottom: { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_PRIMARY }
-          },
-          children: [
-            new TextRun({
-              text: title,
-              size: 48,
-              bold: true,
-              color: DOC_COLOR_PRIMARY,
-              font: makeFont()
+      if (isOfficial) {
+        // Teacher Zhai / Chinese University Official Cover: top-left logo, clean centered 2-line 华文中宋 26pt bold title, bottom 黑体 18pt org + Chinese date
+        const logo = resolveCoverLogoImage(opts);
+        if (logo) {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.LEFT,
+              spacing: { before: 0, after: 0 },
+              children: [
+                new ImageRun({
+                  data: logo.buffer,
+                  type: logo.type,
+                  transformation: { width: logo.width, height: logo.height }
+                })
+              ]
             })
-          ]
-        })
-      );
-      if (opts.subtitle) {
+          );
+        }
+        const coverLines =
+          opts.coverTitleLines && opts.coverTitleLines.length > 0
+            ? opts.coverTitleLines
+            : [title];
+        coverLines.forEach((lineText, idx) => {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: {
+                before: idx === 0 ? (logo ? 2900 : 3400) : 140,
+                after: idx === coverLines.length - 1 ? 200 : 0,
+                line: 600,
+                lineRule: LineRuleType.AT_LEAST
+              },
+              children: [
+                new TextRun({
+                  text: cleanText(lineText),
+                  size: 52, // 26pt (初号/小初公文封面大标题)
+                  bold: true,
+                  color: OFFICIAL_COLOR_BLACK,
+                  font: makeFont('华文中宋')
+                })
+              ]
+            })
+          );
+        });
+        const orgLabel = cleanText(opts.organization || '山东科技职业大学').trim();
+        const dateLabel = formatChineseOfficialDate(opts.date);
         children.push(
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            spacing: { before: 160, after: 240 },
+            spacing: { before: 3400, after: 100, line: 520, lineRule: LineRuleType.AT_LEAST },
             children: [
               new TextRun({
-                text: cleanText(opts.subtitle),
-                size: 28,
+                text: orgLabel,
+                size: 36, // 18pt 黑体加粗
+                bold: true,
+                color: OFFICIAL_COLOR_BLACK,
+                font: makeFont('黑体')
+              })
+            ]
+          })
+        );
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 60, after: 0, line: 520, lineRule: LineRuleType.AT_LEAST },
+            children: [
+              new TextRun({
+                text: dateLabel,
+                size: 36,
+                bold: true,
+                color: OFFICIAL_COLOR_BLACK,
+                font: makeFont('黑体')
+              })
+            ]
+          })
+        );
+        if (hasBodyBlocks) {
+          children.push(new Paragraph({ children: [new PageBreak()] }));
+        }
+      } else {
+        if (opts.docNumber) {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.RIGHT,
+              spacing: { before: 0, after: 600 },
+              children: [
+                new TextRun({ text: cleanText(opts.docNumber), size: 20, color: DOC_COLOR_MUTED, font: makeFont() })
+              ]
+            })
+          );
+        } else {
+          children.push(new Paragraph({ spacing: { before: 1200, after: 400 }, children: [] }));
+        }
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 400, after: 220 },
+            border: {
+              top: { style: BorderStyle.SINGLE, size: 18, color: DOC_COLOR_ACCENT },
+              bottom: { style: BorderStyle.SINGLE, size: 6, color: DOC_COLOR_PRIMARY }
+            },
+            children: [
+              new TextRun({
+                text: title,
+                size: 48,
+                bold: true,
+                color: DOC_COLOR_PRIMARY,
+                font: makeFont()
+              })
+            ]
+          })
+        );
+        if (opts.subtitle) {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 160, after: 240 },
+              children: [
+                new TextRun({
+                  text: cleanText(opts.subtitle),
+                  size: 28,
+                  color: DOC_COLOR_MUTED,
+                  font: makeFont()
+                })
+              ]
+            })
+          );
+        }
+        children.push(new Paragraph({ spacing: { before: 2400, after: 200 }, children: [] }));
+        if (opts.organization) {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 80, after: 80 },
+              children: [
+                new TextRun({
+                  text: cleanText(opts.organization),
+                  size: 24,
+                  bold: true,
+                  color: DOC_COLOR_TEXT,
+                  font: makeFont()
+                })
+              ]
+            })
+          );
+        }
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 40, after: 120 },
+            children: [
+              new TextRun({
+                text: cleanText(opts.date || new Date().toISOString().slice(0, 10)),
+                size: 22,
                 color: DOC_COLOR_MUTED,
                 font: makeFont()
               })
             ]
           })
         );
-      }
-      children.push(new Paragraph({ spacing: { before: 2400, after: 200 }, children: [] }));
-      if (opts.organization) {
-        children.push(
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            spacing: { before: 80, after: 80 },
-            children: [
-              new TextRun({
-                text: cleanText(opts.organization),
-                size: 24,
-                bold: true,
-                color: DOC_COLOR_TEXT,
-                font: makeFont()
-              })
-            ]
-          })
-        );
-      }
-      children.push(
-        new Paragraph({
-          alignment: AlignmentType.CENTER,
-          spacing: { before: 40, after: 120 },
-          children: [
-            new TextRun({
-              text: cleanText(opts.date || new Date().toISOString().slice(0, 10)),
-              size: 22,
-              color: DOC_COLOR_MUTED,
-              font: makeFont()
-            })
-          ]
-        })
-      );
-      if (hasBodyBlocks) {
-        children.push(new Paragraph({ children: [new PageBreak()] }));
+        if (hasBodyBlocks) {
+          children.push(new Paragraph({ children: [new PageBreak()] }));
+        }
       }
     } else {
       // Clean inline document banner header
@@ -1355,26 +1624,33 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
       children.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { before: 80, after: 180 },
+          spacing: { before: 80, after: 220 },
           children: [
             new TextRun({
               text: '目  录',
-              size: 32,
-              bold: true,
-              color: DOC_COLOR_PRIMARY,
-              font: makeFont()
+              size: isOfficial ? 30 : 32,
+              bold: !isOfficial,
+              color: isOfficial ? OFFICIAL_COLOR_BLACK : DOC_COLOR_PRIMARY,
+              font: makeFont(isOfficial ? '华文中宋' : DOC_FONT_EA)
             })
           ]
         })
       );
       for (const h of outlineHeadings.slice(0, 96)) {
-        const prefix = h.level === 1 ? '▪ ' : h.level === 2 ? '· ' : '  ◦ ';
+        const prefix = isOfficial ? '' : h.level === 1 ? '▪ ' : h.level === 2 ? '· ' : '  ◦ ';
         const leftIndent = h.level === 1 ? 0 : h.level === 2 ? 320 : 620;
-        const fSize = h.level === 1 ? 21 : h.level === 2 ? 19 : 18;
-        const textColor = h.level === 1 ? DOC_COLOR_PRIMARY : h.level === 2 ? DOC_COLOR_TEXT : DOC_COLOR_MUTED;
+        const fSize = isOfficial ? (h.level === 1 ? 24 : 22) : h.level === 1 ? 21 : h.level === 2 ? 19 : 18;
+        const textColor = isOfficial
+          ? OFFICIAL_COLOR_BLACK
+          : h.level === 1
+            ? DOC_COLOR_PRIMARY
+            : h.level === 2
+              ? DOC_COLOR_TEXT
+              : DOC_COLOR_MUTED;
+        const tocFont = isOfficial ? '宋体' : DOC_FONT_EA;
         children.push(
           new Paragraph({
-            spacing: { before: h.level === 1 ? 75 : 26, after: 34 },
+            spacing: { before: h.level === 1 ? 80 : 30, after: 36, line: 340 },
             indent: { left: leftIndent },
             tabStops: [
               {
@@ -1392,11 +1668,11 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
                     size: fSize,
                     bold: h.level === 1,
                     color: textColor,
-                    font: makeFont()
+                    font: makeFont(tocFont)
                   })
                 ]
               }),
-              new TextRun({ children: [new Tab()], size: fSize, color: DOC_COLOR_MUTED, font: makeFont() }),
+              new TextRun({ children: [new Tab()], size: fSize, color: textColor, font: makeFont(tocFont) }),
               new PageReference(h.bookmarkId)
             ]
           })
@@ -1414,14 +1690,16 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
   const headerLabel = cleanText(opts.headerText || title);
   const footnotesMap: Record<number, { children: Paragraph[] }> = {};
   if (footnoteRegistry && footnoteRegistry.entries.length > 0) {
+    const fnFont = isOfficial ? '宋体' : DOC_FONT_EA;
+    const fnColor = isOfficial ? '333333' : DOC_COLOR_MUTED;
     for (const entry of footnoteRegistry.entries) {
       footnotesMap[entry.id] = {
         children: [
           new Paragraph({
             spacing: { before: 20, after: 40, line: 240 },
             children: [
-              new TextRun({ text: ' ', size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
-              ...parseInlineRuns(entry.text, { size: 17, color: DOC_COLOR_MUTED, subtleLinks: true })
+              new TextRun({ text: ' ', size: 18, color: fnColor, font: makeFont(fnFont) }),
+              ...parseInlineRuns(entry.text, { size: 18, color: fnColor, fontFamily: fnFont, subtleLinks: true })
             ]
           })
         ]
@@ -1440,53 +1718,79 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
           titlePage: !useTemplate && Boolean(opts.includeCover),
           page: {
             size: { width: 11906, height: 16838 },
-            margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 }
+            margin: isOfficial
+              ? { top: 2041, right: 1531, bottom: 2041, left: 1531, header: 851, footer: 680 }
+              : { top: 1440, right: 1440, bottom: 1440, left: 1440 }
           }
         },
         headers: useTemplate
           ? undefined
-          : {
-              ...(opts.includeCover
-                ? { first: new Header({ children: [new Paragraph({ children: [] })] }) }
-                : {}),
-              default: new Header({
-                children: [
-                  new Paragraph({
-                    alignment: AlignmentType.RIGHT,
-                    border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER } },
-                    children: [
-                      new TextRun({
-                        text: headerLabel,
-                        size: 17,
-                        color: DOC_COLOR_MUTED,
-                        font: makeFont()
-                      })
-                    ]
-                  })
-                ]
-              })
-            },
+          : isOfficial
+            ? {
+                ...(opts.includeCover ? { first: new Header({ children: [new Paragraph({ children: [] })] }) } : {}),
+                default: new Header({ children: [new Paragraph({ children: [] })] })
+              }
+            : {
+                ...(opts.includeCover
+                  ? { first: new Header({ children: [new Paragraph({ children: [] })] }) }
+                  : {}),
+                default: new Header({
+                  children: [
+                    new Paragraph({
+                      alignment: AlignmentType.RIGHT,
+                      border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: DOC_COLOR_BORDER } },
+                      children: [
+                        new TextRun({
+                          text: headerLabel,
+                          size: 17,
+                          color: DOC_COLOR_MUTED,
+                          font: makeFont()
+                        })
+                      ]
+                    })
+                  ]
+                })
+              },
         footers: useTemplate
           ? undefined
-          : {
-              ...(opts.includeCover
-                ? { first: new Footer({ children: [new Paragraph({ children: [] })] }) }
-                : {}),
-              default: new Footer({
-                children: [
-                  new Paragraph({
-                    alignment: AlignmentType.CENTER,
-                    children: [
-                      new TextRun({ text: '第 ', size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
-                      new TextRun({ children: [PageNumber.CURRENT], size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
-                      new TextRun({ text: ' 页 / 共 ', size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
-                      new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
-                      new TextRun({ text: ' 页', size: 17, color: DOC_COLOR_MUTED, font: makeFont() })
-                    ]
-                  })
-                ]
-              })
-            },
+          : isOfficial
+            ? {
+                ...(opts.includeCover ? { first: new Footer({ children: [new Paragraph({ children: [] })] }) } : {}),
+                default: new Footer({
+                  children: [
+                    new Paragraph({
+                      alignment: AlignmentType.CENTER,
+                      children: [
+                        new TextRun({
+                          children: [PageNumber.CURRENT],
+                          size: 18,
+                          color: OFFICIAL_COLOR_BLACK,
+                          font: makeFont('宋体')
+                        })
+                      ]
+                    })
+                  ]
+                })
+              }
+            : {
+                ...(opts.includeCover
+                  ? { first: new Footer({ children: [new Paragraph({ children: [] })] }) }
+                  : {}),
+                default: new Footer({
+                  children: [
+                    new Paragraph({
+                      alignment: AlignmentType.CENTER,
+                      children: [
+                        new TextRun({ text: '第 ', size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
+                        new TextRun({ children: [PageNumber.CURRENT], size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
+                        new TextRun({ text: ' 页 / 共 ', size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
+                        new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 17, color: DOC_COLOR_MUTED, font: makeFont() }),
+                        new TextRun({ text: ' 页', size: 17, color: DOC_COLOR_MUTED, font: makeFont() })
+                      ]
+                    })
+                  ]
+                })
+              },
         children: children.length > 0 ? children : [new Paragraph({ children: [new TextRun({ text: '' })] })]
       }
     ]

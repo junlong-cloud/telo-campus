@@ -397,6 +397,11 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
   const schoolPlan = `本校${meta.majorName}专业现行教学计划与专业建设档案`;
   const schoolOrg = meta.organization || `${meta.majorName}专业建设调研组`;
   return md
+    // Strip redundant Markdown blockquote data-source callouts (> 数据来源：...) that render as ugly boxes under charts
+    .replace(/^\s*>\s*(?:数据来源|来源|注[:：]\s*数据来源)[:：][^\n]*$/gm, '')
+    // Strip internal workflow / AI meta-disclaimer paragraphs that never belong in an official MOE submission report
+    .replace(/^\s*需要说明一处实证限制[:：][^\n]*$/gm, '')
+    .replace(/^\s*本次调研限于[^\n]*进入下一阶段编制。?\s*$/gm, '')
     .replace(/kb:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/project:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/知识库文档[：:]\s*/g, '')
@@ -419,7 +424,8 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/落盘至项目目录|真实落盘|已落盘|落盘/g, '整理归档')
     .replace(/返修/g, '修订完善')
     .replace(/核验状态[：:]?\s*/g, '核查情况：')
-    .replace(/待补核/g, '待进一步核查');
+    .replace(/待补核/g, '待进一步核查')
+    .replace(/\n{3,}/g, '\n\n');
 }
 
 function stripInternalDraftSubsections(sectionMd: string): string {

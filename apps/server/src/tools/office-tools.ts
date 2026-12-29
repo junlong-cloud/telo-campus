@@ -618,21 +618,21 @@ export const officeToolsModule: WorkspaceToolModule = {
                 const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
                   ? params.exportDocxFileName.trim()
                   : `${params.exportDocxFileName.trim()}.docx`;
-                const subtitleParts = [
-                  `${majorName}专业`,
-                  majorCode ? `专业代码：${majorCode}` : '',
-                  params.studyYears ? `${params.studyYears === 4 ? '四年制' : `${params.studyYears}年制`}${params.degree || ''}` : params.degree || '',
-                  `${versionTag}（${stageLabel}）`,
-                  `数据截止日期：${dataCutoffDate}`
-                ].filter(Boolean);
+                const orgClean = (params.organization || '山东科技职业大学')
+                  .replace(/(?:服装工程技术|[\u4e00-\u9fa5]{2,12})专业建设调研组$/, '')
+                  .trim() || '山东科技职业大学';
                 const built = await buildProDocxWithQa({
-                  title: `${level}专业人才需求调研报告`,
-                  subtitle: subtitleParts.join(' · '),
-                  organization: params.organization || `${majorName}专业建设调研组`,
+                  title: `${majorName}${yearsLabel}${level === '职业本科' ? '职业教育本科' : level}专业调研报告`,
+                  coverTitleLines: [
+                    `${majorName}${yearsLabel}`,
+                    `${level === '职业本科' ? '职业教育本科' : level}专业调研报告`
+                  ],
+                  organization: orgClean,
                   date: params.date || `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`,
                   includeCover: true,
                   includeToc: true,
-                  headerText: `${majorName}${majorCode ? `（${majorCode}）` : ''}${level}专业人才需求调研报告（${versionTag}）`,
+                  styleProfile: 'campus-official',
+                  repoRoot: appDb.repoRoot,
                   projectDir,
                   markdownBody: assembled.assembledMarkdown,
                   fileName: safeDocx,
@@ -850,18 +850,25 @@ export const officeToolsModule: WorkspaceToolModule = {
               const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
                 ? params.exportDocxFileName.trim()
                 : `${params.exportDocxFileName.trim()}.docx`;
-              const subParts = [
-                params.majorName ? `${params.majorName}专业${params.majorCode ? `（${params.majorCode}）` : ''}` : '',
-                `${refillVersion}（${refillStage}）`,
-                `数据截止日期：${refillCutoff}`
-              ].filter(Boolean);
+              const refillYearsLabel = (params.studyYears ?? 4) === 4 ? '四年制' : `${params.studyYears}年制`;
+              const refillLevel = (params.educationLevel || '职业本科').trim();
+              const refillMajor = (params.majorName || '').trim();
+              const refillOrgClean = (params.organization || '山东科技职业大学')
+                .replace(/(?:服装工程技术|[\u4e00-\u9fa5]{2,12})专业建设调研组$/, '')
+                .trim() || '山东科技职业大学';
               const built = await buildProDocxWithQa({
-                title: `${params.educationLevel || '职业本科'}专业人才需求调研报告`,
-                subtitle: subParts.join(' · '),
-                organization: params.organization || (params.majorName ? `${params.majorName}专业建设调研组` : undefined),
+                title: refillMajor
+                  ? `${refillMajor}${refillYearsLabel}${refillLevel === '职业本科' ? '职业教育本科' : refillLevel}专业调研报告`
+                  : `${refillLevel}专业人才需求调研报告`,
+                coverTitleLines: refillMajor
+                  ? [`${refillMajor}${refillYearsLabel}`, `${refillLevel === '职业本科' ? '职业教育本科' : refillLevel}专业调研报告`]
+                  : undefined,
+                organization: refillOrgClean,
                 date: params.date || `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`,
                 includeCover: true,
                 includeToc: true,
+                styleProfile: 'campus-official',
+                repoRoot: appDb.repoRoot,
                 projectDir,
                 markdownBody: refilled.refilledMarkdown,
                 fileName: safeDocx,

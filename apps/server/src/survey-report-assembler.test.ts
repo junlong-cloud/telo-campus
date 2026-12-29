@@ -1032,6 +1032,40 @@ test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 emp
     assert.equal(capMatches.length, 1, `expected strictly 1 deduplicated figure caption, got ${capMatches.length}`);
     const fnRefMatches = dedupDocXml.match(/<w:footnoteReference /g) || [];
     assert.equal(fnRefMatches.length, 2, `explicit caption footnotes [^1][^2] must be preserved, got ${fnRefMatches.length}`);
+
+    // 5. campus-official style profile check: Zhai-parity cover logo + Chinese date + GB/T 9704 fonts + zero yellow quote boxes + clean Appendix TOC
+    const officialMd = [
+      '# 第一部分  调研背景及目标',
+      '## 一、调研背景',
+      '**产业规模位居全国前列。**山东省规上企业2,875家[^1]。',
+      '> 数据来源：冗余引用框不应出现在公文版 Word 中',
+      '# 附件 全套支撑文件（附件 1–14）',
+      '## 附件 1：相关政策文件与国家标准明细表',
+      '### 表 1-1 不应污染目录的附件内部子表题',
+      '[^1]: 数据来源：大众日报（2026-01），[https://example.gov.cn/1](https://example.gov.cn/1)'
+    ].join('\n\n');
+    const officialBuf = await buildProDocxBuffer({
+      title: '服装工程技术四年制职业教育本科专业调研报告',
+      coverTitleLines: ['服装工程技术四年制', '职业教育本科专业调研报告'],
+      organization: '山东科技职业大学',
+      date: '2026年12月',
+      includeCover: true,
+      includeToc: true,
+      styleProfile: 'campus-official',
+      repoRoot,
+      projectDir: tmpDir,
+      markdownBody: officialMd
+    });
+    const offZip = readZipArchive(officialBuf);
+    const offXml = offZip.get('word/document.xml')?.toString('utf8') || '';
+    const offMedia = [...offZip.keys()].filter((k) => k.startsWith('word/media/'));
+    assert.ok(offMedia.length >= 1, 'campus-official cover must embed bundled shanke-logo.png');
+    assert.ok(offXml.includes('二〇二六年十二月'), 'campus-official cover must convert date to Chinese official numerals');
+    assert.ok(offXml.includes('华文中宋') && offXml.includes('仿宋_GB2312'), 'campus-official must use 华文中宋 and 仿宋_GB2312');
+    assert.ok(!offXml.includes('FAF8F2') && !offXml.includes('D99B10'), 'campus-official must have zero yellow quote boxes or gold borders');
+    assert.ok(!offXml.includes('冗余引用框不应出现在公文版'), 'campus-official must drop > 数据来源 blockquotes');
+    const tocRefs = (offXml.match(/PAGEREF toc_sec_\d+/g) || []).length;
+    assert.equal(tocRefs, 4, `Appendix H3 subheadings must stay out of TOC; expected 4 TOC entries, got ${tocRefs}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
