@@ -714,9 +714,18 @@
   display: flex;
   flex-direction: column;
   position: relative;
-  transition: width var(--dur-norm) var(--ease-out), flex-basis var(--dur-norm) var(--ease-out), opacity var(--dur-fast);
+  will-change: width, flex-basis, opacity;
+  transition:
+    width var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)),
+    flex-basis var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 220ms var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1));
   overflow: hidden;
   flex-shrink: 0;
+}
+.work-panel > :not(.work-panel-resizer) {
+  min-width: 280px;
+  transition: transform var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)), opacity 180ms ease;
+  transform: translateX(0);
 }
 .work-panel.closed {
   width: 0 !important;
@@ -724,6 +733,10 @@
   opacity: 0;
   border-left: none;
   pointer-events: none;
+}
+.work-panel.closed > :not(.work-panel-resizer) {
+  transform: translateX(14px);
+  opacity: 0;
 }
 .work-panel.resizing { transition: none; user-select: none; }
 

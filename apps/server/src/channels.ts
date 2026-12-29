@@ -132,6 +132,19 @@ export function ensureUserDefaultChannels(appDb: AppDatabase, user: UserDTO): vo
         .prepare('UPDATE chat_channels SET description = ? WHERE id = ?')
         .run(teloBot.shortTitle || '空间总管', existing.id);
     }
+    // Refresh legacy technical team descriptions on existing group chats into plain Chinese
+    appDb.db
+      .prepare(
+        `UPDATE chat_channels
+         SET description = ?
+         WHERE tenant_id = ? AND user_id = ? AND kind = 'group'
+           AND (description LIKE '%Markdown 附件并行分工%' OR description LIKE '%stage1_summary.json%')`
+      )
+      .run(
+        '面向职业本科与高职专业建设：分工收集政策、产业与同类院校资料，按三批逐段确认口径后生成带统计图表的正式 Word 调研报告，为后续编制人才培养方案打好数据底座。',
+        user.tenantId,
+        user.id
+      );
     return;
   }
 

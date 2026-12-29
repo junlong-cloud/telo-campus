@@ -156,7 +156,7 @@ test('Task 1.2: MAX_SAME_BOT_DELEGATIONS_PER_TURN=2 stops infinite same-bot re-d
 
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
 
-      const isChief = sysPrompt.includes('你是「Telo Bot」') || sysPrompt.includes('空间总管与任务调度中枢');
+      const isChief = sysPrompt.includes('你是「Telo Bot」') || sysPrompt.includes('成员「Telo Bot」') || sysPrompt.includes('空间总管');
       if (!isChief && sysPrompt.includes('调研助手')) {
         res.end(makeOpenAiSse({ text: '已完成本次政策查证并整理要点（来源：教育部官网），核心口径明确可直接汇总交付。' }));
         return;

@@ -11,6 +11,7 @@
   justify-content: center;
   padding: 20px;
   z-index: 100;
+  animation: telo-backdrop-in 170ms ease;
 }
 .modal-backdrop.top-aligned { align-items: flex-start; padding-top: 11vh; }
 
@@ -23,6 +24,7 @@
   display: flex;
   overflow: hidden;
   position: relative;
+  animation: telo-dialog-in 220ms var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .settings-rail {
   width: 224px;
@@ -214,6 +216,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  animation: telo-dialog-in 220ms var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .dialog-head { padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; }
 .dialog-head h3 { margin: 0; font-size: 15px; font-weight: 620; }

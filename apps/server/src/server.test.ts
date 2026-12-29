@@ -2750,7 +2750,7 @@ test('TeachCub Server v0.1.0 full integration: auth, isolation, projects, Pi str
       }
       assert.ok(upgradedChief.toolIds.includes('delegate_to_bot'), 'Upgraded telo-bot must retain delegate_to_bot');
       assert.ok(!upgradedChief.toolIds.includes('create_pptx_deck'), 'v0.15.0 slimmed telo-bot must not add heavy PPTX tools');
-      assert.ok(upgradedSlide.duty.includes('.pptx'), 'Upgraded slide-designer duty must mention .pptx');
+      assert.ok(upgradedSlide.duty.includes('PPT'), 'Upgraded slide-designer duty must mention PPT');
       assert.equal(upgradedSlide.name, '我的课件定制助手', 'Migration must NOT overwrite custom name');
       assert.equal(upgradedSlide.model, 'custom-slide-model', 'Migration must NOT overwrite custom model');
       assert.equal(upgradedSlide.avatarStyle, 'chart-orange', 'Migration must NOT overwrite custom avatar');

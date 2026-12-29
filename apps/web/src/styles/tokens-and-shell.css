@@ -94,8 +94,28 @@
   --chat-max-width: 920px;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-silk: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 150ms;
-  --dur-norm: 200ms;
+  --dur-norm: 220ms;
+  --dur-panel: 300ms;
+}
+
+@keyframes telo-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes telo-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes telo-expand-in {
+  from { opacity: 0; transform: translateY(-5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes telo-panel-btn-in {
+  from { opacity: 0; transform: scale(0.86); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -150,6 +170,7 @@ a:hover { text-decoration: underline; }
   flex: 0 0 auto;
 }
 .icon-btn:hover:not(:disabled) { background: var(--ds-bg-hover); color: var(--ds-text-primary); }
+.icon-btn:active:not(:disabled) { transform: scale(0.92); }
 .icon-btn.active { background: var(--ds-bg-active); color: var(--ds-text-primary); }
 .icon-btn.danger:hover:not(:disabled) { background: var(--ds-error-soft); color: var(--ds-error); }
 
@@ -571,17 +592,46 @@ table td input.field-input {
   position: relative;
   user-select: none;
   overflow: hidden;
-  transition: width var(--dur-norm) var(--ease-out), flex-basis var(--dur-norm) var(--ease-out), opacity var(--dur-fast);
+  will-change: width, flex-basis, opacity;
+  transition:
+    width var(--dur-panel) var(--ease-silk),
+    flex-basis var(--dur-panel) var(--ease-silk),
+    min-width var(--dur-panel) var(--ease-silk),
+    opacity 220ms var(--ease-silk);
+}
+.sidebar > :not(.sidebar-resizer) {
+  min-width: 196px;
+  transition: transform var(--dur-panel) var(--ease-silk), opacity 190ms ease;
+  transform: translateX(0);
 }
 .sidebar.resizing {
   transition: none !important;
 }
+.sidebar.resizing > :not(.sidebar-resizer) {
+  transition: none !important;
+}
 .app-shell.sidebar-collapsed .sidebar {
   width: 0;
+  min-width: 0;
   flex-basis: 0;
   opacity: 0;
   border-right: none;
   pointer-events: none;
+}
+.app-shell.sidebar-collapsed .sidebar > :not(.sidebar-resizer) {
+  transform: translateX(-14px);
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar > *,
+  .work-panel,
+  .work-panel > *,
+  .telo-split-view > .telo-sub-rail,
+  .telo-split-view > .telo-sub-rail > * {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 
 .sidebar-header {

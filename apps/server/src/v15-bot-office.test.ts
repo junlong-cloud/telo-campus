@@ -402,7 +402,7 @@ test('Suite 53C: v0.15.0 Shared project-context.md, Real doneMeans Gate, Paralle
 
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
 
-      if (sysPrompt.includes('空间总管与任务调度中枢')) {
+      if (sysPrompt.includes('空间总管') || sysPrompt.includes('成员「Telo Bot」')) {
         chiefCallIndex++;
         if (chiefCallIndex === 1) {
           res.end(

@@ -225,7 +225,22 @@
 }
 
 .telo-split-view.telo-msg-split > .telo-sub-rail {
-  transition: width var(--dur-norm) var(--ease-out), flex-basis var(--dur-norm) var(--ease-out), opacity var(--dur-fast);
+  overflow: hidden;
+  will-change: width, flex-basis, opacity;
+  transition:
+    width var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)),
+    flex-basis var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)),
+    min-width var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 220ms var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.telo-split-view.telo-msg-split > .telo-sub-rail > :not(.sidebar-resizer) {
+  min-width: 186px;
+  transition: transform var(--dur-panel, 300ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)), opacity 180ms ease;
+  transform: translateX(0);
+}
+.telo-split-view.telo-msg-split > .telo-sub-rail.resizing,
+.telo-split-view.telo-msg-split > .telo-sub-rail.resizing > :not(.sidebar-resizer) {
+  transition: none !important;
 }
 
 .telo-split-view.telo-msg-split.rail-collapsed > .telo-sub-rail {
@@ -236,6 +251,13 @@
   border-right: none !important;
   overflow: hidden !important;
   pointer-events: none !important;
+}
+.telo-split-view.telo-msg-split.rail-collapsed > .telo-sub-rail > :not(.sidebar-resizer) {
+  transform: translateX(-14px);
+  opacity: 0;
+}
+[data-testid="msg-rail-expand-btn"] {
+  animation: telo-panel-btn-in 200ms var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .telo-sub-scroll {
@@ -425,6 +447,8 @@
   font-weight: 500;
   color: var(--ds-text-muted);
   margin-left: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .telo-chan-top small {
   font-size: 11px;
@@ -463,30 +487,43 @@
 }
 
 .telo-msg-header {
-  padding: 12px 18px;
+  padding: 11px 16px;
   border-bottom: 1px solid rgba(26, 28, 31, 0.07);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   flex-shrink: 0;
 }
 .telo-msg-header-left {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
+  flex: 1 1 200px;
   min-width: 0;
+  overflow: hidden;
+}
+.telo-msg-header-left > div {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
 }
 .telo-msg-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 .telo-msg-header h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.8px;
   font-weight: 700;
   color: var(--ds-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 .telo-msg-subtitle {
   margin: 1px 0 0;
@@ -505,10 +542,21 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
   flex-shrink: 0;
+  max-width: 100%;
+}
+.telo-header-proj-label {
+  display: inline-block;
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 
 .telo-msg-body-split {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -888,6 +936,16 @@
 }
 
 /* Thread & Group Settings Right Drawer */
+@keyframes telo-drawer-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
 .telo-right-drawer {
   width: 310px;
   min-width: 280px;
@@ -897,6 +955,19 @@
   flex-direction: column;
   overflow: hidden;
   flex-shrink: 0;
+  animation: telo-drawer-slide-in var(--dur-panel, 280ms) var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+@media (max-width: 1180px) {
+  .telo-right-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 32;
+    width: min(320px, calc(100% - 16px));
+    min-width: 0;
+    box-shadow: -10px 0 30px rgba(15, 23, 42, 0.14);
+  }
 }
 .telo-drawer-head {
   padding: 12px 14px;
@@ -989,7 +1060,18 @@
   border-radius: 14px;
   border: 1px solid rgba(26, 28, 31, 0.07);
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 24px 28px 36px;
+}
+@media (max-width: 900px) {
+  .telo-sub-main {
+    padding: 18px 16px 28px;
+  }
+  .telo-split-view > .telo-sub-rail:not(.collapsed) {
+    width: 208px;
+    min-width: 208px;
+    flex-basis: 208px;
+  }
 }
 
 .telo-market-wrap {
@@ -1026,7 +1108,10 @@
 .telo-market-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  max-width: 100%;
+  min-width: 0;
 }
 .seg-count {
   margin-left: 4px;
@@ -1043,7 +1128,9 @@
   border: 1px solid var(--ds-border-default, rgba(26, 28, 31, 0.12));
   background: var(--ds-raised, #ffffff);
   color: var(--ds-text-faint);
-  width: 210px;
+  width: min(210px, 100%);
+  min-width: 140px;
+  flex: 1 1 160px;
 }
 .telo-inline-search input {
   border: none;
@@ -1064,12 +1151,13 @@
 
 .telo-team-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
   gap: 16px;
+  min-width: 0;
 }
 @media (max-width: 1080px) {
   .telo-team-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1082,7 +1170,13 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+.telo-team-card-top {
+  min-width: 0;
 }
 .telo-team-card:hover {
   border-color: rgba(37, 99, 235, 0.3);
@@ -1093,22 +1187,26 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .telo-team-title-row h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
+  word-break: break-word;
 }
 .telo-team-summary {
   margin: 6px 0 0;
   font-size: 12.8px;
   color: var(--ds-text-muted);
-  line-height: 1.5;
+  line-height: 1.55;
+  word-break: break-word;
 }
 .telo-team-members-list {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
 }
 .telo-team-member-line {
   display: flex;
@@ -1116,6 +1214,7 @@
   gap: 8px;
   font-size: 12.8px;
   min-width: 0;
+  max-width: 100%;
 }
 .telo-tm-name {
   font-weight: 600;
@@ -1128,6 +1227,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
   flex: 1;
 }
 .telo-tm-owned {
@@ -1146,6 +1246,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .telo-tm-coord {
@@ -1155,17 +1256,20 @@
 .telo-team-card-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .telo-single-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
+  min-width: 0;
 }
 @media (max-width: 1080px) {
   .telo-single-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .telo-single-card {
@@ -1177,11 +1281,19 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .telo-single-card-head {
   display: flex;
   align-items: flex-start;
   gap: 11px;
+  min-width: 0;
+}
+.telo-single-card-head > div {
+  min-width: 0;
+  flex: 1;
 }
 .telo-single-title {
   display: flex;
@@ -1206,6 +1318,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   padding-top: 10px;
   border-top: 1px solid rgba(26, 28, 31, 0.05);
 }
@@ -1217,6 +1331,8 @@
 /* Bot Config Page (exact Mira Fig 4 stacked cards + 6-cell grid!) */
 .telo-bot-config-wrap {
   max-width: 1080px;
+  width: 100%;
+  min-width: 0;
   margin: 0 auto;
   padding-bottom: 48px;
   display: flex;
@@ -1675,6 +1791,11 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
+@media (max-width: 680px) {
+  .telo-modal-members-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .telo-modal-member-item {
   display: flex;
   align-items: center;
@@ -1805,6 +1926,7 @@
 /* Dedicated Deliverable Files Card at the end of Assistant Replies (both 会话 & 消息) */
 .telo-deliverables-card {
   margin-top: 12px;
+  max-width: 100%;
   border-radius: 12px;
   border: 1px solid rgba(26, 28, 31, 0.1);
   background: #ffffff;
@@ -1848,8 +1970,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  min-width: 0;
+  max-width: 100%;
   border-bottom: 1px solid rgba(26, 28, 31, 0.06);
   transition: background 0.14s ease;
 }
@@ -1864,7 +1989,8 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1 1 auto;
+  max-width: 100%;
+  flex: 1 1 190px;
   padding: 0;
   border: none;
   background: transparent;
@@ -1896,12 +2022,17 @@
   font-size: 11.2px;
   color: var(--ds-text-muted);
   letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .telo-deliverable-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 .telo-deliverable-btn {
   display: inline-flex;
@@ -1930,7 +2061,14 @@
     align-items: stretch;
     gap: 8px;
   }
+  .telo-deliverable-main {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+  }
   .telo-deliverable-actions {
+    width: 100%;
+    margin-left: 0;
     justify-content: flex-end;
     flex-wrap: wrap;
   }

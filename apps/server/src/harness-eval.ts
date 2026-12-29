@@ -447,7 +447,7 @@ async function runHarnessBenchmark() {
         const sys = msgs.find((m) => m.role === 'system')?.content || '';
         const usr = [...msgs].reverse().find((m) => m.role === 'user')?.content || '';
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-        if (sys.includes('空间总管与任务调度中枢')) {
+        if (sys.includes('空间总管') || sys.includes('成员「Telo Bot」')) {
           chiefCalls += 1;
           if (chiefCalls === 1) {
             res.end(

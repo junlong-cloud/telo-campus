@@ -432,12 +432,12 @@
 }
 .telo-conn-form-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 @media (max-width: 540px) {
   .telo-conn-form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .telo-conn-preset-callout {
@@ -2307,7 +2307,7 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
 
 .telo-kb-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 16px;
 }
 
@@ -2608,11 +2608,11 @@ html[data-theme="dark"] .telo-kb-card-menu button.danger:hover:not(:disabled) {
     flex: 1 1 100%;
   }
   .telo-kb-card-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .telo-team-grid,
   .telo-single-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -3482,6 +3482,24 @@ html[data-theme="dark"] .telo-muted-inline {
   .telo-bot-two-col {
     grid-template-columns: minmax(0, 1fr);
   }
+  .telo-bot-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .telo-bot-hero-id {
+    border-right: none;
+    border-bottom: 1px solid rgba(26, 28, 31, 0.07);
+    padding: 16px;
+  }
+  html[data-theme="dark"] .telo-bot-hero-id {
+    border-bottom-color: var(--ds-border-subtle);
+  }
+  .telo-bot-topbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .telo-bot-adv-row3 {
+    flex-wrap: wrap;
+  }
 }
 @media (max-width: 720px) {
   .telo-bot-topbar {
@@ -3496,17 +3514,6 @@ html[data-theme="dark"] .telo-muted-inline {
     padding: 5px 8px;
     font-size: 12px;
   }
-  .telo-bot-hero-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .telo-bot-hero-id {
-    border-right: none;
-    border-bottom: 1px solid rgba(26, 28, 31, 0.07);
-    padding: 16px;
-  }
-  html[data-theme="dark"] .telo-bot-hero-id {
-    border-bottom-color: var(--ds-border-subtle);
-  }
   .telo-bot-short-input {
     max-width: 100%;
   }
@@ -3518,7 +3525,7 @@ html[data-theme="dark"] .telo-muted-inline {
     gap: 8px;
   }
   .telo-bot-sessions-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .telo-notes-done-row,
   .telo-notes-item-row {

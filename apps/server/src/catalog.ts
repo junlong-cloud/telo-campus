@@ -315,7 +315,7 @@ const SKILL_OVERRIDES: Record<string, SkillMetaOverride> = {
   'to-questionnaire': { label: '问卷设计与调研量表生成', desc: '面向教学评价、学情与企业岗位调研，设计无诱导偏差、易统计分析的结构化问卷。', version: 'v2.0' },
   'grill-me': { label: '方案压力追问与漏洞挑刺', desc: '以挑剔评委或甲方视角压力测试方案与申报书，直击隐藏假设、数字矛盾与落地风险。', version: 'v2.0' },
   'verification-before-completion': { label: '交付前证据核验', desc: '交付前强制基于真实工具输出、脚本校验与文件回读核验结果，严禁凭猜测宣称通过。', version: 'v2.0' },
-  'frontend-design': { label: '交互网页与数据看板设计', desc: '构建审美克制、开箱可交互的单文件 HTML 专题页、教学演示页与数据看板。', version: 'v2.0' },
+  'frontend-design': { label: '交互网页与数据看板设计', desc: '构建审美克制、开箱可交互的专题展示网页、教学演示页与数据看板。', version: 'v2.0' },
   'pm-write-spec': { label: '写需求文档（PRD）', desc: '把模糊想法拆成问题、目标、不做项、分优先级需求与可核验验收标准的开工文档。', version: 'v1.0' },
   'code-engineering': { label: '代码开发与脚本自测', desc: '先读代码现场再最小精准改动，写完实跑构建、脚本或测试拿到通过证据才交付。', version: 'v1.0' },
   'pc-and-incident-fix': { label: '电脑与系统故障排查', desc: '先只读查进程/端口/网络/磁盘/日志拿证据定位根因，经确认最小修复并复验恢复。', version: 'v1.1' },
@@ -332,7 +332,7 @@ const SKILL_OVERRIDES: Record<string, SkillMetaOverride> = {
   'quiz-grading-review': { label: '题库组卷与作业批改讲评', desc: '按双向细目表出题组卷并脚本算平分值，支持批量批改作业、具体评语与全班错题统计讲评。', version: 'v1.0' },
   'sci-literature': { label: '学术文献检索与引文核验', desc: '多库检索中英文论文并逐条打开来源页核验真实性与 DOI，支持 GB/T 7714、APA、IEEE 格式转换。', version: 'v1.0' },
   'sci-review': { label: '学术文献综述写作', desc: '定检索式与纳排标准、建文献摘录矩阵、分主题提炼共识分歧与研究空白并附核验引文。', version: 'v1.0' },
-  'sci-writing': { label: '学术论文写作与润色', desc: '按 IMRaD 结构起草、润色或中英互译论文段落，保留原意与结论强度并附逐条改动清单。', version: 'v1.0' },
+  'sci-writing': { label: '学术论文写作与润色', desc: '按学术论文规范结构起草、润色或中英互译段落，保留原意与结论强度并附逐条改动清单。', version: 'v1.0' },
   'sci-rebuttal': { label: '审稿意见逐条回应', desc: '拆分编号编辑与审稿人意见，输出礼貌有据的中英文 Response Letter、修改对照表与限页 Rebuttal。', version: 'v1.0' },
   'sci-journal': { label: '投稿选刊与预警核验', desc: '现查目标期刊收录分区、审稿周期、APC 与预警名单，输出冲/稳/保三档推荐与投稿顺序。', version: 'v1.0' },
   'legal-triage-nda': { label: '保密协议（NDA）快审', desc: '几分钟内给出绿/黄/红三档结论，核查五项必备例外与禁项条款并提供可直接替换的改法。', version: 'v1.0' },
@@ -369,7 +369,7 @@ const SKILL_OVERRIDES: Record<string, SkillMetaOverride> = {
   'trans-glossary': { label: '多语种术语表与风格指南', desc: '查证官方译名建术语表与风格指南，脚本扫描成批译文排查术语漂移并支持平台导出。', version: 'v1.0' },
   'trans-localize': { label: '界面资源文件与字幕本地化', desc: '翻译 JSON/YAML/PO/XLIFF/Android/iOS/SRT 严保键名占位符与时间轴，脚本核检后交付。', version: 'v1.0' },
   'trans-review': { label: '双语译文分级审校与质检', desc: '对照原文八维挑错定严重/一般/轻微三档，开头一句给可用判决并附回译说明与改法。', version: 'v1.0' },
-  'campus-bk-research': { label: '职业本科分步调研与附件生成', desc: '按三批 Markdown 调研附件并行产出、每批人审把关、静默回写结构化交接资产并综合导出正式 Word 调研报告。', version: 'v1.0' }
+  'campus-bk-research': { label: '职业本科分步调研与附件生成', desc: '按三批分步产出专业调研材料、每批老师审定把关，自动汇总生成带统计图表的正式 Word 调研报告。', version: 'v1.0' }
 };
 
 const UNIVERSAL_SKILL_DOMAINS: Record<string, string> = {
@@ -499,7 +499,7 @@ const DOMAIN_ROLE_SKILLS: DomainRoleSkillMeta[] = [
     slug: 'material-review',
     roleAssetSlug: 'teachcub-material-reviewer',
     label: '评分表四档评审与数字勾稽',
-    domainLabel: '红队审核',
+    domainLabel: '成稿审校',
     desc: '拆解评分表逐条取证四档判定（默认不打分），排查正文/表格/附件数字勾稽并分级输出缺项清单。',
     version: 'v2.0'
   },

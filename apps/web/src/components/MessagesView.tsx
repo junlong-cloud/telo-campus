@@ -2162,7 +2162,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     onClick={() => onOpenProjectPanel(activeChannel.projectId!)}
                   >
                     <FolderOpen size={14} />
-                    {activeChannel.projectName || '群文件区'}
+                    <span className="telo-header-proj-label">{activeChannel.projectName || '群文件区'}</span>
                   </button>
                 )}
                 {onOpenBrowserPanel && (

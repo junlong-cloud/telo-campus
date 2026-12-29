@@ -898,7 +898,7 @@ export async function runSurveyBotEval(cliOpts?: ReturnType<typeof parseCliArgs>
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
 
     // 1. Coordinator Telo Bot scripted 4-stage multi-agent orchestration
-    if (sys.includes('成员「Telo Bot」') || sys.includes('空间总管与任务调度中枢')) {
+    if (sys.includes('成员「Telo Bot」') || sys.includes('空间总管')) {
       if (lastUser.includes('【STAGE_1_BATCH_1】')) {
         batch1ChiefStep += 1;
         if (batch1ChiefStep === 1) {

@@ -803,7 +803,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                       <div className="telo-team-title-row">
                         <h3>{team.name}</h3>
                         <span className="badge">{team.members.length} 个助手</span>
-                        <span className="badge muted">{team.category === 'workflow' ? '固定链路' : '部门岗位'}</span>
+                        <span className="badge muted">{team.category === 'workflow' ? '专题流程' : '日常岗位'}</span>
                       </div>
                       <p className="telo-team-summary">{team.summary}</p>
                     </div>
@@ -866,7 +866,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
                     </div>
                     <div className="telo-single-foot">
                       <span className="telo-single-meta">
-                        {bot.skillIds.length} 技能 · {bot.toolMode === 'all' ? '全部工具' : `${bot.toolIds.length} 工具`}
+                        已配 {bot.skillIds.length} 项专业能力
                       </span>
                       <div className="telo-team-card-actions">
                         {bot.installed ? (
