@@ -2840,7 +2840,9 @@ html[data-theme="dark"] .telo-clarity-opt-row.selected {
   border-radius: 12px;
   border: 1px solid rgba(26, 28, 31, 0.08);
   background: #ffffff;
-  overflow: visible;
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 .telo-lib-table {
   width: 100%;
@@ -2855,11 +2857,22 @@ html[data-theme="dark"] .telo-clarity-opt-row.selected {
   color: var(--ds-text-muted);
   background: #fafbfc;
   border-bottom: 1px solid rgba(26, 28, 31, 0.07);
+  white-space: nowrap;
 }
 .telo-lib-table td {
   padding: 10px 12px;
   border-bottom: 1px solid rgba(26, 28, 31, 0.055);
   vertical-align: middle;
+}
+.telo-lib-table td:first-child {
+  min-width: 200px;
+}
+.telo-lib-table td:not(:first-child) {
+  white-space: nowrap;
+}
+.telo-lib-table td.is-wrap-cell {
+  white-space: normal;
+  min-width: 190px;
 }
 .telo-lib-table tr:last-child td {
   border-bottom: none;
@@ -2886,7 +2899,7 @@ html[data-theme="dark"] .telo-clarity-opt-row.selected {
   color: var(--ds-text-primary);
   cursor: pointer;
   text-align: left;
-  max-width: 420px;
+  max-width: min(360px, 42vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2908,6 +2921,8 @@ html[data-theme="dark"] .telo-clarity-opt-row.selected {
   gap: 4px;
   width: 100%;
   position: relative;
+  white-space: nowrap;
+  flex-wrap: nowrap;
 }
 .telo-inline-popover {
   position: absolute;

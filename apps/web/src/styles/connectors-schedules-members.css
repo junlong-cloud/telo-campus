@@ -2091,10 +2091,26 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
   .telo-split-view > .telo-sub-rail .telo-sub-scroll {
     display: flex;
     flex-direction: row;
+    align-items: center;
     overflow-x: auto;
     overflow-y: hidden;
     gap: 6px;
     padding: 2px 10px 8px;
+  }
+  .telo-split-view > .telo-sub-rail .telo-lib-nav-group {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 6px;
+    margin: 0;
+  }
+  .telo-split-view > .telo-sub-rail .telo-lib-nav-item {
+    flex: 0 0 auto;
+    width: auto;
+    white-space: nowrap;
+    padding: 5px 10px;
+    border-radius: 999px;
   }
   .telo-split-view > .telo-sub-rail .telo-member-row {
     flex: 0 0 auto;
@@ -2136,9 +2152,12 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
     flex: 1 1 auto !important;
   }
   .app-shell.telo-dual-shell .sidebar:not(.collapsed) {
-    width: 168px !important;
-    min-width: 150px !important;
-    flex-basis: 168px !important;
+    width: 214px !important;
+    min-width: 204px !important;
+    flex-basis: 214px !important;
+  }
+  .telo-sub-main.telo-kb-full-main {
+    padding: 14px 12px 28px !important;
   }
   .telo-onboarding-banner {
     flex-direction: row;
@@ -2162,6 +2181,11 @@ html[data-theme="dark"] .telo-lib-nav-item.active {
   border: none;
   background: var(--ds-bg-primary);
   padding: 26px 34px 44px;
+}
+@media (max-width: 1080px) {
+  .telo-sub-main.telo-kb-full-main {
+    padding: 18px 18px 34px;
+  }
 }
 
 .telo-kb-shell {

@@ -1629,8 +1629,19 @@
   color: #1c1917;
 }
 
-@media (max-width: 900px) {
-  .kb-rich-split,
+@media (max-width: 1080px) {
+  .kb-rich-split {
+    grid-template-columns: 1fr;
+  }
+  .kb-ont-stage-tall {
+    height: 480px;
+  }
+  .kb-rich-inspector {
+    max-height: none;
+  }
+}
+
+@media (max-width: 960px) {
   .kb-sim-grid-3,
   .kb-sim-grid-4 {
     grid-template-columns: 1fr;
@@ -1641,16 +1652,76 @@
   .admin-4group-shell {
     flex-direction: column;
   }
-  .kb-folder-rail,
+  .kb-folder-rail {
+    width: 100%;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    gap: 6px;
+    padding: 8px 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--ds-border-subtle, #e7e1d6);
+  }
+  .kb-folder-rail-head {
+    margin: 0;
+    padding: 0 4px 0 0;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .kb-folder-item {
+    width: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
   .kb-wiki-sidebar,
-  .kb-graph-drawer,
-  .admin-4group-sidebar {
+  .kb-graph-drawer {
     width: 100%;
     border-right: none;
     border-left: none;
     border-bottom: 1px solid var(--ds-border-subtle, #e7e1d6);
   }
+  .admin-4group-sidebar {
+    width: 100%;
+    max-height: none;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 8px 12px;
+    gap: 12px;
+    border-right: none;
+    border-left: none;
+    border-bottom: 1px solid var(--ds-border-subtle, #e7e1d6);
+  }
+  .admin-4group-sidebar > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .admin-4group-section-title {
+    padding: 0 6px 0 2px;
+    white-space: nowrap;
+  }
+  .admin-4group-items {
+    flex-direction: row;
+    gap: 4px;
+  }
+  .admin-4group-item {
+    width: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 6px 10px;
+  }
+  .admin-4group-content {
+    padding: 14px 14px 32px;
+  }
   .admin-ops-lights {
     grid-template-columns: 1fr;
+  }
+  .admin-search-input {
+    width: 100%;
+    max-width: 100%;
   }
 }

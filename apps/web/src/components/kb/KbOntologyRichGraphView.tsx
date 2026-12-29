@@ -411,7 +411,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                     </td>
                     <td><strong>{p.practice_ratio}</strong></td>
                     <td>{p.elective_ratio}</td>
-                    <td style={{ maxWidth: 320 }}>
+                    <td className="is-wrap-cell" style={{ maxWidth: 320 }}>
                       <div style={{ fontSize: 12 }}>
                         <strong>核心课：</strong>
                         {p.core_courses.slice(0, 5).join('、')}
@@ -647,7 +647,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                               )}
                             </td>
                             <td><span className="badge">{item.category}</span></td>
-                            <td style={{ fontSize: 12.2, color: 'var(--ds-text-secondary)' }}>
+                            <td className="is-wrap-cell" style={{ fontSize: 12.2, color: 'var(--ds-text-secondary)' }}>
                               {item.formula_or_rule || item.standard_definition}
                             </td>
                             <td><span className="badge">{item.related_concept}</span></td>

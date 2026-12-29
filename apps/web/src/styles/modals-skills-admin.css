@@ -52,7 +52,53 @@
   color: var(--ds-text-secondary);
   text-align: left;
   width: 100%;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background var(--dur-fast), color var(--dur-fast);
+}
+@media (max-width: 860px) {
+  .settings-dialog {
+    flex-direction: column;
+    height: min(92vh, 780px);
+  }
+  .settings-rail {
+    width: 100%;
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-bottom: 0.5px solid var(--ds-border-subtle);
+    padding: 8px 44px 8px 12px;
+    gap: 4px;
+  }
+  .settings-rail-title {
+    display: none;
+  }
+  .settings-nav-item {
+    width: auto;
+    padding: 0 11px;
+  }
+  .settings-content {
+    padding: 16px 16px 32px;
+  }
+}
+@media (max-width: 680px) {
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+  .settings-row,
+  .telo-minitask-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .settings-select,
+  .telo-minitask-select {
+    width: 100%;
+    max-width: none;
+  }
 }
 .settings-nav-item:hover { background: var(--ds-bg-hover); color: var(--ds-text-primary); }
 .settings-nav-item.active { background: var(--ds-bg-active); color: var(--ds-text-primary); font-weight: 560; }
@@ -2358,6 +2404,8 @@ html[data-theme="dark"] .role-sheet .btn.primary:disabled {
   border: 0.5px solid var(--ds-border-default);
   border-radius: var(--radius-md);
   overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
 }
 .kb-table { width: 100%; border-collapse: collapse; font-size: 12.8px; }
 .kb-table th, .kb-table td {
@@ -2372,7 +2420,7 @@ html[data-theme="dark"] .role-sheet .btn.primary:disabled {
   font-weight: 600;
   color: var(--ds-text-muted);
 }
-.kb-table td:first-child { white-space: normal; width: 40%; font-weight: 520; }
+.kb-table td:first-child { white-space: normal; min-width: 160px; font-weight: 520; }
 .kb-table tr:last-child td { border-bottom: none; }
 .kb-table tr:hover td { background: rgba(26, 28, 31, 0.02); }
 
