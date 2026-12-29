@@ -934,11 +934,11 @@ function buildStandardAppendix14(meta: SurveyReportMeta): string {
     '',
     '| 序号 | 缺口编号 | 涉及章节/附件 | 校内待补数据口径 | 责任部门 | 建议采集路径与交付件 |',
     '| :-: | :-: | :--- | :--- | :--- | :--- |',
-    '| 1 | GAP-SCHOOL-01 | 第三部分、附件 3/5/6/7 | 本校自有合作企业台账、年度校招编制数与企业问卷（附件 9）回收统计 | 专业所在院系 + 产教融合处 | 发放附件 9 企业问卷，导出回收 Excel 后执行阶段 1.5 自动回填与增图 |',
+    '| 1 | GAP-SCHOOL-01 | 第三部分、附件 3/5/6/7 | 本校自有合作企业台账、年度校招编制数与企业问卷（附件 9）回收统计 | 专业所在院系 + 产教融合处 | 发放附件 9 企业问卷，回收汇总后补充企业实证统计与图表 |',
     '| 2 | GAP-SCHOOL-02 | 第三部分、附件 4/10 | 兄弟院校未公开内部课程学时填报表及近 3 年报到细账 | 招生就业处 + 专业教研室 | 发放附件 10 院校问卷并结合附件 12 访谈纪要回填 |',
     '| 3 | GAP-SCHOOL-03 | 第三部分（三） | 本校现有专业实训室面积、工位数、设备原值与软件并发授权台账 | 资产处 + 实训中心 | 导出固定资产与实训室台账回填实训对标表 |',
     '| 4 | GAP-SCHOOL-04 | 第三部分（四） | 本校专兼职师资花名册（生师比、高职称、博士、双师、兼职课时占比与下企实践） | 人事处 + 教务处 + 院系 | 导出师资结构表对照教职成厅〔2021〕1号逐项核算达标情况 |',
-    '| 5 | GAP-SCHOOL-05 | 第三部分（四）、附件 11/14 | 本校近 3 届毕业生跟踪问卷（附件 11）回收统计及实地调研/论证会现场照片（附件 14） | 招生就业处 + 院系 | 回收附件 11 问卷执行阶段 1.5 自动统计回填，并替换附件 14 现场照片定稿 |'
+    '| 5 | GAP-SCHOOL-05 | 第三部分（四）、附件 11/14 | 本校近 3 届毕业生跟踪问卷（附件 11）回收统计及实地调研/论证会现场照片（附件 14） | 招生就业处 + 院系 | 回收附件 11 毕业生跟踪问卷并汇总分析，补充附件 14 实地调研现场照片后定稿 |'
   ].join('\n');
 }
 
@@ -1077,6 +1077,25 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     if (sanitizeForPublication) {
       cleanedSection = stripInternalDraftSubsections(cleanedSection);
       cleanedSection = sanitizeOfficialProse(cleanedSection, input.meta);
+      // Normalize top appendix heading: remove internal batch codes like "· B1" and collapse duplicate "## 附件 N" wrappers
+      const lines = cleanedSection.split('\n');
+      const appHeadingRe = new RegExp(`^#{1,3}\\s*(?:附件|附录)\\s*${num}(?:\\s*[·・:：].*)?$`);
+      const firstIdx = lines.findIndex((l) => appHeadingRe.test(l.trim()));
+      if (firstIdx >= 0) {
+        const secondIdx = lines.findIndex((l, i) => i > firstIdx && appHeadingRe.test(l.trim()));
+        if (secondIdx > firstIdx) {
+          // Drop the redundant outer wrapper heading (e.g. "## 附件 1 · 国家与区域产教政策清单") and keep the canonical inner heading
+          lines.splice(firstIdx, 1);
+        }
+        const activeIdx = lines.findIndex((l) => appHeadingRe.test(l.trim()));
+        if (activeIdx >= 0) {
+          lines[activeIdx] = lines[activeIdx]!
+            .replace(/^#{1,3}\s*/, '## ')
+            .replace(/\s*[·・]\s*[ABC][1-3]\s+/g, '：')
+            .replace(/\s*[·・]\s*/g, '：');
+        }
+        cleanedSection = lines.join('\n').trim();
+      }
     }
     appendixSections.push(cleanedSection.trim());
     appendicesResolved.push(num);

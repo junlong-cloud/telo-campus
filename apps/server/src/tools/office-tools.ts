@@ -297,13 +297,14 @@ export const officeToolsModule: WorkspaceToolModule = {
             serviceCity: { type: 'string', description: 'assemble 模式可选：服务地市（如 潍坊市）' },
             organization: { type: 'string', description: '可选：封面落款单位（如 服装工程技术专业建设调研组）' },
             date: { type: 'string', description: '可选：封面日期（如 2026年12月）' },
+            cohort: { type: 'string', description: '可选：面向年级（如 2027级），用于生成规范文件名「职业本科专业人才需求调研报告-<专业>专业（四年制）-<年级><版本号>」' },
             version: { type: 'string', description: '可选：报告版本号（如 V1.0 / V1.1 / V2.0；不传时按 report_versions.json 自动递增）' },
-            stageLabel: { type: 'string', description: '可选：阶段版本说明（如 公开调研送审底稿 / 校本台账补齐稿 / 问卷实证版 / 专家论证上报终版）' },
+            stageLabel: { type: 'string', description: '可选：阶段版本说明（如 公开调研底稿 / 校本台账补齐稿 / 问卷实证版 / 专家论证终版）' },
             dataCutoffDate: { type: 'string', description: '可选：本轮数据截止日期（YYYY-MM-DD，默认当天），写入封面与 report_versions.json 版本台账' },
             changeSummary: { type: 'string', description: '可选：本轮增量修订摘要（如 更新 C1 实训室台账 / 回填三套问卷实证数据）' },
             outputMdFileName: {
               type: 'string',
-              description: '输出完整 Markdown 文件名（默认 <专业名>职业本科专业人才需求调研报告.md）'
+              description: '输出完整 Markdown 文件名（默认 职业本科专业人才需求调研报告-<专业名>专业（四年制）-<年级><版本号>.md）'
             },
             exportDocxFileName: {
               type: 'string',
@@ -350,6 +351,7 @@ export const officeToolsModule: WorkspaceToolModule = {
             serviceCity?: string;
             organization?: string;
             date?: string;
+            cohort?: string;
             version?: string;
             stageLabel?: string;
             dataCutoffDate?: string;
@@ -526,8 +528,11 @@ export const officeToolsModule: WorkspaceToolModule = {
               const dataCutoffDate = (params.dataCutoffDate || todayIsoDate).trim();
               const stageLabel = (
                 params.stageLabel ||
-                (existingEntries.length === 0 ? '公开调研送审底稿' : '增量修订版')
+                (existingEntries.length === 0 ? '公开调研底稿' : '增量修订版')
               ).trim();
+              const yearsLabel = (params.studyYears ?? 4) === 4 ? '四年制' : `${params.studyYears}年制`;
+              const cohortPrefix = (params.cohort || '').trim();
+              const defaultBaseName = `${level}专业人才需求调研报告-${majorName}专业（${yearsLabel}）-${cohortPrefix}${versionTag}`;
 
               const assembled = assembleSurveyReport({
                 mainBodyMd: mainBody,
@@ -550,7 +555,7 @@ export const officeToolsModule: WorkspaceToolModule = {
               });
 
               const mdName =
-                (params.outputMdFileName || `${majorName}${level}专业人才需求调研报告.md`).trim();
+                (params.outputMdFileName || `${defaultBaseName}.md`).trim();
               const savedMd = upsertProjectFileForUser(
                 appDb,
                 user.tenantId,
