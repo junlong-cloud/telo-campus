@@ -34,8 +34,10 @@ import {
 } from '../pptx-studio.js';
 import {
   assembleSurveyReport,
+  auditSurveyReportMachineGate,
   buildNextVersionTag,
   buildSchoolSupplementChecklist,
+  formatMachineAuditMarkdown,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
@@ -112,6 +114,11 @@ export const officeToolsModule: WorkspaceToolModule = {
                 },
                 required: ['name', 'headers', 'rows']
               }
+            },
+            styleProfile: {
+              type: 'string',
+              enum: ['modern', 'campus-official'],
+              description: '可选 Word 排版风格：modern（默认现代报告风）或 campus-official（高校公文审批体例：校徽封面、GB/T 9704 仿宋/黑体/楷体、零黄色框、净三级目录）'
             }
           },
           required: ['format', 'fileName'],
@@ -129,6 +136,7 @@ export const officeToolsModule: WorkspaceToolModule = {
             date?: string;
             includeCover?: boolean;
             includeToc?: boolean;
+            styleProfile?: 'modern' | 'campus-official';
             templateFileName?: string;
             sourceFileName?: string;
             content?: string;
@@ -202,15 +210,28 @@ export const officeToolsModule: WorkspaceToolModule = {
                 markdownBody = foundSrc.buffer.toString('utf8');
               }
               const projectDir = projectId ? getProjectWorkspaceDir(appDb, user.tenantId, projectId) : undefined;
+              const rawTitle = params.title || safeFile.replace(/\.docx$/i, '');
+              const isCampusSurveyDoc =
+                params.styleProfile === 'campus-official' ||
+                (params.styleProfile !== 'modern' &&
+                  /职业本科专业人才需求调研报告-/.test(`${safeFile} ${params.sourceFileName || ''}`));
+              const majorMatch = rawTitle.match(/[-—–]([\u4e00-\u9fa5]{2,16})专业/) || safeFile.match(/[-—–]([\u4e00-\u9fa5]{2,16})专业/);
+              const officialCoverLines =
+                isCampusSurveyDoc && majorMatch?.[1]
+                  ? [`${majorMatch[1]}四年制`, '职业教育本科专业调研报告']
+                  : undefined;
               const built = await buildProDocxWithQa({
-                title: params.title || safeFile.replace(/\.docx$/i, ''),
+                title: rawTitle,
+                coverTitleLines: officialCoverLines,
                 markdownBody,
-                subtitle: params.subtitle,
-                organization: params.organization,
+                subtitle: isCampusSurveyDoc ? undefined : params.subtitle,
+                organization: params.organization || (isCampusSurveyDoc ? '山东科技职业大学' : undefined),
                 docNumber: params.docNumber,
-                date: params.date,
+                date: params.date || (isCampusSurveyDoc ? `${new Date().getFullYear()}年${new Date().getMonth() + 1}月` : undefined),
                 includeCover: params.includeCover,
                 includeToc: params.includeToc,
+                styleProfile: isCampusSurveyDoc ? 'campus-official' : 'modern',
+                repoRoot: appDb.repoRoot,
                 projectDir: projectDir || undefined,
                 templateBuffer,
                 fileName: safeFile,
@@ -261,14 +282,14 @@ export const officeToolsModule: WorkspaceToolModule = {
         name: 'assemble_survey_report',
         label: '调研终稿确定性拼装、一键出图与问卷回填',
         description:
-          '职业本科/高职专业调研专用确定性引擎：① mode="render_charts"：调用技能内置通用图表脚本，按项目内 JSON 配置（survey_charts_spec.json 或 survey_empirical_charts.json）一键生成 2× 高清防撞 PNG 数据图并登记入库；② mode="assemble"：只让强模型撰写正文 1–4 部分，由程序自动渲染配套图表（若提供 chartsSpecFileName）、直拼已审定附件 1–14 与 evidence_sources.json 页底脚注并可选一键导 .docx；③ mode="refill_survey"：阶段 1.5 解析回收问卷 .xlsx/.csv 自动实算替换【待学校补充】、自动渲染 4 张实证图并刷新 .docx。',
+          '职业本科/高职专业调研专用确定性引擎：① mode="render_charts"：按项目内图表 JSON 一键生成高清 PNG 数据图；② mode="assemble"：支持传入单个 mainBodyFileName 或按三段式依次传入 mainBodyPartFiles（自动无损合并为 报告正文_1至4部分.md），程序自动运行第一层机审硬表、渲染图表、直拼附件 1–14 与页底脚注并导出公文体 .docx；③ mode="audit"（只读，审核助手专用）：0 秒运行第一层程序机审硬表并输出逐项判定表，供红队填制 5 维 12 项评委核验表；④ mode="refill_survey"：阶段 1.5 解析回收问卷自动实算替换【待学校补充】、出实证图并刷新 .docx。',
         parameters: {
           type: 'object',
           properties: {
             mode: {
               type: 'string',
-              enum: ['assemble', 'refill_survey', 'render_charts'],
-              description: '执行模式：render_charts（一键生成PNG图表）、assemble（终稿拼装+可选出图+导Word）或 refill_survey（阶段1.5问卷回填+自动出实证图+刷新Word）'
+              enum: ['assemble', 'audit', 'refill_survey', 'render_charts'],
+              description: '执行模式：render_charts（一键出图）、assemble（三段/单稿拼装+机审+导Word）、audit（只读运行第一层程序机审硬表，审核助手可用）或 refill_survey（阶段1.5问卷回填+实证图+刷新Word）'
             },
             chartsSpecFileName: {
               type: 'string',
@@ -277,6 +298,12 @@ export const officeToolsModule: WorkspaceToolModule = {
             autoRenderCharts: {
               type: 'boolean',
               description: 'refill_survey 模式可选：是否自动调用内置图表脚本将 4 组实证图数据渲染为 PNG（默认 true）'
+            },
+            mainBodyPartFiles: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'assemble 模式推荐：按顺序传入三段式正文文件列表（如 ["正文_01_背景基本情况与行业分析.md", "正文_02_企业与院校调研分析.md", "正文_03_调研结论与培养路径.md"]），程序自动无损拼接落盘为 报告正文_1至4部分.md 后执行拼装与导出'
             },
             mainBodyFileName: {
               type: 'string',
@@ -356,9 +383,10 @@ export const officeToolsModule: WorkspaceToolModule = {
         execute: async (
           _id,
           params: {
-            mode: 'assemble' | 'refill_survey' | 'render_charts';
+            mode: 'assemble' | 'audit' | 'refill_survey' | 'render_charts';
             chartsSpecFileName?: string;
             autoRenderCharts?: boolean;
+            mainBodyPartFiles?: string[];
             mainBodyFileName?: string;
             mainBodyMd?: string;
             evidenceSourcesFileName?: string;
@@ -446,6 +474,48 @@ export const officeToolsModule: WorkspaceToolModule = {
               };
             };
 
+            if (params.mode === 'audit') {
+              const targetAuditFile = (
+                params.reportFileName ||
+                params.mainBodyFileName ||
+                params.outputMdFileName ||
+                ''
+              ).trim();
+              if (!targetAuditFile) {
+                return {
+                  content: [{ type: 'text', text: 'audit 模式必须提供 reportFileName（或 mainBodyFileName）指向待核验的调研报告 .md 文件。' }],
+                  details: {},
+                  isError: true
+                };
+              }
+              const found = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, targetAuditFile);
+              if (!found) {
+                return {
+                  content: [{ type: 'text', text: `未在项目中找到待核验文件「${targetAuditFile}」。` }],
+                  details: {},
+                  isError: true
+                };
+              }
+              const audit = auditSurveyReportMachineGate(found.buffer.toString('utf8'));
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `已对「${found.file.name}」执行第一层确定性程序机审硬核验：\n\n${formatMachineAuditMarkdown(audit)}\n\n提示：请将上述机审硬表结果纳入《红队审校意见书.md》第一部分，再逐项完成第二层「5 维 12 项评委核验表」。`
+                  }
+                ],
+                details: { fileName: found.file.name, machineAudit: audit }
+              };
+            }
+
+            if (bot?.slug === 'reviewer') {
+              return {
+                content: [{ type: 'text', text: '审核助手为只读核验角色，仅允许调用 assemble_survey_report(mode="audit")，不可直接拼装或覆写成稿。' }],
+                details: { blockedByRole: true },
+                isError: true
+              };
+            }
+
             if (params.mode === 'render_charts') {
               const specName = (params.chartsSpecFileName || 'survey_charts_spec.json').trim();
               const chartOutcome = await renderAndRegisterCharts(specName);
@@ -475,7 +545,41 @@ export const officeToolsModule: WorkspaceToolModule = {
                 }
               }
               let mainBody = params.mainBodyMd || '';
-              if (params.mainBodyFileName && params.mainBodyFileName.trim()) {
+              const partFileNames = Array.isArray(params.mainBodyPartFiles)
+                ? params.mainBodyPartFiles.map((s) => String(s || '').trim()).filter(Boolean)
+                : [];
+              if (partFileNames.length > 0) {
+                const chunks: string[] = [];
+                const missingParts: string[] = [];
+                for (const pfName of partFileNames) {
+                  const foundPart = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, pfName);
+                  if (!foundPart) {
+                    missingParts.push(pfName);
+                  } else {
+                    chunks.push(foundPart.buffer.toString('utf8').trim());
+                  }
+                }
+                if (missingParts.length > 0) {
+                  return {
+                    content: [{ type: 'text', text: `以下分段正文文件未在项目中找到：${missingParts.join('、')}，请先完成落盘后重试。` }],
+                    details: {},
+                    isError: true
+                  };
+                }
+                mainBody = chunks.join('\n\n');
+                const mergedMainName = (params.mainBodyFileName || '报告正文_1至4部分.md').trim();
+                upsertProjectFileForUser(
+                  appDb,
+                  user.tenantId,
+                  user.id,
+                  projectId,
+                  mergedMainName,
+                  Buffer.from(`${mainBody}\n`, 'utf8'),
+                  undefined,
+                  `确定性合并 ${partFileNames.length} 段正文（${partFileNames.join(' + ')}）`,
+                  artifactSourceMeta
+                );
+              } else if (params.mainBodyFileName && params.mainBodyFileName.trim()) {
                 const foundMain = readProjectFileBufferByNameForUser(
                   appDb,
                   user.tenantId,
@@ -494,7 +598,7 @@ export const officeToolsModule: WorkspaceToolModule = {
               }
               if (!mainBody.trim()) {
                 return {
-                  content: [{ type: 'text', text: 'assemble 模式必须提供 mainBodyFileName 或 mainBodyMd（第一至四部分正文）。' }],
+                  content: [{ type: 'text', text: 'assemble 模式必须提供 mainBodyPartFiles、mainBodyFileName 或 mainBodyMd（第一至四部分正文）。' }],
                   details: {},
                   isError: true
                 };
@@ -513,11 +617,19 @@ export const officeToolsModule: WorkspaceToolModule = {
               if (allAvailablePngs.length > 0) {
                 mainBody = reconcileMarkdownChartReferences(mainBody, allAvailablePngs);
               }
+              const excludedMdNames = new Set<string>(
+                [
+                  params.mainBodyFileName?.trim(),
+                  params.outputMdFileName?.trim(),
+                  '报告正文_1至4部分.md',
+                  ...partFileNames
+                ].filter(Boolean) as string[]
+              );
               const attachmentFiles: Record<string, string> = {};
               for (const pf of allProjectFiles) {
                 if (!/\.md$/i.test(pf.name)) continue;
-                if (params.mainBodyFileName && pf.name === params.mainBodyFileName.trim()) continue;
-                if (params.outputMdFileName && pf.name === params.outputMdFileName.trim()) continue;
+                if (excludedMdNames.has(pf.name)) continue;
+                if (/^正文_\d+/i.test(pf.name) || /红队审校意见书/i.test(pf.name)) continue;
                 const readBuf = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, pf.name);
                 if (readBuf) {
                   attachmentFiles[pf.name] = readBuf.buffer.toString('utf8');
@@ -711,6 +823,8 @@ export const officeToolsModule: WorkspaceToolModule = {
               }
               const photoLine =
                 photoCheck.valid.length > 0 ? `\n- 附件 14 现场照片自动嵌入：${photoCheck.valid.length} 张` : '';
+              const machineAudit = auditSurveyReportMachineGate(assembled.assembledMarkdown);
+              const machineAuditMd = formatMachineAuditMarkdown(machineAudit);
               const supplementChecklist = buildSchoolSupplementChecklist(assembled.assembledMarkdown, { versionTag });
 
               return {
@@ -720,7 +834,8 @@ export const officeToolsModule: WorkspaceToolModule = {
                     text: [
                       `已完成调研报告确定性拼装并落盘「${savedMd.name}」（版本 ${versionTag} · ${stageLabel} · 数据截止 ${dataCutoffDate}；总计 ${assembled.stats.totalChars} 字，节省强模型输出约 ${assembled.stats.strongModelOutputSavedPct}%，已登记 report_versions.json）。`,
                       `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${chartsLine}${photoLine}${docxLine}`,
-                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 系统/AI痕迹、0 待联网）。',
+                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n基础净度门禁：全部通过（0 孤立脚注、0 正文裸链、0 系统/AI痕迹、0 待联网）。',
+                      `\n${machineAuditMd}`,
                       `\n${supplementChecklist}\n（交付提示：请把上述补充材料回传清单直接附在给老师的交付回复末尾。）`
                     ].join('\n')
                   }
@@ -729,6 +844,7 @@ export const officeToolsModule: WorkspaceToolModule = {
                   file: savedMd,
                   stats: assembled.stats,
                   gate: assembled.gate,
+                  machineAudit,
                   versionLedger: nextLedger,
                   supplementChecklist
                 }

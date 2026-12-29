@@ -1125,10 +1125,19 @@ export class PiRuntimeManager {
       if (isToolDisabledByCapabilityPolicy(bot.capabilityPolicy, toolName)) {
         return false;
       }
-      if (toolName === 'patch_docx_section' || toolName === 'assemble_survey_report') {
+      if (toolName === 'patch_docx_section') {
         if (bot.roleType === 'coordinator') return false;
         return (
           bot.toolMode === 'all' ||
+          bot.toolIds.includes('export_office_document') ||
+          bot.toolIds.includes(toolName)
+        );
+      }
+      if (toolName === 'assemble_survey_report') {
+        if (bot.roleType === 'coordinator') return false;
+        return (
+          bot.toolMode === 'all' ||
+          bot.slug === 'reviewer' ||
           bot.toolIds.includes('export_office_document') ||
           bot.toolIds.includes(toolName)
         );

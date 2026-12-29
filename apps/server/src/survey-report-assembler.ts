@@ -465,6 +465,9 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/[，,、\s]*待点验/g, '')
     .replace(/（沿用\s*[ABC][1-3][^）]*）/g, '')
     .replace(/（[ABC][1-3]\s*[一二三四五六七八九十（()）0-9\s]+）/g, '')
+    .replace(/〔S(?:-[A-Za-z0-9-]+|\d+)〕/g, '')
+    .replace(/(?<![A-Za-z0-9_-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
+    .replace(/第\s*[1-3]\s*批附件/g, '本调研阶段成果')
     .replace(/原文条款/g, '标准条款')
     .replace(/kb:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/project:\/\/[^\s）)\]，。；、]+/gi, '')
@@ -1097,9 +1100,11 @@ function resolveAppendixSection(
   }
 
   // 2. Explicit "## 附件 N" or "<!-- APPENDIX:N -->" inside any A1-C2 batch file
+  // Guard: for tabular Appendices 1–8, reject empty header-only stubs (0 markdown table rows) so fallback pulls real tables
+  const hasMarkdownTable = (s: string) => /^\|?\s*:?-{1,}:?\s*\|/m.test(s);
   for (const content of Object.values(attachmentFiles)) {
     const extracted = extractExplicitAppendixSection(content, num);
-    if (extracted) {
+    if (extracted && (num >= 9 || hasMarkdownTable(extracted))) {
       return {
         markdown: num === 8 ? ensureAppendix8CourseRow(extracted, meta) : extracted,
         fromTemplate: false
@@ -2120,4 +2125,318 @@ export async function runBundledSurveyChartRenderer(opts: {
       error: stderr.slice(0, 600)
     };
   }
+}
+
+// ============================================================================
+// Layer 1 Deterministic Machine-Audit Hard Gate (Zero-Token Pre-Check for Assembly & Reviewer)
+// ============================================================================
+
+export interface MachineAuditCheckRow {
+  category: '结构骨架' | '格式体例' | '净度底线' | '口径勾稽';
+  item: string;
+  severity: 'pass' | 'warn' | 'fatal';
+  detail: string;
+}
+
+export interface SurveyReportMachineAudit {
+  passed: boolean;
+  fatalCount: number;
+  warnCount: number;
+  passCount: number;
+  mainBodyChars: number;
+  boldLeadRatePct: number;
+  boldLeadCount: number;
+  cZoneParaCount: number;
+  tableCellFootnoteCount: number;
+  missingFootnoteCount: number;
+  inlineBareUrlCount: number;
+  appendicesCount: number;
+  numericConflicts: string[];
+  rows: MachineAuditCheckRow[];
+}
+
+export function auditSurveyReportMachineGate(markdown: string): SurveyReportMachineAudit {
+  const normalized = String(markdown || '').replace(/\r\n/g, '\n');
+  const mainBody = normalized.split(/^\s*(?:#\s+附\s*[录件]|##\s*附件\s*1\b)/m)[0] || normalized;
+  const rows: MachineAuditCheckRow[] = [];
+
+  // 1. Structure checks
+  const requiredParts = ['第一部分', '第二部分', '第三部分', '第四部分'];
+  const missingParts = requiredParts.filter((p) => !new RegExp(`^#\\s+${p}`, 'm').test(mainBody));
+  const duplicateParts = requiredParts.filter((p) => (mainBody.match(new RegExp(`^#\\s+${p}`, 'gm')) || []).length > 1);
+  rows.push({
+    category: '结构骨架',
+    item: '四大部分一级标题齐全且不重复',
+    severity: missingParts.length === 0 && duplicateParts.length === 0 ? 'pass' : 'fatal',
+    detail:
+      missingParts.length === 0 && duplicateParts.length === 0
+        ? '第一至四部分一级标题齐全且唯一'
+        : [
+            missingParts.length ? `缺少：${missingParts.join('、')}` : '',
+            duplicateParts.length ? `重复出现一级标题（如含“续”）：${duplicateParts.join('、')}` : ''
+          ]
+            .filter(Boolean)
+            .join('；')
+  });
+
+  const requiredSections = [
+    { label: '调研背景', re: /^##\s+.*调研背景/m },
+    { label: '调研目标', re: /^##\s+.*调研目标/m },
+    { label: '调研内容', re: /^##\s+.*调研内容/m },
+    { label: '调查对象', re: /^##\s+.*调查对象/m },
+    { label: '调研方法与数据来源', re: /^##\s+.*调研方法/m },
+    { label: '行业调研分析', re: /^##\s+.*行业调研分析/m },
+    { label: '企业调研分析', re: /^##\s+.*企业调研分析/m },
+    { label: '院校调研分析', re: /^##\s+.*院校调研分析/m },
+    { label: '专业设置必要性', re: /^##\s+.*专业设置必要性/m },
+    { label: '岗位能力需求分析', re: /^##\s+.*岗位能力/m },
+    { label: '人才培养路径', re: /^##\s+.*(?:人才培养路径|课程转化)/m }
+  ];
+  const missingSec = requiredSections.filter((s) => !s.re.test(mainBody)).map((s) => s.label);
+  rows.push({
+    category: '结构骨架',
+    item: '核心二级目录对齐标准骨架',
+    severity: missingSec.length === 0 ? 'pass' : missingSec.length <= 2 ? 'warn' : 'fatal',
+    detail: missingSec.length === 0 ? '11 项核心二级标题全部对齐' : `缺失或改名：${missingSec.join('、')}`
+  });
+
+  const part4Match = mainBody.match(/^#\s+第四部分[\s\S]*$/m);
+  const part4Body = part4Match ? part4Match[0] : '';
+  const hasPart4PendingChapter = /^#{2,3}\s+.*(?:待补充|待补调研|待完善清单)/m.test(part4Body);
+  rows.push({
+    category: '结构骨架',
+    item: '第四部分末尾无违规“待补充事项”章',
+    severity: hasPart4PendingChapter ? 'fatal' : 'pass',
+    detail: hasPart4PendingChapter ? '检测到第四部分末尾新增了“待补充”类章节，须移至附件 14 归档台账' : '未见第四部分违规待补章'
+  });
+
+  // 2. Formatting checks
+  let tableCellFootnoteCount = 0;
+  let inlineBareUrlCount = 0;
+  let redundantSourceBoxCount = 0;
+  let backtickLeakCount = 0;
+  let inCode = false;
+  for (const rawLine of mainBody.split('\n')) {
+    const t = rawLine.trim();
+    if (t.startsWith('```')) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode || !t) continue;
+    if (t.startsWith('|')) {
+      const m = t.match(/\[\^[^\s\]]+\]/g);
+      if (m) tableCellFootnoteCount += m.length;
+      continue;
+    }
+    if (/^>\s*(?:数据来源|来源|注[:：]\s*数据来源)[:：]/.test(t)) {
+      redundantSourceBoxCount += 1;
+    }
+    if (!t.startsWith('[^') && !t.startsWith('![')) {
+      const withoutMdLinks = t.replace(/\[[^\]]+\]\(https?:\/\/[^\s)]+\)/g, '');
+      const bare = withoutMdLinks.match(/https?:\/\/[^\s<>"'，。；、）】\]]+/g);
+      if (bare) inlineBareUrlCount += bare.length;
+    }
+    if (/`[^`\n]+`/.test(t)) {
+      backtickLeakCount += 1;
+    }
+  }
+
+  // Bold-lead sentence coverage across C-zone (Part 1-一, Part 3, Part 4)
+  let inCZone = false;
+  let cZoneParaCount = 0;
+  let boldLeadCount = 0;
+  for (const rawLine of mainBody.split('\n')) {
+    const t = rawLine.trim();
+    if (/^#\s+第一部分/.test(t)) inCZone = true;
+    else if (/^##\s+二、调研目标/.test(t) || /^#\s+第二部分/.test(t)) inCZone = false;
+    else if (/^#\s+第三部分/.test(t) || /^#\s+第四部分/.test(t)) inCZone = true;
+    if (!inCZone || !t) continue;
+    if (/^(?:#|\||>|!\[|[-*+]\s|\d+[.、]\s|\[\^|表\s*\d|图\s*\d|注[:：])/.test(t)) continue;
+    if (t.length < 45) continue;
+    cZoneParaCount += 1;
+    if (/^\*\*[^*]{4,60}\*\*/.test(t)) {
+      boldLeadCount += 1;
+    }
+  }
+  const boldLeadRatePct = cZoneParaCount > 0 ? Math.round((boldLeadCount / cZoneParaCount) * 100) : 100;
+
+  rows.push({
+    category: '格式体例',
+    item: 'C类论证区段首核心句加粗覆盖率（目标≥60%）',
+    severity: cZoneParaCount === 0 ? 'pass' : boldLeadRatePct >= 60 ? 'pass' : boldLeadRatePct >= 30 ? 'warn' : 'fatal',
+    detail:
+      cZoneParaCount > 0
+        ? `已加粗 ${boldLeadCount}/${cZoneParaCount} 段（${boldLeadRatePct}%）`
+        : '未识别到长论证段'
+  });
+  rows.push({
+    category: '格式体例',
+    item: '正文表格单元格内零脚注（防跨页断档）',
+    severity: tableCellFootnoteCount === 0 ? 'pass' : 'fatal',
+    detail:
+      tableCellFootnoteCount === 0
+        ? '正文表格内 0 处脚注'
+        : `检测到 ${tableCellFootnoteCount} 处脚注嵌在表格单元格内，须移至表前正文或表注`
+  });
+
+  // Footnote ref vs def check
+  const defs = new Set<string>();
+  const refs = new Set<string>();
+  for (const m of normalized.matchAll(/^\[\^([^\s\]]+)\]:/gm)) defs.add(m[1]!.trim());
+  for (const m of normalized.replace(/^\[\^([^\s\]]+)\]:.*$/gm, '').matchAll(/\[\^([^\s\]]+)\]/g)) {
+    refs.add(m[1]!.trim());
+  }
+  const missingFn = [...refs].filter((id) => !defs.has(id));
+  rows.push({
+    category: '格式体例',
+    item: '页底脚注配对完整且正文零裸链/零冗余框/零反引号',
+    severity:
+      missingFn.length === 0 && inlineBareUrlCount === 0 && redundantSourceBoxCount === 0 && backtickLeakCount === 0
+        ? 'pass'
+        : missingFn.length > 0 || inlineBareUrlCount > 0
+          ? 'fatal'
+          : 'warn',
+    detail: `孤立脚注=${missingFn.length}、正文裸链=${inlineBareUrlCount}、冗余来源框=${redundantSourceBoxCount}、反引号行=${backtickLeakCount}`
+  });
+
+  // 3. Hygiene & Appendices checks
+  const aiHits: string[] = [];
+  for (const pat of AI_META_PATTERNS) {
+    if (pat.re.test(normalized)) aiHits.push(pat.label);
+    pat.re.lastIndex = 0;
+  }
+  const leakHits: string[] = [];
+  for (const pat of OFFICIAL_PUBLICATION_LEAK_PATTERNS) {
+    if (pat.re.test(normalized)) leakHits.push(pat.label);
+    pat.re.lastIndex = 0;
+  }
+  const pendingNetCount = (normalized.match(/【待联网[^】]{0,140}】/g) || []).length;
+  const internalCodeLeaks = (
+    normalized.match(/〔S(?:-[A-Za-z0-9-]+|\d+)〕|(?<![A-Za-z0-9_-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+/g) ||
+    []
+  ).length;
+  rows.push({
+    category: '净度底线',
+    item: '零系统/草稿词泄露、零内部信源码、零AI元话术、零待联网',
+    severity:
+      aiHits.length === 0 && leakHits.length === 0 && pendingNetCount === 0 && internalCodeLeaks === 0
+        ? 'pass'
+        : 'fatal',
+    detail:
+      aiHits.length === 0 && leakHits.length === 0 && pendingNetCount === 0 && internalCodeLeaks === 0
+        ? '0 系统词泄露、0 内部信源码、0 AI 元话术、0 【待联网】'
+        : `AI元话术=${aiHits.join('、') || '无'}；系统词=${leakHits.join('、') || '无'}；内部码=${internalCodeLeaks}处；待联网=${pendingNetCount}`
+  });
+
+  const appNums = new Set<number>();
+  const appSections = normalized.split(/(?=^##\s*附件\s*\d+)/m).slice(1);
+  const emptyTabularApps: number[] = [];
+  const app567Bodies: Array<{ num: number; sig: string }> = [];
+  for (const sec of appSections) {
+    const hm = /^##\s*附件\s*(\d+)/m.exec(sec);
+    if (!hm) continue;
+    const n = Number(hm[1]);
+    if (n >= 1 && n <= 14) appNums.add(n);
+    if (n >= 1 && n <= 8 && !/^\|?\s*:?-{1,}:?\s*\|/m.test(sec)) {
+      emptyTabularApps.push(n);
+    }
+    if (n === 5 || n === 6 || n === 7) {
+      const tblOnly = sec
+        .split('\n')
+        .filter((l) => l.trim().startsWith('|'))
+        .join('\n')
+        .trim();
+      if (tblOnly.length > 40) app567Bodies.push({ num: n, sig: tblOnly });
+    }
+  }
+  const dupApp567 =
+    app567Bodies.length >= 2 && new Set(app567Bodies.map((x) => x.sig)).size < app567Bodies.length;
+  const hasAnyAppendix = appNums.size > 0;
+  rows.push({
+    category: '净度底线',
+    item: '附件 1–14 完整齐备且 1–8 表体非空/不重复',
+    severity:
+      !hasAnyAppendix
+        ? 'pass'
+        : emptyTabularApps.length > 0 || dupApp567
+          ? 'fatal'
+          : appNums.size === 14
+            ? 'pass'
+            : 'warn',
+    detail: !hasAnyAppendix
+      ? '当前文件为纯正文（1–4 部分），拼装后自动补齐 14 份附件'
+      : [
+          `已识别 ${appNums.size}/14 份附件`,
+          emptyTabularApps.length > 0 ? `空表附件：附件 ${emptyTabularApps.join('、')}` : '',
+          dupApp567 ? '附件 5/6/7 存在逐字重复表格' : ''
+        ]
+          .filter(Boolean)
+          .join('；')
+  });
+
+  // 4. Cross-section numeric consistency checks
+  const numericConflicts: string[] = [];
+  const provEntNums = new Set<number>();
+  for (const m of normalized.matchAll(/(?:全省|本省|山东省?)[^。；\n]{0,18}(?:规模以上|规上)[^。；\n]{0,14}企业[^。；\n]{0,10}?(\d[\d,]{2,5})\s*家/g)) {
+    const val = Number(m[1]!.replace(/,/g, ''));
+    if (Number.isFinite(val) && val >= 200) provEntNums.add(val);
+  }
+  const sortedEnt = [...provEntNums].sort((a, b) => a - b);
+  if (sortedEnt.length >= 2) {
+    const lo = sortedEnt[0]!;
+    const hi = sortedEnt[sortedEnt.length - 1]!;
+    if (hi / lo <= 1.2) {
+      numericConflicts.push(`省级规上企业数存在多套近似口径并存：${sortedEnt.map((n) => `${n.toLocaleString()}家`).join(' vs ')}`);
+    }
+  }
+  const pracPcts = new Set<string>();
+  for (const m of normalized.matchAll(/实践(?:性教学)?学时占比(?:达到|为|实算为?|约)?\s*(\d{2}\.\d{1,2})%/g)) {
+    pracPcts.add(m[1]!);
+  }
+  if (pracPcts.size >= 2) {
+    numericConflicts.push(`实践学时占比存在多组实算数值并存：${[...pracPcts].map((p) => `${p}%`).join(' vs ')}`);
+  }
+  if (normalized.includes('550108') && normalized.includes('480402')) {
+    numericConflicts.push('同时出现旧版高职代码 550108 与 2021 版现行代码 480402，建议统一为 480402');
+  }
+  rows.push({
+    category: '口径勾稽',
+    item: '全篇核心数字与专业代码前后一致',
+    severity: numericConflicts.length === 0 ? 'pass' : 'warn',
+    detail: numericConflicts.length === 0 ? '未检出跨章节核心数字或专业代码冲突' : numericConflicts.join('；')
+  });
+
+  const fatalCount = rows.filter((r) => r.severity === 'fatal').length;
+  const warnCount = rows.filter((r) => r.severity === 'warn').length;
+  const passCount = rows.filter((r) => r.severity === 'pass').length;
+
+  return {
+    passed: fatalCount === 0,
+    fatalCount,
+    warnCount,
+    passCount,
+    mainBodyChars: mainBody.trim().length,
+    boldLeadRatePct,
+    boldLeadCount,
+    cZoneParaCount,
+    tableCellFootnoteCount,
+    missingFootnoteCount: missingFn.length,
+    inlineBareUrlCount,
+    appendicesCount: appNums.size,
+    numericConflicts,
+    rows
+  };
+}
+
+export function formatMachineAuditMarkdown(audit: SurveyReportMachineAudit): string {
+  const icon = (s: MachineAuditCheckRow['severity']) =>
+    s === 'pass' ? '通过' : s === 'warn' ? '需关注' : '一票否决';
+  const lines = [
+    `### 第一层：程序自动机审硬表（${audit.passed ? '通过' : `拦截：${audit.fatalCount} 项致命`} · 致命 ${audit.fatalCount} / 关注 ${audit.warnCount} / 通过 ${audit.passCount} · 正文 ${audit.mainBodyChars.toLocaleString()} 字）`,
+    '',
+    '| 维度 | 机审项 | 判定 | 核查实情 |',
+    '| :--- | :--- | :---: | :--- |',
+    ...audit.rows.map((r) => `| ${r.category} | ${r.item} | ${icon(r.severity)} | ${r.detail} |`)
+  ];
+  return lines.join('\n');
 }

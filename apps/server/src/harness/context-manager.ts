@@ -308,8 +308,10 @@ export async function applyHarnessContextTransform(
     }
   }
 
-  const finalizeWithEphemeral = (arr: AgentMessage[]): AgentMessage[] =>
-    extra?.dynamicTurnContext ? injectEphemeralTurnContext(arr, extra.dynamicTurnContext) : arr;
+  const finalizeWithEphemeral = (arr: AgentMessage[], extraNote?: string): AgentMessage[] => {
+    const merged = [extra?.dynamicTurnContext?.trim(), extraNote?.trim()].filter(Boolean).join('\n\n');
+    return merged ? injectEphemeralTurnContext(arr, merged) : arr;
+  };
 
   const occupancyRatio = guard.getContextOccupancyRatio(modelContextWindow);
   const highWatermarkTriggered =
@@ -336,16 +338,7 @@ export async function applyHarnessContextTransform(
     if (!highWatermarkTriggered) return finalizeWithEphemeral(workingMessages);
     guard.highWatermarkNotified = true;
     guard.recordEvent('context_high_watermark_converge');
-    const leadSys =
-      workingMessages.length > 0 && (workingMessages[0] as { role?: string }).role === 'system'
-        ? [workingMessages[0]!]
-        : [];
-    const rest = leadSys.length ? workingMessages.slice(1) : workingMessages;
-    return finalizeWithEphemeral([
-      ...leadSys,
-      { role: 'user', content: buildHighWatermarkNote(), timestamp: Date.now() },
-      ...rest
-    ]);
+    return finalizeWithEphemeral(workingMessages, buildHighWatermarkNote());
   }
 
   const approxChars = workingMessages.reduce((sum, m) => sum + getMessageTextLength(m), 0);
@@ -368,16 +361,7 @@ export async function applyHarnessContextTransform(
     if (!highWatermarkTriggered) return finalizeWithEphemeral(workingMessages);
     guard.highWatermarkNotified = true;
     guard.recordEvent('context_high_watermark_converge');
-    const leadSys =
-      workingMessages.length > 0 && (workingMessages[0] as { role?: string }).role === 'system'
-        ? [workingMessages[0]!]
-        : [];
-    const rest = leadSys.length ? workingMessages.slice(1) : workingMessages;
-    return finalizeWithEphemeral([
-      ...leadSys,
-      { role: 'user', content: buildHighWatermarkNote(), timestamp: Date.now() },
-      ...rest
-    ]);
+    return finalizeWithEphemeral(workingMessages, buildHighWatermarkNote());
   }
 
   const leadSystem =

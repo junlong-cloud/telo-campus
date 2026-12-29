@@ -12,11 +12,14 @@ import { listProjectFilesForUser, readProjectFileBufferByNameForUser, upsertProj
 import { buildProDocxBuffer } from './office-engine.js';
 import { readZipArchive } from './pptx-studio.js';
 import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
+import { shouldSpillToolOutput } from './harness/tool-spill.js';
 import {
   assembleSurveyReport,
+  auditSurveyReportMachineGate,
   buildNextVersionTag,
   buildSchoolSupplementChecklist,
   embedFieldPhotosIntoAppendix14,
+  formatMachineAuditMarkdown,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
@@ -1099,4 +1102,94 @@ test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 emp
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness skill-ref spill thresholds', () => {
+  // 1. Smart spill thresholds: read_skill_reference (<=32KB) and read_project_file (<=18KB) stay unspilled, noisy web_search (>6KB) still spills
+  const spec16k = '规'.repeat(16_000);
+  const attach14k = '附'.repeat(14_000);
+  const web8k = '网'.repeat(8_000);
+  assert.equal(shouldSpillToolOutput('read_skill_reference', spec16k), false, '16KB skill reference must not spill');
+  assert.equal(shouldSpillToolOutput('load_skill_guide', spec16k), false, '16KB skill guide must not spill');
+  assert.equal(shouldSpillToolOutput('read_project_file', attach14k), false, '14KB project attachment must not spill');
+  assert.equal(shouldSpillToolOutput('web_search', web8k), true, '8KB noisy web_search must still spill');
+
+  // 2. Machine-Audit Hard Gate catches defects cleanly
+  const badDraft = [
+    '# 第一部分  调研背景及目标',
+    '## 一、调研背景',
+    '山东省规模以上纺织服装企业达到 2,909 家，同时另一处统计显示全省规上纺织服装企业为 2,875 家，本段故意没有段首加粗并且长度超过四十五个中文字符用于触发检测。',
+    '# 第二部分  调研基本情况',
+    '## 一、调研内容',
+    '# 第三部分  调研分析',
+    '## 一、行业调研分析',
+    '| 院校 | 说明 |',
+    '| --- | --- |',
+    '| 东华大学[^1] | 普通本科 |',
+    '# 第四部分  调研结论',
+    '## 一、专业设置必要性',
+    '## 四、下一步待补充调研事项',
+    '[^1]: 数据来源：东华大学官网（2026年），[https://www.dhu.edu.cn](https://www.dhu.edu.cn)'
+  ].join('\n\n');
+  const badAudit = auditSurveyReportMachineGate(badDraft);
+  assert.equal(badAudit.passed, false, 'defective draft must fail Layer-1 machine audit');
+  assert.equal(badAudit.tableCellFootnoteCount, 1, 'must catch 1 footnote inside table cell');
+  assert.ok(badAudit.numericConflicts.some((c) => c.includes('2,875') && c.includes('2,909')), 'must catch 2,875 vs 2,909 enterprise count conflict');
+  assert.ok(formatMachineAuditMarkdown(badAudit).includes('一票否决'), 'formatted table must mark fatal violations');
+
+  // 2b. Catch empty tabular appendix, duplicate App 5/6/7 tables, duplicate H1 part & 〔Sxx〕 leaks
+  const badAppAudit = auditSurveyReportMachineGate([
+    '# 第一部分  调研背景及目标',
+    '## 一、调研背景',
+    '# 第三部分  调研分析',
+    '# 第三部分  调研分析（续）',
+    '引用内部码〔S-C2-04〕和 S-B1-15。',
+    '## 附件 1：政策清单',
+    '仅剩 3 行元信息，无表格。',
+    '## 附件 5：全国企业',
+    '| 指标 | 数值 |\n| --- | --- |\n| 山东省规上纺织服装企业总数及核心数据统计表 | 2875家 |',
+    '## 附件 6：本省企业',
+    '| 指标 | 数值 |\n| --- | --- |\n| 山东省规上纺织服装企业总数及核心数据统计表 | 2875家 |'
+  ].join('\n\n'));
+  assert.equal(badAppAudit.passed, false);
+  assert.ok(badAppAudit.rows.some((r) => r.detail.includes('重复出现一级标题')), 'must catch duplicate # 第三部分');
+  assert.ok(badAppAudit.rows.some((r) => r.detail.includes('空表附件：附件 1')), 'must catch empty Appendix 1');
+  assert.ok(badAppAudit.rows.some((r) => r.detail.includes('逐字重复表格')), 'must catch duplicate App 5/6 tables');
+  assert.ok(badAppAudit.rows.some((r) => r.detail.includes('内部码=2处')), 'must catch 〔S-C2-04〕 & S-B1-15');
+
+  // 3. Machine-Audit Hard Gate passes clean official 4-part draft
+  const goodDraft = [
+    '# 第一部分  调研背景及目标',
+    '## 一、调研背景',
+    '**产业规模位居全国前列。**2024 年山东省规模以上纺织服装企业达 2,875 家，实现营业收入 3,276.04 亿元，数字化转型加速推进[^1]。',
+    '## 二、调研目标',
+    '本次调研围绕区域产业发展现状与高端技能人才需求开展。',
+    '# 第二部分  调研基本情况',
+    '## 一、调研内容',
+    '围绕行业、企业、院校三个维度开展调研。',
+    '## 二、调查对象',
+    '涵盖行业协会、龙头企业与同类高校。',
+    '## 三、调研方法与数据来源',
+    '综合运用访谈法、实地调研法、问卷法与分析法。',
+    '# 第三部分  调研分析',
+    '## 一、行业调研分析',
+    '**国家政策持续支持行业数智升级。**国家和省级行动计划明确提出推进全链条数字化改造，加快培养高端技能人才[^1]。',
+    '## 二、企业调研分析',
+    '**龙头企业数智转型对复合人才需求迫切。**四类核心岗位群全面向数字化设计、智能制版、数字化工艺与智能生产升级。',
+    '## 三、院校调研分析',
+    '**省内本科供给规模有限。**本校实践性教学学时占比实算达到 62.60%，高于 60% 的职业本科国家底线，具备显著先发优势。',
+    '# 第四部分  调研结论',
+    '## 一、专业设置必要性',
+    '**开设本专业契合区域产业转型升级刚性需求。**区域 2,875 家规上企业亟需大批职业本科层次现场工程技术人才支撑。',
+    '## 二、岗位能力需求分析',
+    '**核心岗位聚焦数智融合与复杂工程问题解决。**聚焦产品设计、版型创新、工艺优化与智能生产四大岗位群能力要求。',
+    '## 三、人才培养路径',
+    '**构建模块化课程体系与三阶递进实训载体。**紧扣四大岗位群强化实践教学与课证融通，保障职业本科培养质量。',
+    '[^1]: 数据来源：山东省工业和信息化厅（2026年），[http://gxt.shandong.gov.cn](http://gxt.shandong.gov.cn)'
+  ].join('\n\n');
+  const goodAudit = auditSurveyReportMachineGate(goodDraft);
+  assert.equal(goodAudit.passed, true, `clean draft should pass machine audit: ${formatMachineAuditMarkdown(goodAudit)}`);
+  assert.equal(goodAudit.fatalCount, 0);
+  assert.equal(goodAudit.tableCellFootnoteCount, 0);
+  assert.ok(goodAudit.boldLeadRatePct >= 90, `expected high bold-lead coverage, got ${goodAudit.boldLeadRatePct}%`);
 });

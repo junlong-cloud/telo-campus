@@ -395,12 +395,12 @@ export interface HarnessBudgetConfig {
 
 export const DEFAULT_HARNESS_BUDGET: HarnessBudgetConfig = {
   maxTurns: 24,
-  timeoutMs: 180_000,
+  timeoutMs: 270_000,
   tokenBudget: 120_000,
   maxConsecutiveToolErrors: 3,
   maxToolOutputChars: 6000,
   contextCompactTriggerChars: 36_000,
-  delegationWallBudgetMs: 360_000,
+  delegationWallBudgetMs: 540_000,
   contextPhaseCompactRatio: 0.5,
   contextHardCompactRatio: 0.72,
   contextHighWatermarkRatio: 0.85

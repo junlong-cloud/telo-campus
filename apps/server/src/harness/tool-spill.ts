@@ -9,10 +9,14 @@ import path from 'node:path';
 // ============================================================================
 
 export const DEFAULT_TOOL_SPILL_THRESHOLD_CHARS = 6_000;
+export const SKILL_REFERENCE_SPILL_THRESHOLD_CHARS = 32_000;
+export const PROJECT_READ_SPILL_THRESHOLD_CHARS = 18_000;
 export const DEFAULT_TOOL_SPILL_PREVIEW_CHARS = 520;
 export const DEFAULT_TOOL_SPILL_READ_MAX_CHARS = 4_500;
 const SPILL_ID_RE = /^spill_\d{2,4}$/;
 const SPILL_STUB_PREFIX = '[Harness 大结果已落盘';
+const SKILL_DOC_TOOLS = new Set(['load_skill_guide', 'read_skill_reference']);
+const LOCAL_DOC_READ_TOOLS = new Set(['read_project_file', 'read_knowledge_base_file']);
 
 export interface ToolSpillMeta {
   spillId: string;
@@ -48,9 +52,17 @@ function sanitizeSessionKey(sessionId: string): string {
 export function shouldSpillToolOutput(
   toolName: string,
   text: string,
-  thresholdChars = DEFAULT_TOOL_SPILL_THRESHOLD_CHARS
+  thresholdChars?: number
 ): boolean {
-  if (!text || text.length <= Math.max(1_200, thresholdChars)) return false;
+  const effectiveThreshold =
+    typeof thresholdChars === 'number'
+      ? thresholdChars
+      : SKILL_DOC_TOOLS.has(toolName)
+        ? SKILL_REFERENCE_SPILL_THRESHOLD_CHARS
+        : LOCAL_DOC_READ_TOOLS.has(toolName)
+          ? PROJECT_READ_SPILL_THRESHOLD_CHARS
+          : DEFAULT_TOOL_SPILL_THRESHOLD_CHARS;
+  if (!text || text.length <= Math.max(1_200, effectiveThreshold)) return false;
   if (toolName === 'read_tool_spill') return false;
   if (text.startsWith(SPILL_STUB_PREFIX)) return false;
   return true;

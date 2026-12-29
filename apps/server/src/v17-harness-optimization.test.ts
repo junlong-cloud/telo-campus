@@ -123,7 +123,7 @@ test('Suite 54.2: High-watermark (>=85% occupancy or near maxTurns) injects one-
 
   const first = await applyHarnessContextTransform(shortMsgs, guard, 100_000);
   assert.ok(guard.harnessEvents.includes('context_high_watermark_converge'));
-  assert.equal(first.length, shortMsgs.length + 1);
+  assert.equal(first.length, shortMsgs.length, 'high-watermark attaches ephemerally to latest user turn to preserve KV prefix cache and strict role alternation');
   assert.match(String((first[1] as any).content), /Harness 高水位收敛指令.*88%/);
 
   // Must NOT inject duplicate convergence directive on subsequent turns
