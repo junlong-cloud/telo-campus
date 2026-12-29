@@ -200,7 +200,7 @@ const OFFICIAL_PUBLICATION_LEAK_PATTERNS: Array<{ label: string; re: RegExp }> =
   { label: '本体库/本体系统词', re: /本体库|本体快照|本体确认态|专业本体/g },
   { label: '知识库内部词', re: /知识库文档|已挂知识库|本地知识库|知识库/g },
   { label: '项目口径卡', re: /项目口径卡|共享口径卡|口径卡/g },
-  { label: '证据账本/内部JSON', re: /证据账本|evidence_sources\.json|evidence_[ABC]\d*\.json|project-context\.md/gi },
+  { label: '证据账本/内部JSON', re: /证据账本|evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|project-context\.md/gi },
   { label: '脚本实算/程序直拼', re: /脚本实算|脚本复核|脚本核算|程序直拼/g },
   { label: '内部核验/批次词', re: /原文(?:要点)?核到|摘要核到|第\s*[1-3一二三]\s*批审定/g },
   { label: 'AI生成痕迹', re: /由\s*AI\s*生成|大模型生成|强模型撰写|助手落盘/gi }
@@ -315,7 +315,8 @@ export function sanitizeOfficialFootnote(src: EvidenceSourceItem, meta: SurveyRe
       .replace(/知识库文档[：:][^\s｜|]*/g, '')
       .replace(/kb:\/\/[^\s｜|）)]+/gi, '')
       .replace(/project:\/\/[^\s｜|）)]+/gi, '')
-      .replace(/（?检索日期\s*\d{4}-\d{2}-\d{2}）?/g, '')
+      .replace(/（?检索日期?\s*\d{4}-\d{2}-\d{2}）?/g, '')
+      .replace(/（?\d{4}-\d{2}-\d{2}\s*检索）?/g, '')
       .replace(/（现任期）/g, '')
       .replace(/（转载）/g, '')
       .replace(/（网易转载）/g, '')
@@ -393,15 +394,78 @@ export function sanitizeOfficialFootnote(src: EvidenceSourceItem, meta: SurveyRe
   return `数据来源：${agency}${titlePart ? `：${titlePart}` : ''}${suffix}${urlTail}`;
 }
 
+export function stripInternalVerificationColumns(md: string): string {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (line.trim().includes('|') && i + 1 < lines.length && /^\|?\s*:?-{1,}:?\s*\|/.test(lines[i + 1]!.trim())) {
+      const tblLines = [line, lines[i + 1]!];
+      let j = i + 2;
+      while (j < lines.length && lines[j]!.trim().includes('|')) {
+        tblLines.push(lines[j]!);
+        j++;
+      }
+      const splitCells = (l: string) => {
+        const t = l.trim().replace(/^\|/, '').replace(/\|$/, '');
+        return t.split('|').map((c) => c.trim());
+      };
+      const hdrs = splitCells(tblLines[0]!);
+      const lastHdr = hdrs[hdrs.length - 1] || '';
+      const dropLast =
+        hdrs.length >= 4 && /^(?:核验状态|核查情况[:：]?|状态)$/.test(lastHdr.replace(/\*\*/g, '').trim());
+      const cleanedTbl = tblLines.map((tl, rowIdx) => {
+        let cells = splitCells(tl);
+        if (dropLast && cells.length >= hdrs.length) {
+          cells = cells.slice(0, hdrs.length - 1);
+        }
+        if (rowIdx >= 2) {
+          cells = cells.map((c) =>
+            c
+              .replace(/｜\s*(?:\*\*)?(?:原文(?:要点)?核到|仅核到摘要|摘要核到|检索\s*\d{4}-\d{2}-\d{2})[^|]*/g, '')
+              .replace(/（\s*(?:网易)?转载\s*）/g, '')
+              .replace(/，\s*网易转载/g, '')
+              .replace(/官网入口[，,]?\s*待点验/g, '官网公开页面')
+              .replace(/[，,、\s]*发文字号待点验/g, '（发文字号以公文原件为准）')
+              .replace(/[，,、\s]*待点验/g, '')
+              .replace(/（沿用\s*[ABC][1-3][^）]*）/g, '')
+              .replace(/（[ABC][1-3]\s*[一二三四五六七八九十（()）0-9\s]+）/g, '')
+              .replace(/二手源[，,]?\s*(?:\*\*)?原件待复核(?:\*\*)?/g, '公开媒体报道')
+              .replace(/[✅⚠️⛔]\s*/g, '')
+              .trim()
+          );
+        }
+        return `| ${cells.join(' | ')} |`;
+      });
+      out.push(...cleanedTbl);
+      i = j;
+      continue;
+    }
+    out.push(line);
+    i++;
+  }
+  return out.join('\n');
+}
+
 export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): string {
   const schoolPlan = `本校${meta.majorName}专业现行教学计划与专业建设档案`;
   const schoolOrg = meta.organization || `${meta.majorName}专业建设调研组`;
-  return md
-    // Strip redundant Markdown blockquote data-source callouts (> 数据来源：...) that render as ugly boxes under charts
+  const cleaned = md
+    // Strip redundant Markdown blockquote data-source callouts (> 数据来源：...) that render as boxes under charts
     .replace(/^\s*>\s*(?:数据来源|来源|注[:：]\s*数据来源)[:：][^\n]*$/gm, '')
+    // Strip internal draft metadata header lines from batch attachments (专业/学校/检索日期/配套证据账本/证据规则)
+    .replace(/^\s*(?:\*\*)?(?:专业|学校|服务面向|检索日期|配套证据账本|配套调研依据汇编|证据规则|数据口径|产出日期)(?:\*\*)?[:：][^\n]*$/gm, '')
+    // Strip internal audit / red-team notes blockquotes inside attachments
+    .replace(/^\s*>\s*(?:\*\*)?(?:口径差异留痕|交叉校验|口径留痕|红线提示|读表口径|代码口径留痕|应用型本科列口径|编制说明|说明[:：]\s*本表只列)[^\n]*$/gm, '')
     // Strip internal workflow / AI meta-disclaimer paragraphs that never belong in an official MOE submission report
     .replace(/^\s*需要说明一处实证限制[:：][^\n]*$/gm, '')
     .replace(/^\s*本次调研限于[^\n]*进入下一阶段编制。?\s*$/gm, '')
+    .replace(/[，,、\s]*发文字号待点验/g, '（发文字号以公文原件为准）')
+    .replace(/[，,、\s]*待点验/g, '')
+    .replace(/（沿用\s*[ABC][1-3][^）]*）/g, '')
+    .replace(/（[ABC][1-3]\s*[一二三四五六七八九十（()）0-9\s]+）/g, '')
+    .replace(/原文条款/g, '标准条款')
     .replace(/kb:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/project:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/知识库文档[：:]\s*/g, '')
@@ -410,7 +474,7 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/专业本体/g, '专业课程与岗位对应体系')
     .replace(/已挂知识库|本地知识库|文本库确认态|文本库|知识库/g, '公开权威标准与学校专业档案')
     .replace(/项目口径卡|共享口径卡|口径卡/g, `${schoolOrg}核定口径`)
-    .replace(/evidence_sources\.json|evidence_[ABC]\d*\.json|project-context\.md|stage1_summary\.json/gi, '调研依据汇编')
+    .replace(/evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|project-context\.md|stage1_summary\.json/gi, '调研依据汇编')
     .replace(/证据账本/g, '调研依据汇编')
     .replace(/脚本实算回填|脚本实算|脚本复核|脚本核算/g, '统计核算')
     .replace(/程序直拼/g, '汇总整理')
@@ -425,7 +489,9 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/返修/g, '修订完善')
     .replace(/核验状态[：:]?\s*/g, '核查情况：')
     .replace(/待补核/g, '待进一步核查')
+    .replace(/^\s*---\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n');
+  return stripInternalVerificationColumns(cleaned);
 }
 
 function stripInternalDraftSubsections(sectionMd: string): string {
@@ -634,7 +700,7 @@ function extractExplicitAppendixSection(md: string, num: number): string | null 
 
 function extractFirstMarkdownTableBlock(md: string, keywordPattern?: RegExp): string | null {
   const lines = md.replace(/\r\n/g, '\n').split('\n');
-  const blocks: Array<{ caption: string; table: string; heading: string }> = [];
+  const blocks: Array<{ caption: string; table: string; heading: string; headerRow: string }> = [];
   let currentHeading = '';
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i]!.trim();
@@ -652,14 +718,18 @@ function extractFirstMarkdownTableBlock(md: string, keywordPattern?: RegExp): st
         tblLines.push(lines[j]!);
         j++;
       }
-      blocks.push({ caption, table: tblLines.join('\n'), heading: currentHeading });
+      blocks.push({ caption, table: tblLines.join('\n'), heading: currentHeading, headerRow: lines[i]! });
       i = j - 1;
     }
   }
   if (blocks.length === 0) return null;
-  const chosen = keywordPattern
-    ? blocks.find((b) => keywordPattern.test(`${b.heading}\n${b.caption}\n${b.table}`)) || blocks[0]!
-    : blocks[0]!;
+  if (!keywordPattern) {
+    const first = blocks[0]!;
+    return first.caption ? `${first.caption}\n\n${first.table}` : first.table;
+  }
+  // Prefer matching the section heading/caption/table-header first so incidental words inside body cells never mis-route
+  const byHeader = blocks.find((b) => keywordPattern.test(`${b.heading}\n${b.caption}\n${b.headerRow}`));
+  const chosen = byHeader || blocks.find((b) => keywordPattern.test(`${b.heading}\n${b.caption}\n${b.table}`)) || blocks[0]!;
   return chosen.caption ? `${chosen.caption}\n\n${chosen.table}` : chosen.table;
 }
 
@@ -1045,15 +1115,15 @@ function resolveAppendixSection(
       if (tbl) return { markdown: `## 附件 1：${APPENDIX_TITLES[1]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 2) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数/i);
     if (b1) {
-      const tbl = extractFirstMarkdownTableBlock(b1, /协会|行业组织|联合会/);
+      const tbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团/);
       if (tbl) return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 3) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数/i);
     if (b1) {
-      const tbl = extractFirstMarkdownTableBlock(b1, /企业名称|代表性.*企业|龙头/);
+      const tbl = extractFirstMarkdownTableBlock(b1, /龙头.*企业名录|代表性.*企业|企业名录|企业名称/);
       if (tbl) return { markdown: `## 附件 3：${APPENDIX_TITLES[3]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 4) {
@@ -1063,9 +1133,14 @@ function resolveAppendixSection(
       if (tbl) return { markdown: `## 附件 4：${APPENDIX_TITLES[4]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 5 || num === 6 || num === 7) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数/i);
     if (b1) {
-      const kw = num === 5 ? /全国|跨省|典型龙头/ : num === 6 ? /本省|省内|省域|山东/ : /本市|市域|县域|集群|潍坊/;
+      const kw =
+        num === 5
+          ? /全国|跨省|典型龙头|国家级/
+          : num === 6
+            ? /省级口径|山东省|本省|省内|省域/
+            : /地市级|县市区|本市|市域|潍坊/;
       const tbl = extractFirstMarkdownTableBlock(b1, kw);
       if (tbl) return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${tbl}`, fromTemplate: false };
     }
@@ -1147,6 +1222,44 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
             .replace(/^#{1,3}\s*/, '## ')
             .replace(/\s*[·・]\s*[ABC][1-3]\s+/g, '：')
             .replace(/\s*[·・]\s*/g, '：');
+          // Demote any inner H2 headings inside the appendix body to H3 (and H3 to H4) so they don't pollute top-level TOC
+          const hasInnerH2 = lines.some((l, i) => i > activeIdx && /^##\s+/.test(l.trim()));
+          if (hasInnerH2) {
+            for (let li = activeIdx + 1; li < lines.length; li++) {
+              const t = lines[li]!.trim();
+              if (/^###\s+/.test(t)) {
+                lines[li] = lines[li]!.replace(/^(\s*)###\s+/, '$1#### ');
+              } else if (/^##\s+/.test(t)) {
+                lines[li] = lines[li]!.replace(/^(\s*)##\s+/, '$1### ');
+              }
+            }
+          }
+          // For Appendix 5 extracted from a full multi-section B1 file, strip subsections already placed in Appendices 2/3/6/7
+          if (num === 5 && hasInnerH2) {
+            const deduped: string[] = [];
+            let skipLvl = 0;
+            for (let li = 0; li < lines.length; li++) {
+              const l = lines[li]!;
+              const hm = li > activeIdx ? /^(#{3,4})\s+(.+)$/.exec(l.trim()) : null;
+              if (hm) {
+                const lvl = hm[1]!.length;
+                const hTitle = hm[2]!.trim();
+                if (skipLvl > 0 && lvl <= skipLvl) skipLvl = 0;
+                if (
+                  /^(?:\d+(?:\.\d+)?\.?\s*)?(?:.*龙头\/链主企业名录|.*行业协会.*名录|山东省（省级口径）|潍坊市（地市级口径）)/.test(
+                    hTitle
+                  )
+                ) {
+                  skipLvl = lvl;
+                  continue;
+                }
+              }
+              if (skipLvl > 0) continue;
+              deduped.push(l);
+            }
+            lines.length = 0;
+            lines.push(...deduped);
+          }
         }
         cleanedSection = lines.join('\n').trim();
       }
@@ -1985,13 +2098,18 @@ export async function runBundledSurveyChartRenderer(opts: {
     const parsed = JSON.parse(lastLine) as {
       ok?: boolean;
       rendered?: RenderedSurveyChartItem[];
+      errors?: string[];
       fontUsed?: string;
     };
+    const rendered = Array.isArray(parsed.rendered) ? parsed.rendered : [];
+    const errors = Array.isArray(parsed.errors) ? parsed.errors : [];
+    const ok = typeof parsed.ok === 'boolean' ? parsed.ok : rendered.length > 0 && errors.length === 0;
     return {
-      ok: Boolean(parsed.ok),
-      rendered: Array.isArray(parsed.rendered) ? parsed.rendered : [],
+      ok,
+      rendered,
       fontUsed: parsed.fontUsed,
-      scriptPath
+      scriptPath,
+      error: ok ? undefined : errors.join('; ') || '图表渲染未输出有效图片'
     };
   } catch (err: any) {
     const stderr = String(err?.stderr || err?.message || '图表渲染执行失败').trim();

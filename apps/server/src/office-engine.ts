@@ -778,14 +778,22 @@ function buildStyledDocxTable(
   });
 }
 
-function shouldIncludeInOutline(level: number, cleanHeadingText: string, inAppendix: boolean): boolean {
+function shouldIncludeInOutline(
+  level: number,
+  cleanHeadingText: string,
+  inAppendix: boolean,
+  isOfficial = false
+): boolean {
   if (level > 3) return false;
   if (!inAppendix) return true;
-  if (level === 1) return true;
+  if (level === 1) return !isOfficial;
   return level === 2 && /^(?:附\s*[录件]\s*\d+)/.test(cleanHeadingText);
 }
 
-function extractOutlineHeadings(markdownBody: string): Array<{ level: number; text: string; bookmarkId: string }> {
+function extractOutlineHeadings(
+  markdownBody: string,
+  isOfficial = false
+): Array<{ level: number; text: string; bookmarkId: string }> {
   const out: Array<{ level: number; text: string; bookmarkId: string }> = [];
   let inCode = false;
   let inAppendix = false;
@@ -803,7 +811,7 @@ function extractOutlineHeadings(markdownBody: string): Array<{ level: number; te
       if (level === 1 && /^附\s*[录件]/.test(text)) {
         inAppendix = true;
       }
-      if (!shouldIncludeInOutline(level, text, inAppendix)) continue;
+      if (!shouldIncludeInOutline(level, text, inAppendix, isOfficial)) continue;
       seq += 1;
       out.push({
         level,
@@ -1023,10 +1031,16 @@ function parseMarkdownToDocxChildren(
       const isAppendixStart = level === 2 && /^附\s*[录件]\s*\d+/.test(headingText);
       const shouldPageBreakBefore =
         (isMajorPart && seenFirstMajorPart) ||
-        (isAppendixStart && seenFirstMajorPart && !justEmittedAppendixBanner);
+        (isAppendixStart && seenFirstMajorPart && (!justEmittedAppendixBanner || isOfficial));
       if (isMajorPart) seenFirstMajorPart = true;
       if (isAppendixBanner) inAppendixSection = true;
       justEmittedAppendixBanner = isAppendixBanner;
+
+      // In campus-official mode, skip the artificial "# 附件 全套支撑文件..." banner page so Part 4 flows directly to page-break -> "附件 1：..."
+      if (isOfficial && isAppendixBanner) {
+        i++;
+        continue;
+      }
 
       let hSize = level === 1 ? 30 : level === 2 ? 26 : level === 3 ? 23 : 21;
       let hColor = level <= 2 ? DOC_COLOR_PRIMARY : DOC_COLOR_TEXT;
@@ -1076,12 +1090,13 @@ function parseMarkdownToDocxChildren(
         size: hSize,
         color: hColor,
         bold: hBold,
+        italics: false,
         fontFamily: hFont,
         footnoteRegistry: opts.footnoteRegistry
       });
       const cleanHeadingForOutline = headingText.replace(/\[\^[^\s\]]+\]/g, '').replace(/\*\*/g, '').replace(/`/g, '').trim();
       let paraChildren: Array<TextRun | ExternalHyperlink | FootnoteReferenceRun | Bookmark> = headingRuns;
-      if (opts.emitHeadingBookmarks && shouldIncludeInOutline(level, cleanHeadingForOutline, inAppendixSection)) {
+      if (opts.emitHeadingBookmarks && shouldIncludeInOutline(level, cleanHeadingForOutline, inAppendixSection, isOfficial)) {
         tocHeadingSeq += 1;
         paraChildren = [
           new Bookmark({
@@ -1396,7 +1411,7 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
   const extractedFootnotes = extractMarkdownFootnotes(rawMarkdownBody);
   const markdownBody = extractedFootnotes.cleanedBody;
   const footnoteRegistry = !useTemplate ? createFootnoteRegistry(extractedFootnotes.definitions) : undefined;
-  const outlineHeadings = !useTemplate ? extractOutlineHeadings(markdownBody) : [];
+  const outlineHeadings = !useTemplate ? extractOutlineHeadings(markdownBody, isOfficial) : [];
   const shouldEmitToc =
     !useTemplate &&
     (opts.includeToc === true ||
@@ -1712,6 +1727,16 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
     description: opts.subtitle || title,
     features: shouldEmitToc ? { updateFields: true } : undefined,
     footnotes: Object.keys(footnotesMap).length > 0 ? footnotesMap : undefined,
+    styles: {
+      paragraphStyles: [
+        { id: 'Heading1', name: 'Heading 1', basedOn: 'Normal', next: 'Normal', run: { italics: false } },
+        { id: 'Heading2', name: 'Heading 2', basedOn: 'Normal', next: 'Normal', run: { italics: false } },
+        { id: 'Heading3', name: 'Heading 3', basedOn: 'Normal', next: 'Normal', run: { italics: false } },
+        { id: 'Heading4', name: 'Heading 4', basedOn: 'Normal', next: 'Normal', run: { italics: false } },
+        { id: 'Heading5', name: 'Heading 5', basedOn: 'Normal', next: 'Normal', run: { italics: false } },
+        { id: 'Heading6', name: 'Heading 6', basedOn: 'Normal', next: 'Normal', run: { italics: false } }
+      ]
+    },
     sections: [
       {
         properties: {

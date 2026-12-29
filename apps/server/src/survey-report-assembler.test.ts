@@ -1033,10 +1033,12 @@ test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 emp
     const fnRefMatches = dedupDocXml.match(/<w:footnoteReference /g) || [];
     assert.equal(fnRefMatches.length, 2, `explicit caption footnotes [^1][^2] must be preserved, got ${fnRefMatches.length}`);
 
-    // 5. campus-official style profile check: Zhai-parity cover logo + Chinese date + GB/T 9704 fonts + zero yellow quote boxes + clean Appendix TOC
+    // 5. campus-official style profile check: Zhai-parity cover logo + Chinese date + GB/T 9704 fonts + zero yellow quote boxes + non-italic Heading4 + clean Appendix TOC
     const officialMd = [
       '# 第一部分  调研背景及目标',
       '## 一、调研背景',
+      '### （一）国家战略和区域经济发展要求',
+      '#### 1.国家战略要求',
       '**产业规模位居全国前列。**山东省规上企业2,875家[^1]。',
       '> 数据来源：冗余引用框不应出现在公文版 Word 中',
       '# 附件 全套支撑文件（附件 1–14）',
@@ -1058,14 +1060,42 @@ test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 emp
     });
     const offZip = readZipArchive(officialBuf);
     const offXml = offZip.get('word/document.xml')?.toString('utf8') || '';
+    const offStylesXml = offZip.get('word/styles.xml')?.toString('utf8') || '';
     const offMedia = [...offZip.keys()].filter((k) => k.startsWith('word/media/'));
     assert.ok(offMedia.length >= 1, 'campus-official cover must embed bundled shanke-logo.png');
     assert.ok(offXml.includes('二〇二六年十二月'), 'campus-official cover must convert date to Chinese official numerals');
     assert.ok(offXml.includes('华文中宋') && offXml.includes('仿宋_GB2312'), 'campus-official must use 华文中宋 and 仿宋_GB2312');
     assert.ok(!offXml.includes('FAF8F2') && !offXml.includes('D99B10'), 'campus-official must have zero yellow quote boxes or gold borders');
     assert.ok(!offXml.includes('冗余引用框不应出现在公文版'), 'campus-official must drop > 数据来源 blockquotes');
+    assert.ok(
+      offStylesXml.includes('w:styleId="Heading4"') && !/<w:style[^>]*w:styleId="Heading4"[\s\S]*?<w:i\s*\/>/.test(offStylesXml),
+      'campus-official Heading4 style must explicitly disable italics'
+    );
     const tocRefs = (offXml.match(/PAGEREF toc_sec_\d+/g) || []).length;
-    assert.equal(tocRefs, 4, `Appendix H3 subheadings must stay out of TOC; expected 4 TOC entries, got ${tocRefs}`);
+    assert.equal(tocRefs, 4, `Appendix banner & H3/H4 inside appendix must stay out of official TOC; expected 4 TOC entries, got ${tocRefs}`);
+    assert.ok(!offXml.includes('附件 全套支撑文件'), 'campus-official must omit the redundant Appendix banner cover line');
+
+    // 6. Appendix metadata & verification column stripping regression check
+    const rawDraftApp = [
+      '# 附件 1 · A2 国家与区域产教政策清单',
+      '**专业**：服装工程技术（280402）',
+      '**检索日期**：2026-12-28',
+      '**配套证据账本**：evidence_A2A3.json',
+      '| 序号 | 文件名称 | 文号 | 官网链接 | 核验状态 |',
+      '| --- | --- | --- | --- | --- |',
+      '| A2-01 | 省级规划 | 省级规划文件，发文字号待点验 | https://example.gov.cn | ✅ 官网入口，待点验 |'
+    ].join('\n');
+    const cleanDraftApp = assembleSurveyReport({
+      mainBodyMd: '# 第一部分 调研背景及目标\n\n正文测试。',
+      attachmentFiles: { 'A2-国家与区域产教政策清单.md': rawDraftApp },
+      meta: { majorCode: '280402', majorName: '服装工程技术', organization: '山东科技职业大学' },
+      options: { sanitizeForPublication: true, appendStandardQuestionnaires: false }
+    });
+    assert.ok(!cleanDraftApp.assembledMarkdown.includes('evidence_A2A3.json'), 'must strip evidence_A2A3.json');
+    assert.ok(!cleanDraftApp.assembledMarkdown.includes('检索日期'), 'must strip draft 检索日期 header');
+    assert.ok(!cleanDraftApp.assembledMarkdown.includes('核验状态'), 'must strip trailing 核验状态 table column');
+    assert.ok(!cleanDraftApp.assembledMarkdown.includes('待点验'), 'must strip 待点验 draft markers');
+    assert.ok(!cleanDraftApp.assembledMarkdown.includes('✅'), 'must strip status emojis in official tables');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
