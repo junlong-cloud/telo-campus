@@ -15,6 +15,8 @@ import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
 import {
   assembleSurveyReport,
   buildNextVersionTag,
+  buildSchoolSupplementChecklist,
+  embedFieldPhotosIntoAppendix14,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
@@ -585,7 +587,11 @@ test('V7 server runtime integration: assemble_survey_report (assemble + refill_s
     const z = readZipArchive(zeroCopyDocx);
     assert.ok(z.has('word/footnotes.xml'), 'zero-copy exported docx must contain native word/footnotes.xml');
     const audit = auditSurveyDocxBuffer(zeroCopyDocx, refilledMd);
-    assert.equal(audit.embeddedMediaCount, 1, 'bundled skill chart PNG must embed cleanly into Word');
+    assert.equal(
+      audit.embeddedMediaCount,
+      3,
+      'initial chart + 2 auto-inserted empirical survey charts must all embed cleanly into Word'
+    );
     assert.equal(audit.footnoteRefCount, 2);
     assert.equal(audit.footnoteDefCount, 2);
     assert.equal(audit.appendixCount, 14);
@@ -874,4 +880,127 @@ test('v0.21.3 MOE-submission hygiene: zero kb://, ontology, script, or batch-ID 
   assert.equal(v2.entries.length, 2);
   assert.equal(v2.currentVersion, 'V2.0');
   assert.equal(v2.currentDataCutoffDate, '2027-03-15');
+});
+
+test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 empirical charts in Part 3 & embed Appendix 14 field photos into real DOCX', async () => {
+  const repoRoot = path.resolve(process.cwd(), '..', '..');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v214-refill-'));
+  try {
+    // 1. Assemble initial V1.0 draft with pending gaps
+    const assembled = assembleSurveyReport({
+      mainBodyMd: [
+        '## 第一部分 调研背景及目标',
+        '山东省服装产业规模全国领先[^1]。',
+        '## 第二部分 调研基本情况',
+        '三类问卷回收进展【待学校补充：三类问卷回收统计】。',
+        '## 第三部分 调研分析',
+        '### 一、政策标准与行业调研分析',
+        '国家与省级政策支持数字化转型[^1]。',
+        '### 二、企业岗位群与证岗课需求分析',
+        '企业调研回收详情【待学校补充：企业问卷回收统计（附件 9）】。',
+        '### 三、同类院校供给格局与三维定位对比',
+        '兄弟院校实训与课程学时【待学校补充：同类院校问卷回收统计（附件 10）】；本校实训室台账【待学校补充：资产处实训室台账】。',
+        '## 第四部分 调研结论与课程转化建议',
+        '提出课程模块转化方案。'
+      ].join('\n\n'),
+      evidenceSources: [{ id: '1', agency: '山东省工信厅', title: '《山东省纺织服装产业高质量发展行动计划（2026—2030年）》' }],
+      attachmentFiles: {},
+      meta: { majorCode: '280402', majorName: '服装工程技术', educationLevel: '职业本科' }
+    });
+
+    // Checklist on V1.0 must surface all 5 items mapped to Attachments 9, 10, 11, 12/13, 14
+    const v1Checklist = buildSchoolSupplementChecklist(assembled.assembledMarkdown, { versionTag: 'V1.0' });
+    assert.ok(v1Checklist.includes('附件 9') && v1Checklist.includes('附件 10') && v1Checklist.includes('附件 11'));
+    assert.ok(v1Checklist.includes('附件 12/13') && v1Checklist.includes('附件 14'));
+
+    // 2. Refill with all 3 surveys + 2 real field photos
+    const refilled = refillSurveyDataFromTables({
+      reportMd: assembled.assembledMarkdown,
+      enterpriseSurvey: {
+        issuedCount: 100,
+        rows: [
+          { 数字化转型阶段: '局部智能产线', 紧缺岗位群: '智能制版工程师;IE工艺工程师', 初任月薪: '6000-8000元' },
+          { 数字化转型阶段: '全面数字化车间', 紧缺岗位群: '智能制版工程师', 初任月薪: '8000元以上' }
+        ]
+      },
+      collegeSurvey: {
+        issuedCount: 40,
+        rows: [
+          { 实训条件评价: '良好', 专业核心课理论学时: 320, 专业核心课实践学时: 480 },
+          { 实训条件评价: '优秀', 专业核心课理论学时: 300, 专业核心课实践学时: 500 }
+        ]
+      },
+      graduateSurvey: {
+        issuedCount: 120,
+        rows: [
+          { 专业对口情况: '完全对口', 初任岗位: '3D制版助理', 一次变迁岗位: '智能制版主管', 教学改进建议: '增加3D虚拟仿真项目;增加企业真题实训' },
+          { 专业对口情况: '比较对口', 初任岗位: 'IE工艺员', 一次变迁岗位: '精益主管', 教学改进建议: '增加3D虚拟仿真项目' }
+        ]
+      },
+      fieldPhotos: [
+        { fileName: 'photo_01_lutai.png', caption: '赴鲁泰纺织智能车间调研', shotDateLocation: '2027-03-10 · 淄博' },
+        { fileName: 'photo_02_review.png', caption: '专业建设指导委员会专家论证会', shotDateLocation: '2027-03-18 · 潍坊' }
+      ]
+    });
+
+    assert.equal(refilled.embeddedChartIds.length, 4, `expected 4 empirical charts auto-inserted in Part 3, got ${refilled.embeddedChartIds.join(',')}`);
+    assert.equal(refilled.embeddedPhotoCount, 2);
+    for (const cid of ['chart_emp_1_digital_stage', 'chart_emp_2_scarce_posts', 'chart_emp_3_lab_rating', 'chart_emp_4_grad_feedback']) {
+      assert.ok(refilled.refilledMarkdown.includes(`(${cid}.png)`), `missing embedded chart ${cid}.png in Part 3`);
+    }
+    assert.ok(refilled.refilledMarkdown.includes('](photo_01_lutai.png)'), 'Appendix 14 must embed photo_01_lutai.png');
+    assert.ok(refilled.refilledMarkdown.includes('](photo_02_review.png)'), 'Appendix 14 must embed photo_02_review.png');
+    assert.ok(refilled.refilledMarkdown.includes('已归档实拍照片（photo_01_lutai.png）'));
+
+    // Idempotency check: re-running embedFieldPhotosIntoAppendix14 must not duplicate gallery
+    const again = embedFieldPhotosIntoAppendix14(refilled.refilledMarkdown, [
+      { fileName: 'photo_01_lutai.png', caption: '赴鲁泰纺织智能车间调研' }
+    ]);
+    assert.equal((again.markdown.match(/FIELD_PHOTOS_GALLERY_START/g) || []).length, 1);
+
+    // Checklist after refill should drop Attachments 9, 10, 11, 14 and only keep remaining ledger item
+    const v2Checklist = buildSchoolSupplementChecklist(refilled.refilledMarkdown, { versionTag: 'V2.0' });
+    assert.ok(!v2Checklist.includes('附件 9') && !v2Checklist.includes('附件 10') && !v2Checklist.includes('附件 11') && !v2Checklist.includes('附件 14'));
+    assert.ok(v2Checklist.includes('实训室台账'), 'still missing lab ledger should remain on checklist');
+
+    // 3. Render real 4 empirical PNGs + write 2 valid 1x1 PNG field photos, build real DOCX, verify all 6 images land in word/media/
+    const specPath = path.join(tmpDir, 'survey_empirical_charts.json');
+    fs.writeFileSync(specPath, JSON.stringify(refilled.chartSpecs, null, 2), 'utf8');
+    const renderRes = await runBundledSurveyChartRenderer({ repoRoot, specJsonPath: specPath, outputDir: tmpDir });
+    assert.equal(renderRes.ok, true, `empirical chart renderer failed: ${renderRes.error}`);
+    assert.equal(renderRes.rendered.length, 4);
+
+    // Write 2 genuinely distinct valid 1x1 PNG binaries (red & blue) so docx does not content-deduplicate media
+    const redPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const bluePng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkWPjfDwAEfQHzbpFsPDAAAAAElFTkSuQmCC',
+      'base64'
+    );
+    fs.writeFileSync(path.join(tmpDir, 'photo_01_lutai.png'), redPng);
+    fs.writeFileSync(path.join(tmpDir, 'photo_02_review.png'), bluePng);
+
+    const docxBuf = await buildProDocxBuffer({
+      title: '职业本科专业人才需求调研报告',
+      subtitle: '服装工程技术专业（四年制） · 2027级V2.0（问卷实证版）',
+      includeCover: true,
+      includeToc: true,
+      projectDir: tmpDir,
+      markdownBody: refilled.refilledMarkdown
+    });
+    const zip = readZipArchive(docxBuf);
+    const mediaFiles = [...zip.keys()].filter((k) => k.startsWith('word/media/'));
+    const docXml = zip.get('word/document.xml')?.toString('utf8') || '';
+    const drawingCount = (docXml.match(/<w:drawing>/g) || []).length;
+    assert.equal(
+      mediaFiles.length,
+      6,
+      `expected 6 distinct embedded images (4 empirical charts + 2 Appendix 14 photos), got ${mediaFiles.length}: ${mediaFiles.join(', ')}`
+    );
+    assert.equal(drawingCount, 6, `expected 6 <w:drawing> elements in document.xml, got ${drawingCount}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

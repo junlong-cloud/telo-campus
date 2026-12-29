@@ -35,11 +35,13 @@ import {
 import {
   assembleSurveyReport,
   buildNextVersionTag,
+  buildSchoolSupplementChecklist,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
   runBundledSurveyChartRenderer,
-  upsertReportVersionLedger
+  upsertReportVersionLedger,
+  type FieldPhotoItem
 } from '../survey-report-assembler.js';
 import type { WorkspaceToolContext, WorkspaceToolModule } from './types.js';
 
@@ -328,7 +330,25 @@ export const officeToolsModule: WorkspaceToolModule = {
               type: 'string',
               description: 'refill_survey 模式可选：项目内回收的毕业生跟踪问卷明细文件（.xlsx / .csv / .json）'
             },
-            graduateIssuedCount: { type: 'number', description: 'refill_survey 模式可选：毕业生问卷发放总份数' }
+            graduateIssuedCount: { type: 'number', description: 'refill_survey 模式可选：毕业生问卷发放总份数' },
+            fieldPhotos: {
+              type: 'array',
+              description:
+                'assemble 或 refill_survey 模式可选：老师上传至项目目录的实地调研与专家论证现场照片列表（JPG/PNG），程序将自动更新附件 14 归档表并将照片直接嵌入 Word',
+              items: {
+                type: 'object',
+                properties: {
+                  fileName: { type: 'string', description: '项目内照片文件名（如 photo_01_lutai.jpg）' },
+                  caption: { type: 'string', description: '照片图注说明（如 赴鲁泰纺织智能车间实地调研）' },
+                  category: {
+                    type: 'string',
+                    description: '归档类别（如 龙头企业实地走访 / 企业技术专家访谈 / 同类院校考察交流 / 行业协会与专家论证会）'
+                  },
+                  shotDateLocation: { type: 'string', description: '拍摄时间与地点（如 2027年3月10日 · 淄博）' }
+                },
+                required: ['fileName']
+              }
+            }
           },
           required: ['mode'],
           additionalProperties: false
@@ -365,6 +385,7 @@ export const officeToolsModule: WorkspaceToolModule = {
             collegeIssuedCount?: number;
             graduateSurveyFile?: string;
             graduateIssuedCount?: number;
+            fieldPhotos?: FieldPhotoItem[];
           }
         ) => {
           try {
@@ -534,10 +555,26 @@ export const officeToolsModule: WorkspaceToolModule = {
               const cohortPrefix = (params.cohort || '').trim();
               const defaultBaseName = `${level}专业人才需求调研报告-${majorName}专业（${yearsLabel}）-${cohortPrefix}${versionTag}`;
 
+              const validateFieldPhotos = (rawPhotos?: FieldPhotoItem[]) => {
+                const valid: FieldPhotoItem[] = [];
+                const missing: string[] = [];
+                for (const p of rawPhotos || []) {
+                  const fn = String(p?.fileName || '').trim();
+                  if (!fn) continue;
+                  const exists = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, fn);
+                  if (exists) valid.push({ ...p, fileName: exists.file.name });
+                  else missing.push(fn);
+                }
+                return { valid, missing };
+              };
+
+              const photoCheck = validateFieldPhotos(params.fieldPhotos);
+
               const assembled = assembleSurveyReport({
                 mainBodyMd: mainBody,
                 evidenceSources: evidenceRaw,
                 attachmentFiles,
+                fieldPhotos: photoCheck.valid,
                 meta: {
                   majorCode,
                   majorName,
@@ -669,6 +706,12 @@ export const officeToolsModule: WorkspaceToolModule = {
               if (assembled.gate.pendingNetCount > 0) {
                 gateAlerts.push(`⚠️ 仍残留 ${assembled.gate.pendingNetCount} 处【待联网】，终稿须清零`);
               }
+              if (photoCheck.missing.length > 0) {
+                gateAlerts.push(`⚠️ 以下现场照片未在项目目录找到，未能嵌入附件 14：${photoCheck.missing.join('、')}`);
+              }
+              const photoLine =
+                photoCheck.valid.length > 0 ? `\n- 附件 14 现场照片自动嵌入：${photoCheck.valid.length} 张` : '';
+              const supplementChecklist = buildSchoolSupplementChecklist(assembled.assembledMarkdown, { versionTag });
 
               return {
                 content: [
@@ -676,16 +719,23 @@ export const officeToolsModule: WorkspaceToolModule = {
                     type: 'text',
                     text: [
                       `已完成调研报告确定性拼装并落盘「${savedMd.name}」（版本 ${versionTag} · ${stageLabel} · 数据截止 ${dataCutoffDate}；总计 ${assembled.stats.totalChars} 字，节省强模型输出约 ${assembled.stats.strongModelOutputSavedPct}%，已登记 report_versions.json）。`,
-                      `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${chartsLine}${docxLine}`,
-                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 系统/AI痕迹、0 待联网）。'
+                      `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${chartsLine}${photoLine}${docxLine}`,
+                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 系统/AI痕迹、0 待联网）。',
+                      `\n${supplementChecklist}\n（交付提示：请把上述补充材料回传清单直接附在给老师的交付回复末尾。）`
                     ].join('\n')
                   }
                 ],
-                details: { file: savedMd, stats: assembled.stats, gate: assembled.gate, versionLedger: nextLedger }
+                details: {
+                  file: savedMd,
+                  stats: assembled.stats,
+                  gate: assembled.gate,
+                  versionLedger: nextLedger,
+                  supplementChecklist
+                }
               };
             }
 
-            // mode === 'refill_survey' (Stage 1.5 empirical Excel/CSV refill)
+            // mode === 'refill_survey' (Stage 1.5 empirical Excel/CSV + Appendix 14 field photos refill)
             const targetMdName = (params.reportFileName || params.outputMdFileName || '').trim();
             if (!targetMdName) {
               return {
@@ -710,11 +760,22 @@ export const officeToolsModule: WorkspaceToolModule = {
               return { rows: parseTabularBuffer(f.buffer, f.file.name), issuedCount };
             };
 
+            const validRefillPhotos: FieldPhotoItem[] = [];
+            const missingRefillPhotos: string[] = [];
+            for (const p of params.fieldPhotos || []) {
+              const fn = String(p?.fileName || '').trim();
+              if (!fn) continue;
+              const exists = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, fn);
+              if (exists) validRefillPhotos.push({ ...p, fileName: exists.file.name });
+              else missingRefillPhotos.push(fn);
+            }
+
             const refilled = refillSurveyDataFromTables({
               reportMd: foundReport.buffer.toString('utf8'),
               enterpriseSurvey: readSurveyTable(params.enterpriseSurveyFile, params.enterpriseIssuedCount),
               collegeSurvey: readSurveyTable(params.collegeSurveyFile, params.collegeIssuedCount),
-              graduateSurvey: readSurveyTable(params.graduateSurveyFile, params.graduateIssuedCount)
+              graduateSurvey: readSurveyTable(params.graduateSurveyFile, params.graduateIssuedCount),
+              fieldPhotos: validRefillPhotos
             });
 
             const outMdName = (params.outputMdFileName || targetMdName).trim();
@@ -848,19 +909,37 @@ export const officeToolsModule: WorkspaceToolModule = {
               artifactSourceMeta
             );
 
+            const remainingChecklist = buildSchoolSupplementChecklist(refilled.refilledMarkdown, {
+              versionTag: refillVersion
+            });
+            const photoSummaryLine =
+              refilled.embeddedPhotoCount > 0
+                ? `\n- 附件 14 现场照片自动嵌入：${refilled.embeddedPhotoCount} 张（已同步替换占位表并写入实拍图集）`
+                : '';
+            const missingPhotoWarn =
+              missingRefillPhotos.length > 0
+                ? `\n- ⚠️ 未在项目目录找到以下照片文件：${missingRefillPhotos.join('、')}`
+                : '';
+            const embeddedChartLine =
+              refilled.embeddedChartIds.length > 0
+                ? `\n- 正文第三部分自动插入实证图：${refilled.embeddedChartIds.length} 张（${refilled.embeddedChartIds.map((id) => `${id}.png`).join('、')}）`
+                : '';
+
             emit('project_files_changed', { projectId });
             return {
               content: [
                 {
                   type: 'text',
-                  text: `已完成阶段 1.5 问卷实测回填：自动替换 ${refilled.replacedGapCount} 处问卷类【待学校补充】（仍保留 ${refilled.remainingGapCount} 处非问卷类校内缺口），落盘「${savedMd.name}」「survey_empirical_stats.json」及「survey_empirical_charts.json」（含 ${refilled.chartSpecs.length} 组实证图数据）。${empChartNotice}${docxLine}`
+                  text: `已完成实证回填与归档（版本 ${refillVersion} · ${refillStage} · 数据截止 ${refillCutoff}）：自动替换 ${refilled.replacedGapCount} 处校本缺口（仍保留 ${refilled.remainingGapCount} 处待补项），落盘「${savedMd.name}」「survey_empirical_stats.json」及「survey_empirical_charts.json」（含 ${refilled.chartSpecs.length} 组实证图数据）。${empChartNotice}${embeddedChartLine}${photoSummaryLine}${missingPhotoWarn}${docxLine}\n\n${remainingChecklist}`
                 }
               ],
               details: {
                 file: savedMd,
                 replacedGapCount: refilled.replacedGapCount,
                 remainingGapCount: refilled.remainingGapCount,
-                chartSpecsCount: refilled.chartSpecs.length
+                chartSpecsCount: refilled.chartSpecs.length,
+                embeddedChartIds: refilled.embeddedChartIds,
+                embeddedPhotoCount: refilled.embeddedPhotoCount
               }
             };
           } catch (err) {

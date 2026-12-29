@@ -79,10 +79,18 @@ export interface ReportVersionLedger {
   entries: ReportVersionLedgerEntry[];
 }
 
+export interface FieldPhotoItem {
+  fileName: string;
+  caption?: string;
+  category?: string;
+  shotDateLocation?: string;
+}
+
 export interface AssembleSurveyReportInput {
   mainBodyMd: string;
   evidenceSources?: EvidenceSourceItem[] | string;
   attachmentFiles?: Record<string, string>;
+  fieldPhotos?: FieldPhotoItem[];
   meta: SurveyReportMeta;
   options?: {
     stripBackticks?: boolean;
@@ -128,6 +136,7 @@ export interface RefillSurveyInput {
   enterpriseSurvey?: TabularSurveyInput;
   collegeSurvey?: TabularSurveyInput;
   graduateSurvey?: TabularSurveyInput;
+  fieldPhotos?: FieldPhotoItem[];
 }
 
 export interface EmpiricalChartSpec {
@@ -168,6 +177,8 @@ export interface RefillSurveyResult {
     };
   };
   chartSpecs: EmpiricalChartSpec[];
+  embeddedChartIds: string[];
+  embeddedPhotoCount: number;
   replacedGapCount: number;
   remainingGapCount: number;
 }
@@ -1102,13 +1113,17 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     if (resolved.fromTemplate) appendicesFromTemplates.push(num);
   }
 
-  const appendicesBlock = [
+  const appendicesBlockRaw = [
     '# 附件 全套支撑文件、名录、标准化调研工具与归档页（附件 1–14）',
     '',
     ...appendixSections.flatMap((sec) => [sec, ''])
   ]
     .join('\n')
     .trimEnd();
+  const appendicesBlock =
+    input.fieldPhotos && input.fieldPhotos.length > 0
+      ? embedFieldPhotosIntoAppendix14(appendicesBlockRaw, input.fieldPhotos).markdown
+      : appendicesBlockRaw;
 
   // Deterministic Footnote Compilation (supports numeric & alphanumeric IDs + idAliases,
   // auto-normalizes alphanumeric IDs like [^B1-07] into clean sequential [^1]..[^N] for Word)
@@ -1296,6 +1311,265 @@ function countDistribution(
       pct: Math.round((count / denom) * 1000) / 10
     }))
     .sort((a, b) => b.count - a.count);
+}
+
+const DEFAULT_PHOTO_CATEGORIES = [
+  '龙头企业实地走访',
+  '企业技术专家访谈',
+  '同类院校考察交流',
+  '行业协会与专家论证会'
+];
+
+function inferFieldPhotoCategory(photo: FieldPhotoItem, idx: number): string {
+  if (photo.category && photo.category.trim()) return photo.category.trim();
+  const hint = `${photo.fileName} ${photo.caption || ''}`;
+  if (/论证|评审|专家会|协会|会议/.test(hint)) return '行业协会与专家论证会';
+  if (/院校|高校|学院|大学|兄弟/.test(hint)) return '同类院校考察交流';
+  if (/访谈|座谈|合影|总监|主管/.test(hint)) return '企业技术专家访谈';
+  if (/企业|车间|工厂|产线|走访|实地/.test(hint)) return '龙头企业实地走访';
+  return DEFAULT_PHOTO_CATEGORIES[idx % DEFAULT_PHOTO_CATEGORIES.length]!;
+}
+
+export function embedFieldPhotosIntoAppendix14(
+  md: string,
+  fieldPhotos?: FieldPhotoItem[]
+): { markdown: string; embeddedCount: number; replacedGapCount: number } {
+  const photos = (fieldPhotos || []).filter((p) => p && String(p.fileName || '').trim().length > 0);
+  if (photos.length === 0) {
+    return { markdown: md, embeddedCount: 0, replacedGapCount: 0 };
+  }
+  const normalized = md.replace(/\r\n/g, '\n');
+  const app14Re = /^##\s*(?:附件|附录)\s*14[：:\s].*$/m;
+  const app14Match = app14Re.exec(normalized);
+  if (!app14Match) {
+    // Append clean Appendix 14 gallery if missing
+    const galleryLines = [
+      '',
+      '## 附件 14：实地调研与专家论证现场照片归档页',
+      '',
+      '### 一、实地调研与专家论证现场实拍照片归档',
+      '',
+      ...photos.flatMap((p, idx) => {
+        const cat = inferFieldPhotoCategory(p, idx);
+        const cap = (p.caption || path.parse(p.fileName).name).trim();
+        const loc = p.shotDateLocation ? `（${p.shotDateLocation.trim()}）` : '';
+        return [`![图 A14-${idx + 1} ${cat}——${cap}${loc}](${p.fileName.trim()})`, ''];
+      })
+    ].join('\n');
+    return { markdown: `${normalized.trimEnd()}\n${galleryLines}`, embeddedCount: photos.length, replacedGapCount: 0 };
+  }
+
+  const startIdx = app14Match.index;
+  const afterStart = normalized.slice(startIdx + app14Match[0].length);
+  // Stop at next top-level heading (# or ## that is not part of Appendix 14) or footnote defs block
+  const endMatch = /^(?:#{1,2}\s+(?!附件\s*14)|\[\^[^\s\]]+\]:)/m.exec(afterStart);
+  const endIdx = endMatch ? startIdx + app14Match[0].length + endMatch.index : normalized.length;
+  let section = normalized.slice(startIdx, endIdx);
+  let replacedGapCount = 0;
+
+  // 1) Update table rows PHOTO-01..PHOTO-04 (or append PHOTO-05+)
+  const tableRows: string[] = [];
+  photos.forEach((p, idx) => {
+    const code = `PHOTO-${String(idx + 1).padStart(2, '0')}`;
+    const cat = inferFieldPhotoCategory(p, idx);
+    const desc = (p.caption || path.parse(p.fileName).name).trim();
+    const loc = (p.shotDateLocation || '实地调研归档').trim();
+    const status = `已归档实拍照片（${p.fileName.trim()}）`;
+    tableRows.push(`| ${code} | ${cat} | ${desc} | ${loc} | ${status} |`);
+  });
+
+  const photoTableBlockRe = /(\|\s*照片编号\s*\|[^\n]*\n\|\s*[:\-]+\s*\|[^\n]*\n)((?:\|\s*PHOTO-\d+\s*\|[^\n]*\n?)+)/;
+  const tblHit = photoTableBlockRe.exec(section);
+  if (tblHit) {
+    const oldRows = tblHit[2]!;
+    replacedGapCount += (oldRows.match(/【待学校补充[^】]*】/g) || []).length;
+    section = section.replace(photoTableBlockRe, `${tblHit[1]}${tableRows.join('\n')}\n`);
+  }
+
+  // Clean subtitle "(待学校实地走访后替换占位框)" once real photos are embedded
+  section = section.replace(/（待学校实地走访后替换占位框）/g, '（已归档实拍照片）');
+
+  // 2) Insert/replace actual embedded Markdown images block right after 表A14-1 (before ### 二、)
+  const galleryMarkerStart = '<!-- FIELD_PHOTOS_GALLERY_START -->';
+  const galleryMarkerEnd = '<!-- FIELD_PHOTOS_GALLERY_END -->';
+  const galleryBlock = [
+    galleryMarkerStart,
+    '#### 实地调研与专家论证现场实拍图集',
+    '',
+    ...photos.flatMap((p, idx) => {
+      const cat = inferFieldPhotoCategory(p, idx);
+      const cap = (p.caption || path.parse(p.fileName).name).trim();
+      const loc = p.shotDateLocation ? `（${p.shotDateLocation.trim()}）` : '';
+      return [`![图 A14-${idx + 1} ${cat}——${cap}${loc}](${p.fileName.trim()})`, ''];
+    }),
+    galleryMarkerEnd
+  ].join('\n');
+
+  const existingGalleryRe = /<!-- FIELD_PHOTOS_GALLERY_START -->[\s\S]*?<!-- FIELD_PHOTOS_GALLERY_END -->/;
+  if (existingGalleryRe.test(section)) {
+    section = section.replace(existingGalleryRe, galleryBlock);
+  } else {
+    const sec2Idx = section.search(/^###\s*二、/m);
+    if (sec2Idx >= 0) {
+      section = `${section.slice(0, sec2Idx).trimEnd()}\n\n${galleryBlock}\n\n${section.slice(sec2Idx)}`;
+    } else {
+      section = `${section.trimEnd()}\n\n${galleryBlock}\n`;
+    }
+  }
+
+  const updated = `${normalized.slice(0, startIdx)}${section}${normalized.slice(endIdx)}`;
+  return { markdown: updated, embeddedCount: photos.length, replacedGapCount };
+}
+
+function insertEmpiricalChartsIntoPart3(
+  md: string,
+  chartSpecs: EmpiricalChartSpec[],
+  graduateSummary?: string
+): { markdown: string; embeddedChartIds: string[] } {
+  if (!chartSpecs || chartSpecs.length === 0) {
+    return { markdown: md, embeddedChartIds: [] };
+  }
+  const normalized = md.replace(/\r\n/g, '\n');
+  const appSplitIdx = normalized.search(/^\s*#\s+附\s*[录件]/m);
+  let mainPart = appSplitIdx >= 0 ? normalized.slice(0, appSplitIdx) : normalized;
+  const tailPart = appSplitIdx >= 0 ? normalized.slice(appSplitIdx) : '';
+  const embeddedChartIds: string[] = [];
+
+  const insertAtSubsectionEnd = (
+    headingRe: RegExp,
+    block: string,
+    fallbackBeforePart4: boolean
+  ): boolean => {
+    const lines = mainPart.split('\n');
+    let part3Start = lines.findIndex((l) => /^#{1,2}\s*第三部分/.test(l.trim()));
+    if (part3Start < 0) part3Start = 0;
+    let part4Start = lines.findIndex((l, i) => i > part3Start && /^#{1,2}\s*第四部分/.test(l.trim()));
+    if (part4Start < 0) part4Start = lines.length;
+
+    let matchIdx = -1;
+    let matchLevel = 3;
+    for (let i = part3Start; i < part4Start; i++) {
+      const hm = /^(#{2,4})\s+(.+)$/.exec(lines[i]!.trim());
+      if (hm && headingRe.test(hm[2]!)) {
+        matchIdx = i;
+        matchLevel = hm[1]!.length;
+        break;
+      }
+    }
+
+    if (matchIdx >= 0) {
+      let insertPos = part4Start;
+      for (let i = matchIdx + 1; i < part4Start; i++) {
+        const hm = /^(#{1,4})\s+/.exec(lines[i]!.trim());
+        if (hm && hm[1]!.length <= matchLevel) {
+          insertPos = i;
+          break;
+        }
+      }
+      lines.splice(insertPos, 0, '', block, '');
+      mainPart = lines.join('\n');
+      return true;
+    }
+
+    if (fallbackBeforePart4) {
+      lines.splice(part4Start, 0, '', block, '');
+      mainPart = lines.join('\n');
+      return true;
+    }
+    return false;
+  };
+
+  // Group charts by survey type so they land inside the exact matching Part 3 subsection
+  const entCharts = chartSpecs.filter((c) => c.id.startsWith('chart_emp_1') || c.id.startsWith('chart_emp_2'));
+  const colCharts = chartSpecs.filter((c) => c.id.startsWith('chart_emp_3'));
+  const gradCharts = chartSpecs.filter((c) => c.id.startsWith('chart_emp_4'));
+
+  if (entCharts.length > 0) {
+    const toInsert = entCharts.filter((c) => !mainPart.includes(`(${c.id}.png)`));
+    if (toInsert.length > 0) {
+      const block = toInsert
+        .map((c, i) => `![图 3-实证-${i + 1} ${c.title}](${c.id}.png)`)
+        .join('\n\n');
+      if (insertAtSubsectionEnd(/企业|岗位群|用人单位/, block, true)) {
+        toInsert.forEach((c) => embeddedChartIds.push(c.id));
+      }
+    }
+  }
+
+  if (colCharts.length > 0) {
+    const toInsert = colCharts.filter((c) => !mainPart.includes(`(${c.id}.png)`));
+    if (toInsert.length > 0) {
+      const block = toInsert
+        .map((c) => `![图 3-实证-3 ${c.title}](${c.id}.png)`)
+        .join('\n\n');
+      if (insertAtSubsectionEnd(/院校|实训|三维定位|对标/, block, true)) {
+        toInsert.forEach((c) => embeddedChartIds.push(c.id));
+      }
+    }
+  }
+
+  if (gradCharts.length > 0) {
+    const toInsert = gradCharts.filter((c) => !mainPart.includes(`(${c.id}.png)`));
+    if (toInsert.length > 0) {
+      const imgs = toInsert.map((c) => `![图 3-实证-4 ${c.title}](${c.id}.png)`).join('\n\n');
+      const hasGradHeading = /^#{2,4}\s+.*(?:毕业生|就业|校友)/m.test(mainPart);
+      const block = hasGradHeading
+        ? imgs
+        : ['### 四、毕业生就业与培养质量跟踪实证分析', '', graduateSummary || '', '', imgs]
+            .filter((x, i, arr) => x !== '' || (i > 0 && arr[i - 1] !== ''))
+            .join('\n');
+      if (insertAtSubsectionEnd(/毕业生|就业|校友/, block, true)) {
+        toInsert.forEach((c) => embeddedChartIds.push(c.id));
+      }
+    }
+  }
+
+  return { markdown: `${mainPart.trimEnd()}${tailPart ? `\n\n${tailPart}` : '\n'}`, embeddedChartIds };
+}
+
+export function buildSchoolSupplementChecklist(md: string, opts?: { versionTag?: string }): string {
+  const text = md || '';
+  const items: string[] = [];
+
+  const needEnterprise =
+    /【待学校补充[^】]*(?:企业[^】]*(?:问卷|回收|家数)|附件\s*9|三类问卷)[^】]*】/.test(text) ||
+    !text.includes('chart_emp_1_digital_stage.png');
+  const needCollege =
+    /【待学校补充[^】]*(?:院校[^】]*(?:问卷|回收|学时)|附件\s*10|三类问卷)[^】]*】/.test(text) ||
+    !text.includes('chart_emp_3_lab_rating.png');
+  const needGraduate =
+    /【待学校补充[^】]*(?:毕业生|校友|附件\s*11|三类问卷)[^】]*】/.test(text) ||
+    !text.includes('chart_emp_4_grad_feedback.png');
+  const needLedgers =
+    /【待学校补充[^】]*(?:实训|师资|花名册|资产|设备|人事|访谈纪要)[^】]*】/.test(text);
+  const needPhotos =
+    /【待学校补充[^】]*(?:照片|走访日期|访谈日期|考察日期|论证会日期)[^】]*】/.test(text) ||
+    !text.includes('FIELD_PHOTOS_GALLERY_START');
+
+  if (needEnterprise) {
+    items.push('1. **企业调研回收表**（Excel / CSV，问卷星导出）→ 对应 **附件 9**（自动重算并插图入正文第三部分）｜联系：**专业教研室 / 产教融合处**');
+  }
+  if (needCollege) {
+    items.push('2. **同类院校调研回收表**（Excel / CSV）→ 对应 **附件 10**（自动补齐院校对比与实证图）｜联系：**专业教研室 / 招生就业处**');
+  }
+  if (needGraduate) {
+    items.push('3. **毕业生跟踪回收表**（Excel / CSV）→ 对应 **附件 11**（自动补齐就业追踪与改进建议图）｜联系：**招生就业处 / 辅导员**');
+  }
+  if (needLedgers) {
+    items.push('4. **实训室台账、师资花名册与访谈纪要**（Excel / Word）→ 对应 **正文第三部分实训/师资对标、附件 3/4 与附件 12/13**｜联系：**资产处、实训中心、人事处**');
+  }
+  if (needPhotos) {
+    items.push('5. **实地走访与专家论证现场照片**（JPG / PNG，4–8 张，文件名标清场景）→ 对应 **附件 14**（自动替换占位框并嵌入 Word）｜联系：**调研组老师**');
+  }
+
+  if (items.length === 0) {
+    return '全部校本问卷、台账与附件 14 现场照片均已归档补齐，当前版本已具备专家论证定稿条件。';
+  }
+  const nextVerHint = opts?.versionTag === 'V1.0' ? 'V1.1 / V2.0' : '新版';
+  return [
+    `### 下一步：校本实证补充回传清单（收齐任意一项直接拖进对话框即可自动更新升级 ${nextVerHint}）`,
+    ...items
+  ].join('\n');
 }
 
 export function refillSurveyDataFromTables(input: RefillSurveyInput): RefillSurveyResult {
@@ -1538,12 +1812,30 @@ export function refillSurveyDataFromTables(input: RefillSurveyInput): RefillSurv
     );
   }
 
+  // 4. Auto-insert rendered empirical chart image references directly into Part 3 subsections
+  const gradNarrative = empiricalStats.graduate
+    ? `本次共回收毕业生有效跟踪问卷 ${empiricalStats.graduate.validCount} 份（有效回收率 ${empiricalStats.graduate.recoveryRatePct}%），专业对口及比较对口比例达 ${empiricalStats.graduate.jobMatchGoodPct}%。`
+    : undefined;
+  const chartEmbedRes = insertEmpiricalChartsIntoPart3(md, chartSpecs, gradNarrative);
+  md = chartEmbedRes.markdown;
+
+  // 5. Auto-embed uploaded field visit / review meeting photos directly into Appendix 14
+  let embeddedPhotoCount = 0;
+  if (input.fieldPhotos && input.fieldPhotos.length > 0) {
+    const photoRes = embedFieldPhotosIntoAppendix14(md, input.fieldPhotos);
+    md = photoRes.markdown;
+    embeddedPhotoCount = photoRes.embeddedCount;
+    replacedGapCount += photoRes.replacedGapCount;
+  }
+
   const remainingGapCount = (md.match(/【待[^】]{2,140}】/g) || []).length;
 
   return {
     refilledMarkdown: md,
     empiricalStats,
     chartSpecs,
+    embeddedChartIds: chartEmbedRes.embeddedChartIds,
+    embeddedPhotoCount,
     replacedGapCount,
     remainingGapCount
   };
