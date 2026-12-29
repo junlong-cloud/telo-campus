@@ -35,6 +35,7 @@ import {
 import {
   assembleSurveyReport,
   parseTabularBuffer,
+  reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
   runBundledSurveyChartRenderer
 } from '../survey-report-assembler.js';
@@ -425,9 +426,20 @@ export const officeToolsModule: WorkspaceToolModule = {
 
             if (params.mode === 'assemble') {
               let chartsLine = '';
-              if (params.chartsSpecFileName && params.chartsSpecFileName.trim()) {
-                const chartOutcome = await renderAndRegisterCharts(params.chartsSpecFileName.trim());
+              const renderedChartNames: string[] = [];
+              const explicitSpec = params.chartsSpecFileName?.trim() || '';
+              const autoDetectedSpec =
+                !explicitSpec &&
+                readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, 'survey_charts_spec.json')
+                  ? 'survey_charts_spec.json'
+                  : '';
+              const effectiveSpecName = explicitSpec || autoDetectedSpec;
+              if (effectiveSpecName) {
+                const chartOutcome = await renderAndRegisterCharts(effectiveSpecName);
                 chartsLine = `\n- 配套图表渲染：${chartOutcome.notice}`;
+                for (const item of chartOutcome.rendered) {
+                  renderedChartNames.push(item.fileName);
+                }
               }
               let mainBody = params.mainBodyMd || '';
               if (params.mainBodyFileName && params.mainBodyFileName.trim()) {
@@ -461,6 +473,13 @@ export const officeToolsModule: WorkspaceToolModule = {
               const evidenceRaw = evFound ? evFound.buffer.toString('utf8') : undefined;
 
               const allProjectFiles = listProjectFilesForUser(appDb, user.tenantId, user.id, projectId);
+              const existingPngNames = allProjectFiles
+                .filter((pf) => /\.png$/i.test(pf.name))
+                .map((pf) => pf.name);
+              const allAvailablePngs = Array.from(new Set([...renderedChartNames, ...existingPngNames]));
+              if (allAvailablePngs.length > 0) {
+                mainBody = reconcileMarkdownChartReferences(mainBody, allAvailablePngs);
+              }
               const attachmentFiles: Record<string, string> = {};
               for (const pf of allProjectFiles) {
                 if (!/\.md$/i.test(pf.name)) continue;

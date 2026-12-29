@@ -131,6 +131,21 @@ test('v19 Bot Collab UX #2: Phased Review Card detection and verification points
     attachments: []
   });
   assert.equal(casual, null);
+
+  // v0.21.2: "请你审定 / 请你拍板" AND concise batch-file deliveries must trigger the A/B card reliably
+  const reviewNi = detectPhasedReview({
+    content: '第 2 批（B1–B3）附件已落盘，请你审定：\n- 产业基数 2,909 家规上企业。\n- 岗位群 3 类 9 岗。',
+    attachments: [{ fileId: 'f5', projectId: 'p1', name: 'B1-区域产业发展与技术升级分析.md', ext: 'MD' }]
+  });
+  assert.ok(reviewNi, 'Should detect phased review card on 请你审定');
+  assert.equal(reviewNi.batchNumber, 2);
+
+  const reviewConciseFilesOnly = detectPhasedReview({
+    content: '第 1 批核心要点如下，所有细节已保存在下方附件中：\n- 280402 走降级路径。\n- 本校实践占比 62.6%。',
+    attachments: [{ fileId: 'f6', projectId: 'p1', name: 'A1-国家标准与专业简介对照.md', ext: 'MD' }]
+  });
+  assert.ok(reviewConciseFilesOnly, 'Should auto-trigger phased review card when A1-A3 batch files land cleanly');
+  assert.equal(reviewConciseFilesOnly.batchNumber, 1);
 });
 
 test('v19 Bot Collab UX #3 & #4: Structured delegation steps, single-step retry (channel & session), and preference learning loop', async () => {
@@ -419,6 +434,39 @@ test('v19 Bot Collab UX #3 & #4: Structured delegation steps, single-step retry 
     };
     assert.equal(disabledSuggestBody.memoryEnabled, false);
     assert.equal(disabledSuggestBody.suggestion, null);
+
+    // v0.21.2: Channel-mirror task traces ("[任务 · ...]") must NOT clutter GET /api/sessions sidebar,
+    // while explicit user sessions remain visible and direct GET /api/sessions/:id still resolves.
+    const nowIso = new Date().toISOString();
+    const traceSessId = 'sess_channel_trace_test_01';
+    const realSessId = 'sess_real_user_task_01';
+    const adminRow = appDb.db.prepare("SELECT id, tenant_id FROM users WHERE username = 'admin' LIMIT 1").get() as {
+      id: string;
+      tenant_id: string;
+    };
+    appDb.db
+      .prepare(
+        `INSERT INTO chat_sessions (id, tenant_id, user_id, title, mode, permission, model, thinking_level, created_at, updated_at)
+         VALUES (?, ?, ?, '[任务 · Telo Bot] 选择 A 确认继续', 'agent', 'accept-edits', 'deepseek-flash', 'default', ?, ?)`
+      )
+      .run(traceSessId, adminRow.tenant_id, adminRow.id, nowIso, nowIso);
+    appDb.db
+      .prepare(
+        `INSERT INTO chat_sessions (id, tenant_id, user_id, title, mode, permission, model, thinking_level, created_at, updated_at)
+         VALUES (?, ?, ?, '帮我做一节动画微课', 'agent', 'accept-edits', 'deepseek-flash', 'default', ?, ?)`
+      )
+      .run(realSessId, adminRow.tenant_id, adminRow.id, nowIso, nowIso);
+
+    const listRes = await fetch(`${baseUrl}/api/sessions`, { headers: { Cookie: cookie } });
+    assert.equal(listRes.status, 200);
+    const listBody = (await listRes.json()) as { sessions: Array<{ id: string; title: string }> };
+    assert.ok(listBody.sessions.some((s) => s.id === realSessId), 'real user session must appear in /api/sessions');
+    assert.ok(
+      !listBody.sessions.some((s) => s.id === traceSessId),
+      'channel trace [任务 · ...] must NOT pollute /api/sessions sidebar'
+    );
+    const directRes = await fetch(`${baseUrl}/api/sessions/${traceSessId}`, { headers: { Cookie: cookie } });
+    assert.equal(directRes.status, 200, 'direct GET /api/sessions/:id must still resolve linked task trace');
   } finally {
     srv.close();
     bundle.close();

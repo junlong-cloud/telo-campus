@@ -17,7 +17,7 @@ description: 面向职业本科与高职专业建设，依托四级权威信源�
 - **第 1 批**：`teaching-expert` 写 `A1`（先判 2025 758 项标准覆盖路径）；`researcher` 写 `A2`（含 1–2 份贴专业专项技术政策）与 `A3`（必查本省同类本科近 3–5 年公开招生计划）。
 - **第 2 批**：`researcher` 写 `B1`（含地市规上企业数/营收/出口实数、三级人才缺口锚点、协会与企业名录）；`teaching-expert` 写 `B2`（三级岗位阶梯）；`sheet-analyst` 写 `B3`（OSTA 2015→2022 双码与报考梯队）。
 - **第 3 批**：`sheet-analyst` 写 `C1`（实训对标 + 含学时表与三阶段迁徙的完整问卷）；`teaching-expert` 写 `C2`（含三维代表课程对照）。
-- 每批完工停下，用 `ask_clarification` 汇报 3–5 条结论，老师确认后再启下一批。
+- 每批完工停下，聊天区**只报 3–5 条极简要点（≤250 字）**并引导老师点下方「A 继续下一批 / B 反馈问题」卡片（严禁在聊天框刷长表或重复写大段选项文字）。
 
 ## 3. 正文强模型写 + 内置脚本一键出图 + 附件程序直拼
 - 终稿由强模型**只写正文 1–4 部分**落盘 `报告正文_1至4部分.md`，`sheet-analyst` 按 `04` 规范写 `survey_charts_spec.json`；调 `assemble_survey_report(mode="assemble", chartsSpecFileName="survey_charts_spec.json")` 即可由技能内置图表脚本自动出 6–8 张 PNG 图、程序直拼 14 附件与页底脚注并一键出 `.docx`，最后由 `reviewer` 落盘 `红队审校意见书.md`。

@@ -2767,7 +2767,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? `v${desktopInfo.version.replace(/^v/i, '')}`
                     : health?.version
                       ? `v${health.version.replace(/^v/i, '')}`
-                      : 'v0.18.2'}
+                      : 'v0.21.2'}
                 </span>
               </div>
 

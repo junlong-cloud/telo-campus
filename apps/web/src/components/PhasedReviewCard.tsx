@@ -82,21 +82,29 @@ export const PhasedReviewCard: React.FC<PhasedReviewCardProps> = ({
         <div className="telo-phased-review-foot">
           <button
             type="button"
-            className="btn sm ghost telo-phased-btn-revise"
-            disabled={busy}
-            onClick={() => onReviseCurrent(review.revisePrefill)}
-          >
-            <Edit3 size={13} />
-            <span>我要微调本批</span>
-          </button>
-          <button
-            type="button"
             className="btn sm primary telo-phased-btn-confirm"
             disabled={busy}
             onClick={() => onConfirmNext(review.confirmPrompt)}
           >
             {busy ? <Loader2 size={13} className="spin" /> : <ArrowRight size={13} />}
-            <span>{review.confirmLabel}</span>
+            <span>
+              {review.batchNumber !== null && review.batchNumber >= 1 && review.batchNumber < 3
+                ? `A. 确认，继续完成第 ${review.batchNumber + 1} 批调研`
+                : `A. ${review.confirmLabel}`}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="btn sm ghost telo-phased-btn-revise"
+            disabled={busy}
+            onClick={() => onReviseCurrent(review.revisePrefill)}
+          >
+            <Edit3 size={13} />
+            <span>
+              {review.batchNumber !== null
+                ? `B. 反馈第 ${review.batchNumber} 批附件问题`
+                : 'B. 反馈本批附件问题'}
+            </span>
           </button>
         </div>
       )}

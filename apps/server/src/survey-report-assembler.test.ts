@@ -15,6 +15,7 @@ import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
 import {
   assembleSurveyReport,
   parseTabularBuffer,
+  reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
   runBundledSurveyChartRenderer,
   type EvidenceSourceItem
@@ -704,6 +705,82 @@ test('V7 bundled skill script render_survey_charts.py: renders all 9 universal c
       assert.equal(buf.readUInt32BE(0), 0x89504e47, `${item.fileName} must have valid PNG signature`);
       assert.ok(buf.length > 5000, `${item.fileName} PNG should be non-trivial (${buf.length}B)`);
     }
+  } finally {
+    fs.rmSync(tmpOut, { recursive: true, force: true });
+  }
+});
+
+test('v0.21.2 Survey fixes: null-safe chart rendering, chart filename auto-reconciliation, and Appendix 8 3-tier table selection', async () => {
+  const repoRoot = path.resolve(process.cwd(), '..', '..');
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v0212-survey-'));
+  try {
+    // 1. Explicit null values in horizontal_threshold / vertical_bar / cluster_dashboard must render cleanly (no TypeError)
+    const specPath = path.join(tmpOut, 'null_safe_spec.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        charts: [
+          {
+            id: 'chart_2',
+            fileName: 'chart_2_redlines.png',
+            chartType: 'horizontal_threshold',
+            title: '五大红线与待核实指标',
+            unit: '%',
+            items: [
+              { label: '实践学时下限', value: 60 },
+              { label: '口径B按课程明细折算', value: null, valueLabel: '【待教务处核定】' }
+            ]
+          },
+          {
+            id: 'chart_4',
+            fileName: 'chart_4_practice_ratio.png',
+            chartType: 'vertical_bar',
+            title: '实践学时双口径对比',
+            unit: '%',
+            items: [
+              { label: '口径A（本体确认态）', value: 62.6 },
+              { label: '口径B（63门明细）', value: null, valueLabel: '待核' }
+            ]
+          }
+        ]
+      }),
+      'utf8'
+    );
+    const chartRes = await runBundledSurveyChartRenderer({ repoRoot, specJsonPath: specPath, outputDir: tmpOut });
+    assert.equal(chartRes.ok, true, `null-safe chart renderer failed: ${chartRes.error}`);
+    assert.equal(chartRes.rendered.length, 2);
+
+    // 2. reconcileMarkdownChartReferences aligns shorthand chart_2.png -> chart_2_redlines.png
+    const aligned = reconcileMarkdownChartReferences(
+      '![图2 红线对比](chart_2.png)\n![图4 实践对比](chart_4.png)',
+      ['chart_2_redlines.png', 'chart_4_practice_ratio.png']
+    );
+    assert.ok(aligned.includes('](chart_2_redlines.png)'));
+    assert.ok(aligned.includes('](chart_4_practice_ratio.png)'));
+
+    // 3. Appendix 8 must pick the 3-tier comparison table rather than the earlier 5-dim job-task matrix in C2
+    const c2Md = [
+      '# C2 岗任能证课五维转化与三类层次对照',
+      '## 一、岗位-任务-能力-证书-课程五维转化主表',
+      '| 岗位 | 典型工作任务 | 职业能力 | 职业技能等级证书 | 职业本科支撑课程 |',
+      '| --- | --- | --- | --- | --- |',
+      '| 智能制版工程师 | 3D打版 | 工业版型修正 | 服装制版师四级 | 3D服装虚拟仿真 |',
+      '',
+      '## 二、三类教育层次三维对比分析表',
+      '| 比较维度 | 高职专科 | 职业本科 | 应用型本科 |',
+      '| --- | --- | --- | --- |',
+      '| 培养定位 | 技能操作型 | **高层次技术技能工程型** | 学科应用工程型 |',
+      '| 实践学时占比 | ≥50% | **>60%** | 约30%–35% |'
+    ].join('\n');
+    const assembled = assembleSurveyReport({
+      mainBodyMd: '# 正文\n## 第一部分\n内容[^1]。',
+      evidenceSources: [{ id: '1', title: '测试依据', agency: '教育部' }],
+      attachmentFiles: { 'C2-岗任能证课五维转化与三类层次对照.md': c2Md },
+      meta: { majorCode: '280402', majorName: '服装工程技术', educationLevel: '职业本科' }
+    });
+    const app8Section = assembled.assembledMarkdown.split('## 附件 8：')[1]?.split('## 附件 9：')[0] || '';
+    assert.ok(app8Section.includes('高职专科') && app8Section.includes('应用型本科'), 'Appendix 8 must contain 3-tier comparison table');
+    assert.ok(!app8Section.includes('典型工作任务'), 'Appendix 8 must NOT grab the 5-dimensional job-task table');
   } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }

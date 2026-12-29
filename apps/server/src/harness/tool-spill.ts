@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -62,6 +63,7 @@ export function shouldSpillToolOutput(
 export class SessionToolSpillStore {
   private readonly dir: string;
   private readonly items = new Map<string, ToolSpillMeta>();
+  private readonly dedupResults = new Map<string, ToolSpillResult>();
   private seq = 0;
 
   constructor(dataDir: string, sessionId: string) {
@@ -94,7 +96,20 @@ export class SessionToolSpillStore {
     }
   }
 
-  public spill(toolName: string, rawText: string, previewMaxChars = DEFAULT_TOOL_SPILL_PREVIEW_CHARS): ToolSpillResult {
+  public spill(
+    toolName: string,
+    rawText: string,
+    previewMaxChars = DEFAULT_TOOL_SPILL_PREVIEW_CHARS,
+    dedupKey?: string
+  ): ToolSpillResult {
+    const cleanDedupKey = dedupKey ? String(dedupKey).trim() : '';
+    const contentHash = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex').slice(0, 16);
+    const cacheKey = cleanDedupKey ? `${toolName}:id:${cleanDedupKey}` : `${toolName}:sha:${contentHash}`;
+    const existing = this.dedupResults.get(cacheKey);
+    if (existing && fs.existsSync(existing.filePath)) {
+      return existing;
+    }
+
     fs.mkdirSync(this.dir, { recursive: true });
     this.seq += 1;
     const spillId = `spill_${String(this.seq).padStart(2, '0')}`;
@@ -129,7 +144,12 @@ export class SessionToolSpillStore {
       `按需回查方式：调用 read_tool_spill({ spillId: "${spillId}", keyword: "关键词" }) 按词检索，或传 startLine/endLine 分段精读，无需重新调用原外部接口。`
     ].join('\n');
 
-    return { spillId, filePath, totalChars, totalLines, stubText };
+    const outcome: ToolSpillResult = { spillId, filePath, totalChars, totalLines, stubText };
+    this.dedupResults.set(cacheKey, outcome);
+    if (cleanDedupKey) {
+      this.dedupResults.set(`${toolName}:sha:${contentHash}`, outcome);
+    }
+    return outcome;
   }
 
   public list(): ToolSpillMeta[] {

@@ -189,9 +189,10 @@ export function pruneVerboseToolResults(
       return msg;
     }
     const toolName = String((msg as { toolName?: string }).toolName || 'tool');
+    const toolCallId = String((msg as { toolCallId?: string }).toolCallId || '').trim() || undefined;
     let stub: string;
     if (opts?.spillStore) {
-      stub = opts.spillStore.spill(toolName, text).stubText;
+      stub = opts.spillStore.spill(toolName, text, undefined, toolCallId).stubText;
     } else {
       const firstLines = text
         .split(/\r?\n/)
@@ -286,12 +287,12 @@ export async function applyHarnessContextTransform(
 
   // When instant arrival-time spilling (`extra.spillStore`) AND prefixCacheOptimization are active,
   // keep normal multi-step turns strictly append-only (don't mutate mid-history and bust KV cache!)
-  // and only trigger retrospective pruning when approaching compaction pressure (>= 65% threshold).
+  // and only trigger retrospective pruning under genuine near-compaction pressure (>= 90% threshold).
   const allowRetrospectivePrune =
     policy.toolPruneEnabled &&
     (!extra?.spillStore ||
       !policy.prefixCacheOptimization ||
-      approxPrePruneChars >= Math.round(preTriggerChars * 0.65));
+      approxPrePruneChars >= Math.round(preTriggerChars * 0.9));
 
   if (allowRetrospectivePrune) {
     const pruned = pruneVerboseToolResults(workingMessages, {

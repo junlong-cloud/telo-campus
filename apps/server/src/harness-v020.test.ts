@@ -18,6 +18,7 @@ import {
   buildStructuredSystemPrompt,
   checkToolExecutionPolicy,
   createAgentRun,
+  detectPhantomDeliveryClaim,
   EPHEMERAL_TURN_CONTEXT_MARKER,
   findBalancedCompactionSplit,
   finishAgentRun,
@@ -381,6 +382,68 @@ test('v0.20.1 — Instant Tool-Output Spill Store, Ephemeral Turn Context, Appen
     assert.ok(checkToolExecutionPolicy({ toolName: 'delete_all', exposedToolNames: exposed, mode: 'agent', writeTools: writes })?.block);
     assert.ok(checkToolExecutionPolicy({ toolName: 'write_project_file', exposedToolNames: exposed, mode: 'plan', writeTools: writes })?.block);
     assert.equal(checkToolExecutionPolicy({ toolName: 'write_project_file', exposedToolNames: exposed, mode: 'agent', writeTools: writes }), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.21.2 Harness live-run fixes: spill deduplication, hardened phantom-delivery guard, delivery-write grace & rework turns', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v0212-harness-'));
+  try {
+    // 1. Spill deduplication prevents O(N^2) duplicate spill files & keeps spillId byte-identical
+    const store = new SessionToolSpillStore(tmpDir, 'sess_dedup');
+    const huge = '政策依据条目正文\n'.repeat(600);
+    const first = store.spill('read_project_file', huge, undefined, 'tc_same_01');
+    const second = store.spill('read_project_file', huge, undefined, 'tc_same_01');
+    const thirdByContent = store.spill('read_project_file', huge);
+    assert.equal(first.spillId, 'spill_01');
+    assert.equal(second.spillId, 'spill_01', 'same toolCallId must reuse exact spill_01');
+    assert.equal(second.stubText, first.stubText, 'stubText must stay byte-identical for KV prefix cache');
+    assert.equal(thirdByContent.spillId, 'spill_01', 'identical content must also deduplicate');
+    assert.equal(store.list().length, 1, 'must write exactly 1 spill file to disk, never duplicates');
+
+    // 2. Hardened phantom-delivery guard catches forged system receipt, fake .md/.json saves, and coordinator roleplay
+    const forgedReceipt = detectPhantomDeliveryClaim({
+      bot: { roleType: 'coordinator' } as any,
+      replyContent: '第 3 批（C1–C2）两份附件已全部保存到项目目录。\n[系统回执·本轮实际已调用工具：delegate_to_bot(已完成)]',
+      toolEvents: [],
+      attachments: []
+    });
+    assert.ok(forgedReceipt?.includes('系统回执'), 'must block model-forged system tool receipts');
+
+    const fakeMdSave = detectPhantomDeliveryClaim({
+      bot: { roleType: 'specialist' } as any,
+      replyContent: '| C1-实训条件对标与完整问卷底稿.md | 23,925 B | ✅ 已保存（7 节）|',
+      toolEvents: [],
+      attachments: []
+    });
+    assert.ok(fakeMdSave?.includes('.md'), 'must block fake .md/.json save claims with 0 write tool calls');
+
+    const fakeCoordRoleplay = detectPhantomDeliveryClaim({
+      bot: { roleType: 'coordinator' } as any,
+      replyContent: '现在并行派发 C1 和 C2，两位助手都报告已写入文件，全部保存到项目目录。',
+      toolEvents: [],
+      attachments: []
+    });
+    assert.ok(fakeCoordRoleplay?.includes('delegate_to_bot'), 'must block coordinator delegation roleplay');
+
+    // 3. Delivery-write grace + remaining-turns warning + rework bonus turns
+    const guard = new HarnessGuard({ maxTurns: 12 });
+    guard.turnsUsed = 10;
+    const warn = guard.getRemainingTurnsWarning('read_project_file');
+    assert.ok(warn && warn.includes('仅剩 2 步'), 'must warn when <=3 turns remain on non-write tools');
+    assert.equal(guard.getRemainingTurnsWarning('write_project_file'), null, 'no redundant warning on write tools');
+
+    guard.turnsUsed = 12;
+    assert.ok(guard.checkBeforeTool('read_project_file')?.block, 'read tools must still be blocked at maxTurns');
+    assert.equal(guard.checkBeforeTool('write_project_file'), null, 'write_project_file gets delivery grace #1');
+    assert.equal(guard.checkBeforeTool('assemble_survey_report'), null, 'assemble_survey_report gets delivery grace #2');
+    assert.equal(guard.checkBeforeTool('export_office_document'), null, 'export_office_document gets delivery grace #3');
+    assert.ok(guard.checkBeforeTool('write_project_file')?.block, 'delivery grace is strictly capped at 3 calls');
+
+    guard.grantReworkGraceTurns(6);
+    assert.ok(guard.config.maxTurns >= 18, 'rework grace must expand maxTurns past turnsUsed');
+    assert.equal(guard.checkBeforeTool('read_project_file'), null, 'rework run is unblocked after grantReworkGraceTurns');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -155,6 +155,16 @@ def wrap_label(text, max_chars=9):
     return "\n".join(parts[:2]) if len(parts) <= 2 else parts[0] + "\n" + "".join(parts[1:])[: max_chars - 1] + "…"
 
 
+def safe_float(val, default=None):
+    if val is None or val == "":
+        return default
+    try:
+        num = float(val)
+        return default if (math.isnan(num) or math.isinf(num)) else num
+    except (TypeError, ValueError):
+        return default
+
+
 # ----------------------------------------------------------------------------
 # 1. diverging_bar (正负增速结构分化柱图)
 # ----------------------------------------------------------------------------
@@ -167,10 +177,10 @@ def render_diverging_bar(spec, out_path):
         draw_centered_text(d, W // 2, 108, spec["subtitle"], f_reg(26), PALETTE["slate"])
 
     items = spec.get("items") or spec.get("series") or []
-    vals = [float(it.get("value", 0)) for it in items] or [0.0]
+    vals = [v for v in (safe_float(it.get("value")) for it in items) if v is not None] or [0.0]
     unit = spec.get("unit", "%")
-    vmin = float(spec.get("yMin", min(0.0, min(vals) * 1.32)))
-    vmax = float(spec.get("yMax", max(1.0, max(vals) * 1.38)))
+    vmin = safe_float(spec.get("yMin"), min(0.0, min(vals) * 1.32))
+    vmax = safe_float(spec.get("yMax"), max(1.0, max(vals) * 1.38))
     ticks = spec.get("ticks")
     if not ticks:
         vmin, vmax, ticks = auto_ticks(vmin, vmax, 6)
@@ -194,15 +204,20 @@ def render_diverging_bar(spec, out_path):
     bar_w = min(220, int(slot_w * 0.46))
     y0 = y_of(0)
     for idx, it in enumerate(items):
-        val = float(it.get("value", 0))
-        col = resolve_color(it.get("color"), "coral" if val < 0 else COLOR_CYCLE[idx % len(COLOR_CYCLE)])
+        val = safe_float(it.get("value"))
         cx = int(L + slot_w * (idx + 0.5))
-        yv = y_of(val)
-        top, bot = (yv, y0) if val >= 0 else (y0, yv)
-        d.rounded_rectangle([(cx - bar_w // 2, top), (cx + bar_w // 2, bot)], radius=10, fill=col)
-        vtxt = it.get("valueLabel") or f"{val:+.2f}{unit}"
-        vt_y = top - 44 if val >= 0 else bot + 12
-        draw_centered_text(d, cx, vt_y, vtxt, f_bold(27), PALETTE["navy"] if val >= 0 else PALETTE["coral"], bg_fill=PALETTE["bg"])
+        if val is None:
+            d.rounded_rectangle([(cx - bar_w // 2, y0 - 44), (cx + bar_w // 2, y0)], radius=8, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=3)
+            vtxt = it.get("valueLabel") or "待核实"
+            draw_centered_text(d, cx, y0 - 82, vtxt, f_bold(24), PALETTE["amber_txt"], bg_fill=PALETTE["bg"])
+        else:
+            col = resolve_color(it.get("color"), "coral" if val < 0 else COLOR_CYCLE[idx % len(COLOR_CYCLE)])
+            yv = y_of(val)
+            top, bot = (yv, y0) if val >= 0 else (y0, yv)
+            d.rounded_rectangle([(cx - bar_w // 2, top), (cx + bar_w // 2, bot)], radius=10, fill=col)
+            vtxt = it.get("valueLabel") or f"{val:+.2f}{unit}"
+            vt_y = top - 44 if val >= 0 else bot + 12
+            draw_centered_text(d, cx, vt_y, vtxt, f_bold(27), PALETTE["navy"] if val >= 0 else PALETTE["coral"], bg_fill=PALETTE["bg"])
         draw_centered_text(d, cx, B + 22, wrap_label(it.get("label", ""), 10), f_reg(23), PALETTE["text"], line_gap=8)
 
     if spec.get("sourceLabel"):
@@ -228,8 +243,8 @@ def render_dual_panel_bar(spec, out_path):
         if panel.get("subtitle"):
             draw_centered_text(d, (x0 + x1) // 2, y0 + 68, panel["subtitle"], f_reg(23), PALETTE["teal"])
         items = panel.get("items") or []
-        vals = [float(it.get("value", 0)) for it in items] or [100.0]
-        ymax = float(panel.get("yMax", max(vals) * 1.2))
+        vals = [v for v in (safe_float(it.get("value")) for it in items) if v is not None] or [100.0]
+        ymax = safe_float(panel.get("yMax"), max(vals) * 1.2)
         ticks = panel.get("ticks")
         if not ticks:
             _, ymax, ticks = auto_ticks(0, ymax, 5)
@@ -248,13 +263,18 @@ def render_dual_panel_bar(spec, out_path):
         bw = min(140, int(sw * 0.48))
         prefix = panel.get("valuePrefix", "≥")
         for i, it in enumerate(items):
-            val = float(it.get("value", 0))
-            col = resolve_color(it.get("color"), COLOR_CYCLE[i % len(COLOR_CYCLE)])
+            val = safe_float(it.get("value"))
             cx = int(pL + sw * (i + 0.5))
-            top = yy(val)
-            d.rounded_rectangle([(cx - bw // 2, top), (cx + bw // 2, pB)], radius=8, fill=col)
-            vtxt = it.get("valueLabel") or f"{prefix}{int(val) if val == int(val) else val}"
-            draw_centered_text(d, cx, top - 40, vtxt, f_bold(25), PALETTE["navy"], bg_fill=PALETTE["panel"])
+            if val is None:
+                d.rounded_rectangle([(cx - bw // 2, pB - 48), (cx + bw // 2, pB)], radius=8, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=3)
+                vtxt = it.get("valueLabel") or "待核实"
+                draw_centered_text(d, cx, pB - 86, vtxt, f_bold(22), PALETTE["amber_txt"], bg_fill=PALETTE["panel"])
+            else:
+                col = resolve_color(it.get("color"), COLOR_CYCLE[i % len(COLOR_CYCLE)])
+                top = yy(val)
+                d.rounded_rectangle([(cx - bw // 2, top), (cx + bw // 2, pB)], radius=8, fill=col)
+                vtxt = it.get("valueLabel") or f"{prefix}{int(val) if val == int(val) else val}"
+                draw_centered_text(d, cx, top - 40, vtxt, f_bold(25), PALETTE["navy"], bg_fill=PALETTE["panel"])
             draw_centered_text(d, cx, pB + 18, wrap_label(it.get("label", ""), 8), f_reg(22), PALETTE["text"], line_gap=6)
 
     if spec.get("sourceLabel"):
@@ -279,8 +299,11 @@ def render_stacked_hours(spec, out_path):
     d.text((1130, 112), leg2, font=f_reg(24), fill=PALETTE["text"])
 
     bars = spec.get("items") or []
-    totals = [float(b.get("practice", 0)) + float(b.get("theory", 0)) for b in bars] or [3600.0]
-    ymax = float(spec.get("yMax", max(totals) * 1.18))
+    totals = [
+        (safe_float(b.get("practice"), 0.0) or 0.0) + (safe_float(b.get("theory"), 0.0) or 0.0)
+        for b in bars
+    ] or [3600.0]
+    ymax = safe_float(spec.get("yMax"), max(1.0, max(totals)) * 1.18)
     _, ymax, ticks = auto_ticks(0, ymax, 5)
     L, R, T, B = 220, W - 160, 200, H - 220
 
@@ -298,20 +321,29 @@ def render_stacked_hours(spec, out_path):
     sw = (R - L) / max(1, len(bars))
     bw = min(320, int(sw * 0.42))
     for i, b in enumerate(bars):
-        prac = float(b.get("practice", 0))
-        theo = float(b.get("theory", 0))
+        prac = safe_float(b.get("practice"), 0.0) or 0.0
+        theo = safe_float(b.get("theory"), 0.0) or 0.0
         tot = prac + theo
-        pct = b.get("practicePct", round(prac / max(1, tot) * 100))
+        pct = b.get("practicePct")
+        if pct is None:
+            pct = round(prac / max(1.0, tot) * 100, 1)
         cx = int(L + sw * (i + 0.5))
-        y_prac = yy(prac)
-        y_tot = yy(tot)
-        d.rectangle([(cx - bw // 2, y_prac), (cx + bw // 2, B)], fill=PALETTE["navy"])
-        d.rounded_rectangle([(cx - bw // 2, y_tot), (cx + bw // 2, y_prac)], radius=10, fill=PALETTE["light_blue"])
-        d.rectangle([(cx - bw // 2, y_prac - 12), (cx + bw // 2, y_prac)], fill=PALETTE["light_blue"])
-        draw_centered_text(d, cx, (y_prac + B) // 2 - 34, f"实践 ≥ {int(prac)} 学时\n（占比 ≥ {pct}%）", f_bold(27), (255, 255, 255), line_gap=8)
-        draw_centered_text(d, cx, (y_tot + y_prac) // 2 - 18, f"理论空间 {int(theo)} 学时", f_bold(26), PALETTE["navy"])
-        draw_centered_text(d, cx, y_tot - 46, f"总学时基准 {int(tot)} 学时", f_bold(29), PALETTE["navy"], bg_fill=PALETTE["bg"])
-        draw_centered_text(d, cx, B + 22, b.get("label", ""), f_bold(24), PALETTE["text"], line_gap=8)
+        if tot <= 0:
+            d.rounded_rectangle([(cx - bw // 2, B - 64), (cx + bw // 2, B)], radius=10, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=3)
+            draw_centered_text(d, cx, B - 106, b.get("valueLabel") or "待核实", f_bold(24), PALETTE["amber_txt"], bg_fill=PALETTE["bg"])
+        else:
+            y_prac = yy(prac)
+            y_tot = yy(tot)
+            d.rectangle([(cx - bw // 2, y_prac), (cx + bw // 2, B)], fill=PALETTE["navy"])
+            d.rounded_rectangle([(cx - bw // 2, y_tot), (cx + bw // 2, y_prac)], radius=10, fill=PALETTE["light_blue"])
+            if y_prac - y_tot > 12:
+                d.rectangle([(cx - bw // 2, y_prac - 12), (cx + bw // 2, y_prac)], fill=PALETTE["light_blue"])
+            if B - y_prac >= 72:
+                draw_centered_text(d, cx, (y_prac + B) // 2 - 34, f"实践 {int(prac)} 学时\n（占比 {pct}%）", f_bold(25), (255, 255, 255), line_gap=8)
+            if y_prac - y_tot >= 48:
+                draw_centered_text(d, cx, (y_tot + y_prac) // 2 - 18, f"理论 {int(theo)} 学时", f_bold(24), PALETTE["navy"])
+            draw_centered_text(d, cx, y_tot - 46, f"总计 {int(tot)} 学时", f_bold(27), PALETTE["navy"], bg_fill=PALETTE["bg"])
+        draw_centered_text(d, cx, B + 22, wrap_label(b.get("label", ""), 10), f_bold(23), PALETTE["text"], line_gap=8)
 
     if spec.get("sourceLabel"):
         d.text((L, H - 64), spec["sourceLabel"], font=f_reg(21), fill=PALETTE["slate"])
@@ -347,9 +379,9 @@ def render_horizontal_bars(spec, out_path):
             lx += tw + 96
         top_y += 50
 
-    vals = [float(it.get("value", 0)) for it in items] or [100.0]
+    vals = [v for v in (safe_float(it.get("value")) for it in items) if v is not None] or [100.0]
     unit = spec.get("unit", "%")
-    xmax = float(spec.get("xMax", 100.0 if unit == "%" else max(vals) * 1.25))
+    xmax = safe_float(spec.get("xMax"), 100.0 if unit == "%" else max(1.0, max(vals)) * 1.25)
     _, xmax, ticks = auto_ticks(0, xmax, 6)
     L, R, T, B = 640, W - 220, top_y + 10, H - 145
 
@@ -363,22 +395,29 @@ def render_horizontal_bars(spec, out_path):
     bh = min(56, int(rh * 0.58))
     prefix = spec.get("valuePrefix", "≥ " if is_threshold else "")
     for i, it in enumerate(items):
-        val = float(it.get("value", 0))
-        col = resolve_color(it.get("color"), COLOR_CYCLE[i % len(COLOR_CYCLE)])
+        val = safe_float(it.get("value"))
         cy = int(T + rh * (i + 0.5))
-        x_end = int(L + val / max(1e-6, xmax) * (R - L))
         lab = str(it.get("label", ""))
         tw, th = text_size(d, lab, f_reg(25))
         if tw > L - 90:
             lab = lab[:18] + "…"
             tw, th = text_size(d, lab, f_reg(25))
         d.text((L - 26 - tw, cy - th // 2), lab, font=f_reg(25), fill=PALETTE["text"])
-        d.rounded_rectangle([(L, cy - bh // 2), (max(L + 12, x_end), cy + bh // 2)], radius=8, fill=col)
-        cnt_part = f"（{it['count']}份）" if "count" in it and not is_threshold else ""
-        vtxt = it.get("valueLabel") or f"{prefix}{val:g}{unit}{cnt_part}"
-        vtw, vth = text_size(d, vtxt, f_bold(24))
-        d.rounded_rectangle([(x_end + 12, cy - vth // 2 - 4), (x_end + 26 + vtw, cy + vth // 2 + 4)], radius=6, fill=PALETTE["bg"])
-        d.text((x_end + 18, cy - vth // 2), vtxt, font=f_bold(24), fill=PALETTE["navy"])
+        if val is None:
+            vtxt = it.get("valueLabel") or "【待核实】"
+            box_r = min(R - 40, L + 520)
+            d.rounded_rectangle([(L, cy - bh // 2), (box_r, cy + bh // 2)], radius=8, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=3)
+            _, vth = text_size(d, vtxt, f_bold(23))
+            d.text((L + 20, cy - vth // 2), vtxt, font=f_bold(23), fill=PALETTE["amber_txt"])
+        else:
+            col = resolve_color(it.get("color"), COLOR_CYCLE[i % len(COLOR_CYCLE)])
+            x_end = int(L + val / max(1e-6, xmax) * (R - L))
+            d.rounded_rectangle([(L, cy - bh // 2), (max(L + 12, x_end), cy + bh // 2)], radius=8, fill=col)
+            cnt_part = f"（{it['count']}份）" if "count" in it and not is_threshold else ""
+            vtxt = it.get("valueLabel") or f"{prefix}{val:g}{unit}{cnt_part}"
+            vtw, vth = text_size(d, vtxt, f_bold(24))
+            d.rounded_rectangle([(x_end + 12, cy - vth // 2 - 4), (x_end + 26 + vtw, cy + vth // 2 + 4)], radius=6, fill=PALETTE["bg"])
+            d.text((x_end + 18, cy - vth // 2), vtxt, font=f_bold(24), fill=PALETTE["navy"])
 
     if spec.get("sourceLabel"):
         d.text((100, H - 64), spec["sourceLabel"], font=f_reg(21), fill=PALETTE["slate"])
@@ -397,9 +436,9 @@ def render_vertical_bar(spec, out_path):
         draw_centered_text(d, W // 2, 102, spec["subtitle"], f_reg(25), PALETTE["teal"])
 
     items = spec.get("items") or spec.get("series") or []
-    vals = [float(it.get("value", 0)) for it in items] or [100.0]
+    vals = [v for v in (safe_float(it.get("value")) for it in items) if v is not None] or [100.0]
     unit = spec.get("unit", "")
-    ymax = float(spec.get("yMax", max(vals) * 1.24))
+    ymax = safe_float(spec.get("yMax"), max(1.0, max(vals)) * 1.24)
     _, ymax, ticks = auto_ticks(0, ymax, 5)
     L, R, T, B = 200, W - 110, 185, H - 220
 
@@ -418,13 +457,18 @@ def render_vertical_bar(spec, out_path):
     sw = (R - L) / max(1, len(items))
     bw = min(190, int(sw * 0.48))
     for i, it in enumerate(items):
-        val = float(it.get("value", 0))
-        col = resolve_color(it.get("color"), COLOR_CYCLE[i % len(COLOR_CYCLE)])
+        val = safe_float(it.get("value"))
         cx = int(L + sw * (i + 0.5))
-        top = yy(val)
-        d.rounded_rectangle([(cx - bw // 2, top), (cx + bw // 2, B)], radius=10, fill=col)
-        vtxt = it.get("valueLabel") or f"{val:g}{unit}"
-        draw_centered_text(d, cx, top - 44, vtxt, f_bold(27), PALETTE["navy"], bg_fill=PALETTE["bg"])
+        if val is None:
+            d.rounded_rectangle([(cx - bw // 2, B - 64), (cx + bw // 2, B)], radius=10, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=3)
+            vtxt = it.get("valueLabel") or "待核实"
+            draw_centered_text(d, cx, B - 108, vtxt, f_bold(24), PALETTE["amber_txt"], bg_fill=PALETTE["bg"])
+        else:
+            col = resolve_color(it.get("color"), COLOR_CYCLE[i % len(COLOR_CYCLE)])
+            top = yy(val)
+            d.rounded_rectangle([(cx - bw // 2, top), (cx + bw // 2, B)], radius=10, fill=col)
+            vtxt = it.get("valueLabel") or f"{val:g}{unit}"
+            draw_centered_text(d, cx, top - 44, vtxt, f_bold(27), PALETTE["navy"], bg_fill=PALETTE["bg"])
         draw_centered_text(d, cx, B + 22, wrap_label(it.get("label", ""), 8), f_reg(23), PALETTE["text"], line_gap=8)
 
     if spec.get("sourceLabel"):
@@ -468,13 +512,18 @@ def render_cluster_dashboard(spec, out_path):
     label_x = bx0 + bw + 22
     by = ly0 + 108
     for idx, b in enumerate(bars[:5]):
-        pct = max(0.0, min(100.0, float(b.get("pct", 0))))
+        pct_raw = safe_float(b.get("pct"))
+        pct = max(0.0, min(100.0, pct_raw if pct_raw is not None else 0.0))
         col = resolve_color(b.get("color"), COLOR_CYCLE[idx % len(COLOR_CYCLE)])
         d.text((lx0 + 34, by + 15), str(b.get("label", "")), font=f_bold(25), fill=PALETTE["text"])
         d.rounded_rectangle([bx0, by + 10, bx0 + bw, by + 56], radius=10, fill=(238, 243, 249))
-        fill_w = max(20, int(bw * (pct / 100.0)))
-        d.rounded_rectangle([bx0, by + 10, bx0 + fill_w, by + 56], radius=10, fill=col)
-        d.text((label_x, by + 18), str(b.get("valueLabel", f"{pct:g}%")), font=f_bold(23), fill=col)
+        if pct_raw is None:
+            d.rounded_rectangle([bx0, by + 10, bx0 + 110, by + 56], radius=10, fill=PALETTE["amber_bg"], outline=PALETTE["gold"], width=2)
+            d.text((label_x, by + 18), str(b.get("valueLabel") or "待核实"), font=f_bold(23), fill=PALETTE["amber_txt"])
+        else:
+            fill_w = max(20, int(bw * (pct / 100.0)))
+            d.rounded_rectangle([bx0, by + 10, bx0 + fill_w, by + 56], radius=10, fill=col)
+            d.text((label_x, by + 18), str(b.get("valueLabel", f"{pct:g}%")), font=f_bold(23), fill=col)
         by += 108
 
     # Right: regional cluster cards
@@ -518,9 +567,9 @@ def render_enrollment_supply(spec, out_path):
     y_top = 220
     row_h = 114
 
-    numeric_vals = [float(r["value"]) for r in rows if r.get("value") is not None] or [100.0]
+    numeric_vals = [v for v in (safe_float(r.get("value")) for r in rows) if v is not None] or [100.0]
     unit = spec.get("unit", "人")
-    max_val = float(spec.get("xMax", max(100.0, max(numeric_vals) * 1.15)))
+    max_val = safe_float(spec.get("xMax"), max(100.0, max(numeric_vals) * 1.15))
     _, max_val, ticks = auto_ticks(0, max_val, 6)
 
     for tick in ticks:
@@ -719,24 +768,28 @@ def main():
         sys.exit(1)
 
     rendered = []
+    errors = []
     for idx, spec in enumerate(charts):
         if not isinstance(spec, dict):
             continue
-        ctype = str(spec.get("chartType", "bar")).strip().lower()
+        ctype = str(spec.get("chartType") or spec.get("type") or "bar").strip().lower()
         fn = DISPATCH.get(ctype)
         if not fn:
-            sys.stderr.write(f"UNSUPPORTED_CHART_TYPE: {ctype}\n")
+            errors.append(f"UNSUPPORTED_CHART_TYPE: {ctype}")
             continue
-        fname = str(spec.get("fileName") or f"{spec.get('id') or f'chart_{idx+1}'}.png").strip()
+        fname = str(spec.get("fileName") or spec.get("filename") or f"{spec.get('id') or f'chart_{idx+1}'}.png").strip()
         if not fname.lower().endswith(".png"):
             fname += ".png"
         # Prevent path traversal
         safe_name = os.path.basename(fname)
         out_path = os.path.join(out_dir, safe_name)
-        fn(spec, out_path)
-        rendered.append({"fileName": safe_name, "chartType": ctype, "sizeBytes": os.path.getsize(out_path)})
+        try:
+            fn(spec, out_path)
+            rendered.append({"fileName": safe_name, "chartType": ctype, "sizeBytes": os.path.getsize(out_path)})
+        except Exception as exc:
+            errors.append(f"{safe_name}: {exc}")
 
-    print(json.dumps({"ok": True, "rendered": rendered, "fontUsed": FONT_REG_PATH or "default"}, ensure_ascii=False))
+    print(json.dumps({"ok": len(rendered) > 0, "rendered": rendered, "errors": errors, "fontUsed": FONT_REG_PATH or "default"}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

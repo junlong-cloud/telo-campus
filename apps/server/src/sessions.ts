@@ -278,15 +278,20 @@ export function createSessionsRouter(
 
   router.get('/sessions', (req: AuthedRequest, res) => {
     const user = req.authUser!;
-    const rows = appDb.db
-      .prepare(
-        `SELECT s.*, p.name AS project_name
+    const includeChannelTraces = String(req.query.includeChannelTraces || '') === '1';
+    const sql = includeChannelTraces
+      ? `SELECT s.*, p.name AS project_name
          FROM chat_sessions s
          LEFT JOIN projects p ON p.id = s.project_id
          WHERE s.tenant_id = ? AND s.user_id = ?
          ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC`
-      )
-      .all(user.tenantId, user.id) as unknown as SessionRow[];
+      : `SELECT s.*, p.name AS project_name
+         FROM chat_sessions s
+         LEFT JOIN projects p ON p.id = s.project_id
+         WHERE s.tenant_id = ? AND s.user_id = ?
+           AND s.title NOT LIKE '[任务 · %'
+         ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC`;
+    const rows = appDb.db.prepare(sql).all(user.tenantId, user.id) as unknown as SessionRow[];
     res.json({ sessions: rows.map(mapSession) });
   });
 

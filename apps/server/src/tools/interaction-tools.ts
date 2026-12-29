@@ -588,13 +588,23 @@ export const interactionToolsModule: WorkspaceToolModule = {
             const targetThinking: ThinkingLevel =
               target.thinkingLevel && target.thinkingLevel !== 'default' ? target.thinkingLevel : fallbackThinking;
 
-            // Resolve or ensure the visible target channel (either the requested expert group or the specialist's DM)
+            // Resolve or ensure the visible target channel:
+            // 1) Explicit channelId param if provided;
+            // 2) If invoked from inside a GROUP chat (e.g. 职业本科专业调研与人培编审团), keep delegation
+            //    strictly scoped inside that parent group — NEVER spawn 5 uninvited specialist DM channels
+            //    into the left sidebar!
+            // 3) Otherwise (e.g. from Telo Bot 1-on-1 DM), use or ensure the specialist's DM channel.
             let targetChannelId = '';
             let targetChannelName = target.name;
             let targetChannelKind: 'dm' | 'group' = 'dm';
             let targetGroupSummary = '';
             const requestedChannelId = String(params.channelId || '').trim();
-            if (requestedChannelId) {
+            const parentGroupMatch =
+              !requestedChannelId && sourceType === 'channel'
+                ? /^chn:([^:]+):/.exec(sessionId)
+                : null;
+            const lookupChannelId = requestedChannelId || (parentGroupMatch ? parentGroupMatch[1] : '');
+            if (lookupChannelId) {
               const chRow = appDb.db
                 .prepare(
                   `SELECT id, kind, name, member_bot_ids_json, project_id, group_summary
@@ -602,7 +612,7 @@ export const interactionToolsModule: WorkspaceToolModule = {
                    WHERE id = ? AND tenant_id = ? AND user_id = ?
                    LIMIT 1`
                 )
-                .get(requestedChannelId, user.tenantId, user.id) as
+                .get(lookupChannelId, user.tenantId, user.id) as
                 | {
                     id: string;
                     kind: string;
@@ -612,7 +622,8 @@ export const interactionToolsModule: WorkspaceToolModule = {
                     group_summary: string;
                   }
                 | undefined;
-              if (chRow) {
+              // Only inherit parent channel automatically when the parent is a GROUP channel
+              if (chRow && (Boolean(requestedChannelId) || chRow.kind === 'group')) {
                 targetChannelId = chRow.id;
                 targetChannelName = chRow.name;
                 targetChannelKind = chRow.kind === 'group' ? 'group' : 'dm';

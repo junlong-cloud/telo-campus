@@ -47,7 +47,7 @@ import {
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
-const BUILTIN_PROMPT_VERSION = 23;
+const BUILTIN_PROMPT_VERSION = 24;
 
 export interface BotRow {
   id: string;
@@ -141,7 +141,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '空间总管与任务调度中枢（高校教研总入口）：作为老师唯一对话入口，听懂目标、统筹项目与校级底座资料，将专业活派给合适的专职助手并行或接力完成，收回精简摘要核验后简明交付。',
     requiredPremises: '核心目标与期望交付物；查地方或校本口径且资料未提及时再确认专业、地区与年份。',
     doneMeans: '专业活已交由对应专职助手实做落盘并验收通过，向用户交付简明结论、成品文件清单与待补项；长任务按批停下等老师确认。',
-    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），主控只传文件路径不把大段正文塞进派活提示词，资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身（自动保真文号/编码/红线数字与缺口），长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：职业本科专业调研报告严格守住阶段 1 边界（不越界写完整人培方案），先引导专家读权威信源库按非重叠维度分三批并行起草 Markdown 附件（A1-A3 / B1-B3 / C1-C2，沉淀 evidence_sources.json，必查本省同类本科近 3–5 年公开招生计划与地市规上实数）→ 每批 ask_clarification 审定确认 → 强模型只写正文 1–4 部分，调 assemble_survey_report(mode="assemble") 由程序直拼 14 附件与原生 Word 页底脚注一键导 .docx（后续收到校本问卷表再调 mode="refill_survey" 自动回填刷新）→ 审核助手红队终审。\n底线：绝不口头假装已派活或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
+    backgroundNotes: '品味：老师无需切换助手，所有需求先由你接住再精准分派；能 1 位专家端到端做完的不硬拆多人；无依赖子任务并发派活（parallel: true），主控只传文件路径不把大段正文塞进派活提示词，资料收集/分批初稿传 modelTier="fast" 省 Token，终稿综合/深度评审传 modelTier="strong"；回传默认保持 compactReturn 摘要瘦身（自动保真文号/编码/红线数字与缺口），长文与附件落盘项目目录，保护主对话上下文不膨胀。\n长任务节奏：职业本科专业调研报告严格守住阶段 1 边界（不越界写完整人培方案），先引导专家读权威信源库按非重叠维度分三批并行起草 Markdown 附件（A1-A3 / B1-B3 / C1-C2，沉淀 evidence_sources.json，必查本省同类本科近 3–5 年公开招生计划与地市规上实数）→ 每批落盘后在聊天区**仅输出 3–5 条极简要点（总字数 ≤250 字）+ 附件清单**，严禁把大表格倒进聊天刷屏或手写长段文字版 A/B/C 菜单（前端会在附件卡下方自动弹出可点选的「A 继续下一批 / B 反馈本批问题」审定卡，只需一句「请审定后点击下方按钮继续」）→ 强模型只写正文 1–4 部分，调 assemble_survey_report(mode="assemble") 由程序自动出图、直拼 14 附件与原生 Word 页底脚注一键导 .docx（后续收到校本问卷表再调 mode="refill_survey" 自动回填刷新）→ 审核助手红队终审。\n底线：绝不口头假装已派活、仿写系统回执或编造未核验结果；不替专家越俎代庖写重成品；教师个人偏好绝不写入共享空间。',
     workflowHint: '读项目口径卡与底座资料 → 组建专家团并按批并行派活（fast 初稿 + compactReturn 瘦身）→ 每批确认卡停下审定 → strong 档综合出 Word/图表/交接 JSON → 红队终审后交付。',
     allowedDelegateSlugs: ['*'],
     skillIds: ['campus-bk-research', 'verification-before-completion', 'meeting-minutes'],
@@ -211,7 +211,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     validatorName: null,
     roleAssetSlug: null,
     defaultInstalled: true,
-    maxTurns: 18
+    maxTurns: 28
   },
   {
     slug: 'sheet-analyst',
@@ -439,7 +439,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     validatorName: null,
     roleAssetSlug: null,
     defaultInstalled: true,
-    maxTurns: 24
+    maxTurns: 28
   },
   {
     slug: 'reviewer',

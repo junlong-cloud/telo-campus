@@ -2091,7 +2091,7 @@ export class PiRuntimeManager {
                 : '';
               const combinedText = `${existingText}\n\n【Harness 自动质检回执 · ${statusNote}】\n${valRes.output.slice(0, 600)}`;
               if (tenantHarnessPolicy.toolPruneEnabled && shouldSpillToolOutput(toolCall.name, combinedText)) {
-                const spilled = spillStore.spill(toolCall.name, combinedText);
+                const spilled = spillStore.spill(toolCall.name, combinedText, undefined, toolCall.id);
                 guard.toolPrunedCount += 1;
                 guard.toolPrunedSavedChars += Math.max(0, combinedText.length - spilled.stubText.length);
                 guard.recordEvent('tool_output_spilled');
@@ -2105,20 +2105,30 @@ export class PiRuntimeManager {
         }
         // v0.20.1: Instant arrival-time spill-to-disk for oversized tool outputs
         // Keeps message history append-only (preserving KV prefix cache) with zero data loss
+        const turnWarn = !isError ? guard.getRemainingTurnsWarning(toolCall.name) : null;
         if (!isError && tenantHarnessPolicy.toolPruneEnabled && Array.isArray(result.content)) {
           const rawText = result.content
             .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
             .map((c) => c.text)
             .join('\n');
           if (shouldSpillToolOutput(toolCall.name, rawText)) {
-            const spilled = spillStore.spill(toolCall.name, rawText);
+            const spilled = spillStore.spill(toolCall.name, rawText, undefined, toolCall.id);
             guard.toolPrunedCount += 1;
             guard.toolPrunedSavedChars += Math.max(0, rawText.length - spilled.stubText.length);
             guard.recordEvent('tool_output_spilled');
             return {
-              content: [{ type: 'text', text: spilled.stubText }]
+              content: [{ type: 'text', text: turnWarn ? `${spilled.stubText}${turnWarn}` : spilled.stubText }]
             };
           }
+          if (turnWarn) {
+            return {
+              content: [...result.content, { type: 'text', text: turnWarn }]
+            };
+          }
+        } else if (turnWarn && Array.isArray(result.content)) {
+          return {
+            content: [...result.content, { type: 'text', text: turnWarn }]
+          };
         }
         return undefined;
       }
@@ -2364,6 +2374,7 @@ export class PiRuntimeManager {
         });
         if (reworkPlan?.reworkPrompt) {
           warmReworkCount += 1;
+          guard.grantReworkGraceTurns(6);
           guard.recordEvent(reworkPlan.eventTag || 'auto_rework');
           const previousContent = fullContent;
           fullContent = '';
@@ -2385,6 +2396,7 @@ export class PiRuntimeManager {
           attachments
         });
         if (phantomReason) {
+          guard.grantReworkGraceTurns(6);
           guard.recordEvent('anti_phantom_retry');
           fullContent = '';
           needsParagraphBreakBeforeText = false;
@@ -2392,6 +2404,11 @@ export class PiRuntimeManager {
           await agent.prompt(`[系统硬校验拦截] ${phantomReason}`);
         }
       }
+
+      // Strip any model-mimicked "[系统回执·本轮实际已调用工具：...]" tail so it never leaks into saved history
+      fullContent = fullContent
+        .replace(/\n?\[系统回执[·・:：]\s*本轮实际已调用工具[：:][^\]]*\]/g, '')
+        .trimEnd();
 
       // Deterministic safety net: capture explicit user standing corrections ("下次…/以后…/记住…")
       // into this Bot's persistent notes even if a low-cost model forgot to call save_bot_note.

@@ -432,6 +432,15 @@ export const PHASE_BOUNDARY_LABELS: Record<string, string> = {
   run_project_script: '脚本核算完成'
 };
 
+const FINAL_DELIVERY_WRITE_TOOLS = new Set([
+  'write_project_file',
+  'edit_project_file',
+  'assemble_survey_report',
+  'export_office_document',
+  'create_pptx_deck',
+  'edit_pptx_deck'
+]);
+
 export class HarnessGuard {
   public readonly config: HarnessBudgetConfig;
   public turnsUsed = 0;
@@ -449,6 +458,7 @@ export class HarnessGuard {
   public readonly harnessEvents: string[] = [];
   private phaseAnchorMs = this.startedAtMs;
   private consecutiveErrorsByTool = new Map<string, number>();
+  private deliveryGraceUsed = 0;
   private pausedMs = 0;
   private pauseDepth = 0;
   private pauseStartedAtMs: number | null = null;
@@ -546,6 +556,24 @@ export class HarnessGuard {
     }
   }
 
+  public grantReworkGraceTurns(extraTurns = 6): void {
+    if (extraTurns <= 0) return;
+    this.config.maxTurns = Math.min(54, Math.max(this.config.maxTurns, this.turnsUsed + extraTurns));
+    this.highWatermarkNotified = false;
+    this.deliveryGraceUsed = 0;
+    this.recordEvent('rework_grace_turns');
+  }
+
+  public getRemainingTurnsWarning(toolName: string): string | null {
+    if (this.config.maxTurns < 8) return null;
+    if (FINAL_DELIVERY_WRITE_TOOLS.has(toolName)) return null;
+    const remaining = this.config.maxTurns - this.turnsUsed;
+    if (remaining >= 1 && remaining <= 3) {
+      return `\n[Harness 步数预警：当前仅剩 ${remaining} 步工具额度，请立刻停止继续读文件或检索，马上调用 write_project_file / assemble_survey_report 将已有成果落盘！]`;
+    }
+    return null;
+  }
+
   public checkBeforeTool(toolName: string): { block: true; reason: string } | null {
     const elapsed = this.getElapsedActiveMs();
     if (elapsed > this.config.timeoutMs) {
@@ -556,6 +584,11 @@ export class HarnessGuard {
       };
     }
     if (this.turnsUsed >= this.config.maxTurns) {
+      if (this.config.maxTurns >= 6 && FINAL_DELIVERY_WRITE_TOOLS.has(toolName) && this.deliveryGraceUsed < 3) {
+        this.deliveryGraceUsed += 1;
+        this.recordEvent('delivery_write_grace');
+        return null;
+      }
       this.recordEvent('max_turns_guard_triggered');
       return {
         block: true,
@@ -905,10 +938,14 @@ export function detectPhantomDeliveryClaim(opts: {
       ].includes(t.toolName)
   );
 
+  if (/\[系统回执[·・:：]\s*本轮实际已调用工具/.test(text)) {
+    return '你刚才在正文里仿写了系统自动生成的 `[系统回执·本轮实际已调用工具：...]`，但本轮实际并未执行相应工具调用！严禁伪造工具回执或扮演执行结果。请立刻真实调用对应工具完成任务后再回复。';
+  }
+
   if (
     opts.bot?.roleType === 'coordinator' &&
     !calledDelegate &&
-    /(?:已派|已委派|交回了|收到产物|已逐页核验|演示助手交回|教研专家交回|文档助手交回|财务交回|法务交回|标书助手交回|科研专家交回|审核助手交回|表格助手交回|成长导师交回)/.test(
+    /(?:已派|已委派|并行派发|派出.{0,8}助手|两位助手都报告|三位助手都报告|交回了|收到产物|已逐页核验|演示助手交回|教研专家交回|文档助手交回|财务交回|法务交回|标书助手交回|科研专家交回|审核助手交回|表格助手交回|成长导师交回|已全部保存到项目目录|已全部写入项目目录|list_project_files\s*实测)/.test(
       text
     )
   ) {
@@ -919,9 +956,14 @@ export function detectPhantomDeliveryClaim(opts: {
     !calledFileWrite &&
     !calledDelegate &&
     opts.attachments.length === 0 &&
-    /(?:已生成|已导出|已落盘|已交付|交回了)[^\n。]{0,36}\.(?:pptx|docx|xlsx)\b/i.test(text)
+    (/(?:已生成|已导出|已落盘|已交付|已保存|已写入|已追加|已更新|全部保存|全部写入|交回了)[^\n。]{0,48}\.(?:pptx|docx|xlsx|md|markdown|json|csv|png|jpg|html|pdf)\b/i.test(
+      text
+    ) ||
+      /\.(?:pptx|docx|xlsx|md|markdown|json|csv|png|jpg|html|pdf)\b[^\n]{0,48}(?:✅\s*(?:已保存|已写入|已落盘|已追加|已导出|已生成)|已保存到项目目录|已写入项目目录|已真实落盘)/i.test(
+        text
+      ))
   ) {
-    return '你刚才在文字中声称已生成或导出了 .pptx/.docx/.xlsx 文件，但本轮实际并未调用任何文件导出或委派工具，项目目录中没有任何新产物！请立刻调用对应工具真实生成并落盘文件后再回复。';
+    return '你刚才在文字中声称已保存、写入或导出了项目文件（.md/.json/.docx/.xlsx/.pptx/.png 等），但本轮实际并未调用任何文件写入、导出或委派工具，项目目录中没有任何新产物！请立刻调用对应工具真实生成并落盘文件后再回复。';
   }
 
   return null;

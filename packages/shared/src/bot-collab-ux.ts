@@ -197,7 +197,7 @@ const PHASE_STAGE_CUE_RE =
   /第\s*([一二三四五六1-6])\s*(批|阶段)|(?:Batch|阶段)\s*([1-6])|(?:attachments\/)?([A-C])[1-9][-—_]/i;
 
 const WAITING_REVIEW_CUE_RE =
-  /待审定|待确认|请(?:老师|您|先)?(?:审定|审阅|确认|核定|拍板)|审阅确认|审定后|确认无误|确认后(?:再|即|我将|即可|便)?(?:继续|启动|进入|推进|综合|汇总|导出|生成)|如需微调|如需修改|继续下一批|启动下一批|推进下一批|进入下一批|进入下一阶段|下一批(?:调研|附件)?|等你确认|拍板后再/;
+  /待审定|待确认|请(?:老师|您|你|先)?(?:审定|审阅|确认|核定|拍板|决定|定夺|选择)|审阅确认|审定后|确认无误|确认后(?:再|即|我将|即可|便)?(?:继续|启动|进入|推进|综合|汇总|导出|生成)|如需微调|如需修改|继续下一批|启动下一批|推进下一批|进入下一批|进入下一阶段|下一批(?:调研|附件)?|等你确认|拍板后再|确认卡|审定卡/;
 
 const FILE_ONLY_BULLET_RE = /^(?:attachments\/)?[\u4e00-\u9fa5A-Za-z0-9._-]+\.(?:md|docx|xlsx|pptx|pdf|json|csv)\s*$/i;
 
@@ -217,14 +217,17 @@ export function detectPhasedReview(opts: {
   const hasWaitingCue = WAITING_REVIEW_CUE_RE.test(content);
   const stageMatch = PHASE_STAGE_CUE_RE.exec(content);
 
-  // Require clear waiting-review signal AND either staged batch context or deliverable files
-  if (!hasWaitingCue) return null;
-  if (!stageMatch && deliverables.length === 0) return null;
-
-  // Avoid false positive if there are no files AND no explicit batch/stage numbering
   const fileNameBatchMatch = deliverables
     .map((f) => /^(?:attachments\/)?([A-C])[1-9][-—_]/i.exec(f.name))
     .find(Boolean);
+  const hasFinalDocx = deliverables.some((f) => /\.docx$/i.test(f.name) || (f.ext || '').toLowerCase() === 'docx');
+  const isBlockedFailure = /未落盘|核查未通过|进度受阻/.test(content) && !fileNameBatchMatch;
+
+  // Trigger when explicit review cue is present OR when genuine batch attachment files (A1-A3 / B1-B3 / C1-C2)
+  // landed cleanly before final Word export (so teacher always gets the 1-click A/B review card).
+  if (isBlockedFailure) return null;
+  if (!hasWaitingCue && !(fileNameBatchMatch && !hasFinalDocx)) return null;
+  if (!stageMatch && deliverables.length === 0) return null;
 
   let batchNumber: number | null = null;
   let stageUnit: '批' | '阶段' = '批';

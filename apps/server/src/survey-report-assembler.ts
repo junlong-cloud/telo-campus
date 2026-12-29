@@ -270,6 +270,77 @@ function extractFirstMarkdownTableBlock(md: string, keywordPattern?: RegExp): st
   return chosen.caption ? `${chosen.caption}\n\n${chosen.table}` : chosen.table;
 }
 
+function extractAppendix8ThreeTierTable(md: string): string | null {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const blocks: Array<{ caption: string; table: string; heading: string; score: number }> = [];
+  let currentHeading = '';
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      currentHeading = trimmed;
+      continue;
+    }
+    if (trimmed.includes('|') && i + 1 < lines.length && /^\|?\s*:?-{1,}:?\s*\|/.test(lines[i + 1]!.trim())) {
+      const prevLine = i > 0 ? lines[i - 1]!.trim() : '';
+      const prev2Line = i > 1 && !prevLine ? lines[i - 2]!.trim() : '';
+      const caption = /^表\s*\S+/.test(prevLine) ? prevLine : /^表\s*\S+/.test(prev2Line) ? prev2Line : '';
+      const tblLines = [lines[i]!, lines[i + 1]!];
+      let j = i + 2;
+      while (j < lines.length && lines[j]!.trim().includes('|')) {
+        tblLines.push(lines[j]!);
+        j++;
+      }
+      const table = tblLines.join('\n');
+      const headerRow = tblLines[0] || '';
+      const combined = `${currentHeading}\n${caption}\n${table}`;
+      const tierHits = ['高职专科', '职业本科', '应用型本科', '普通本科'].filter((kw) =>
+        combined.includes(kw)
+      ).length;
+      const isFiveDimMatrix =
+        /典型工作任务/.test(headerRow) && /职业能力|核心能力/.test(headerRow) && tierHits < 2;
+      let score = tierHits * 10;
+      if (/附件\s*8|三类层次|三维对比|层次对照|错位定位/.test(`${currentHeading} ${caption}`)) score += 25;
+      if (/高职专科/.test(headerRow) && /应用型本科|普通本科/.test(headerRow)) score += 30;
+      if (isFiveDimMatrix) score -= 40;
+      blocks.push({ caption, table, heading: currentHeading, score });
+      i = j - 1;
+    }
+  }
+  if (blocks.length === 0) return null;
+  blocks.sort((a, b) => b.score - a.score);
+  const chosen = blocks[0]!;
+  if (chosen.score <= 0) return null;
+  return chosen.caption ? `${chosen.caption}\n\n${chosen.table}` : chosen.table;
+}
+
+export function reconcileMarkdownChartReferences(markdown: string, availablePngFiles: string[]): string {
+  if (!markdown || availablePngFiles.length === 0) return markdown;
+  const availableSet = new Set(availablePngFiles.map((f) => f.trim()));
+  const byChartIndex = new Map<string, string>();
+  for (const fn of availablePngFiles) {
+    const clean = fn.trim();
+    const m = /^(chart_(\d+))(?:_[^.]+)?\.png$/i.exec(clean);
+    if (m && m[2]) {
+      // Prefer exact match if both exist, else store rendered filename by index
+      if (!byChartIndex.has(m[2])) {
+        byChartIndex.set(m[2], clean);
+      }
+    }
+  }
+  return markdown.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, alt, targetRaw) => {
+    const cleanTarget = String(targetRaw || '').trim();
+    if (availableSet.has(cleanTarget)) return full;
+    const base = path.basename(cleanTarget);
+    if (availableSet.has(base)) return `![${alt}](${base})`;
+    const idxMatch = /^chart_(\d+)(?:_[^.]+)?\.png$/i.exec(base);
+    if (idxMatch && idxMatch[1]) {
+      const mapped = byChartIndex.get(idxMatch[1]);
+      if (mapped) return `![${alt}](${mapped})`;
+    }
+    return full;
+  });
+}
+
 function findBatchFileContent(files: Record<string, string>, pattern: RegExp): string | null {
   for (const [name, content] of Object.entries(files)) {
     if (pattern.test(name) && content && content.trim()) {
@@ -606,9 +677,11 @@ function resolveAppendixSection(
       if (tbl) return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 8) {
-    const c2 = findBatchFileContent(attachmentFiles, /^C2[-_]|能力项|课程建议/i);
+    const c2 = findBatchFileContent(attachmentFiles, /^C2[-_]|能力项|课程建议|五维转化/i);
     if (c2) {
-      const tbl = extractFirstMarkdownTableBlock(c2, /三维|高职专科|职业本科|应用型本科/);
+      const tbl =
+        extractAppendix8ThreeTierTable(c2) ||
+        extractFirstMarkdownTableBlock(c2, /三维对比|高职专科.*应用型本科|三类层次/);
       if (tbl) {
         const md = ensureAppendix8CourseRow(`## 附件 8：${APPENDIX_TITLES[8]}\n\n${tbl}`, meta);
         return { markdown: md, fromTemplate: false };

@@ -732,10 +732,11 @@ async function main() {
     assert.equal(chatXssCheck.xssFired, null, 'Chat XSS payload must never execute');
     pass('C1 RichMarkdown GFM rendering & XSS sanitization', 'table rendered, 0 <script>/onerror/javascript:');
 
-    // Verify PhasedReviewCard "我要微调本批" prefills composer
-    await page.locator('[data-testid="phased-review-card"] button:has-text("我要微调本批")').click();
+    // Verify PhasedReviewCard A/B buttons appear and clicking B ("B. 反馈...") prefills composer
+    await page.waitForSelector('[data-testid="phased-review-card"] button:has-text("A. 确认")', { timeout: 10000 });
+    await page.locator('[data-testid="phased-review-card"] button:has-text("B. 反馈")').click();
     const prefilledVal = await page.locator('textarea').first().inputValue();
-    assert.ok(prefilledVal.includes('微调'), `Clicking 我要微调本批 must prefill composer, got: ${prefilledVal}`);
+    assert.ok(prefilledVal.includes('微调'), `Clicking B. 反馈 must prefill composer, got: ${prefilledVal}`);
 
     // Verify PreferenceLearningBar appears and "记住" persists cleanly
     await page.waitForSelector('[data-testid="preference-learning-bar"]', { timeout: 10000 });
