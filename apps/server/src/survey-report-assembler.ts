@@ -412,9 +412,23 @@ export function stripInternalVerificationColumns(md: string): string {
         return t.split('|').map((c) => c.trim());
       };
       const hdrs = splitCells(tblLines[0]!);
-      const lastHdr = hdrs[hdrs.length - 1] || '';
+      const lastHdr = (hdrs[hdrs.length - 1] || '').replace(/\*\*/g, '').trim();
+      const dataCellsInLastCol = tblLines
+        .slice(2)
+        .map((tl) => splitCells(tl)[hdrs.length - 1] || '')
+        .filter(Boolean);
+      const internalSourceCellCount = dataCellsInLastCol.filter((c) =>
+        /^(?:〔S[^〕]+〕|S-[ABC]\d-\d+|S\d+|A[1-3]\s*表|B[1-3]\s*表|C[1-2]\s*表|本附件表|试算|【待核实】|[\s、，,;；（）()二手的原件待复核已核实算]+)+$/.test(
+          c
+        ) || /(?:〔S[^〕]+〕|S-[ABC]\d-\d+|A[1-3]\s*表\s*\d+)/.test(c)
+      ).length;
+      const isInternalSourceOnlyCol =
+        hdrs.length >= 4 &&
+        /^(?:来源|信源|数据来源|依据来源)$/.test(lastHdr) &&
+        (dataCellsInLastCol.length === 0 || internalSourceCellCount / dataCellsInLastCol.length >= 0.5);
       const dropLast =
-        hdrs.length >= 4 && /^(?:核验状态|核查情况[:：]?|状态)$/.test(lastHdr.replace(/\*\*/g, '').trim());
+        (hdrs.length >= 4 && /^(?:核验状态|核实状态|核查情况[:：]?|状态)$/.test(lastHdr)) ||
+        isInternalSourceOnlyCol;
       const cleanedTbl = tblLines.map((tl, rowIdx) => {
         let cells = splitCells(tl);
         if (dropLast && cells.length >= hdrs.length) {
@@ -431,6 +445,11 @@ export function stripInternalVerificationColumns(md: string): string {
               .replace(/[，,、\s]*待点验/g, '')
               .replace(/（沿用\s*[ABC][1-3][^）]*）/g, '')
               .replace(/（[ABC][1-3]\s*[一二三四五六七八九十（()）0-9\s]+）/g, '')
+              .replace(/（见\s*[ABC][1-3][^）]*）/g, '')
+              .replace(/〔S(?:-[A-Za-z0-9-]+|\d+)〕/g, '')
+              .replace(/(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
+              .replace(/[、，,\s]*(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(?:表\s*\d+[-—]\d+|第\s*[\d.一二三四五六七八九十]+\s*节)/g, '')
+              .replace(/（\s*）/g, '')
               .replace(/二手源[，,]?\s*(?:\*\*)?原件待复核(?:\*\*)?/g, '公开媒体报道')
               .replace(/[✅⚠️⛔]\s*/g, '')
               .trim()
@@ -454,8 +473,11 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
   const cleaned = md
     // Strip redundant Markdown blockquote data-source callouts (> 数据来源：...) that render as boxes under charts
     .replace(/^\s*>\s*(?:数据来源|来源|注[:：]\s*数据来源)[:：][^\n]*$/gm, '')
-    // Strip internal draft metadata header lines from batch attachments (专业/学校/检索日期/配套证据账本/证据规则)
-    .replace(/^\s*(?:\*\*)?(?:专业|学校|服务面向|检索日期|配套证据账本|配套调研依据汇编|证据规则|数据口径|产出日期)(?:\*\*)?[:：][^\n]*$/gm, '')
+    // Strip internal draft metadata header lines from batch attachments
+    .replace(
+      /^\s*(?:\*\*)?(?:专业名称与代码|办学层次与学制|编制单位|数据截止日期|使用说明|专业|学校|服务面向|检索日期|配套证据账本|配套调研依据汇编|证据规则|数据口径|产出日期)(?:\*\*)?[:：][^\n]*$/gm,
+      ''
+    )
     // Strip internal audit / red-team notes blockquotes inside attachments
     .replace(/^\s*>\s*(?:\*\*)?(?:口径差异留痕|交叉校验|口径留痕|红线提示|读表口径|代码口径留痕|应用型本科列口径|编制说明|说明[:：]\s*本表只列)[^\n]*$/gm, '')
     // Strip internal workflow / AI meta-disclaimer paragraphs that never belong in an official MOE submission report
@@ -465,9 +487,13 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/[，,、\s]*待点验/g, '')
     .replace(/（沿用\s*[ABC][1-3][^）]*）/g, '')
     .replace(/（[ABC][1-3]\s*[一二三四五六七八九十（()）0-9\s]+）/g, '')
+    .replace(/（见\s*(?:附件\s*)?[ABC][1-3][^）]*）/g, '')
     .replace(/〔S(?:-[A-Za-z0-9-]+|\d+)〕/g, '')
-    .replace(/(?<![A-Za-z0-9_-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
+    .replace(/(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
+    .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(?:表\s*\d+[-—]\d+|第\s*[\d.一二三四五六七八九十]+\s*节)/g, '本报告相关对照表')
     .replace(/第\s*[1-3]\s*批附件/g, '本调研阶段成果')
+    .replace(/第\s*[1-3]\s*批(?=产业|企业|课程|实训|调研|问卷)/g, '专项')
+    .replace(/（\s*）/g, '')
     .replace(/原文条款/g, '标准条款')
     .replace(/kb:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/project:\/\/[^\s）)\]，。；、]+/gi, '')
@@ -509,7 +535,11 @@ function stripInternalDraftSubsections(sectionMd: string): string {
       if (skippingLevel > 0 && lvl <= skippingLevel) {
         skippingLevel = 0;
       }
-      if (/^(?:(?:[一二三四五六七八九十]+|\d+)[、.．]\s*)?(?:编制口径|编制说明|说明|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径)/.test(headingTitle)) {
+      if (
+        /^(?:(?:[一二三四五六七八九十]+|\d+(?:\.\d+)?)[、.．]\s*)?(?:编制口径|编制说明|说明|院校选取口径|收录规则|数据规则|引用来源清单|参考来源清单|待补充与待审定|待补充清单|待审定清单|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径|本轮结论|与第\s*[1-3]\s*批附件的衔接)/.test(
+          headingTitle
+        )
+      ) {
         skippingLevel = lvl;
         continue;
       }
@@ -691,8 +721,14 @@ function extractExplicitAppendixSection(md: string, num: number): string | null 
   if (!startMatch) return null;
   const headingLevel = startMatch[1]!.length;
   const startIdx = startMatch.index;
+  const beforeStart = normalized.slice(0, startIdx).replace(/^\s*(?:---+\s*)*$/, '').trim();
   const afterStart = normalized.slice(startIdx + startMatch[0].length);
-  const nextHeadingRe = new RegExp(`^#{1,${headingLevel}}\\s+`, 'm');
+  // If the file itself starts with "## 附件 N：..." (whole-file appendix), do NOT truncate at internal "## 一、/## 二、" subheadings;
+  // only stop if another explicit "## 附件 M" begins later in the same file.
+  const nextHeadingRe =
+    beforeStart.length === 0
+      ? /^#{1,3}\s*(?:附件|附录)\s*\d+(?:[:：\s][^\n]*)?$/m
+      : new RegExp(`^#{1,${headingLevel}}\\s+`, 'm');
   const nextMatch = nextHeadingRe.exec(afterStart);
   const block = nextMatch
     ? normalized.slice(startIdx, startIdx + startMatch[0].length + nextMatch.index)
@@ -701,13 +737,22 @@ function extractExplicitAppendixSection(md: string, num: number): string | null 
   return block.replace(/^#{1,3}\s*/, '## ').trim();
 }
 
-function extractFirstMarkdownTableBlock(md: string, keywordPattern?: RegExp): string | null {
+function parseAllMarkdownTableBlocks(
+  md: string
+): Array<{ caption: string; table: string; heading: string; sectionHeading: string; headerRow: string }> {
   const lines = md.replace(/\r\n/g, '\n').split('\n');
-  const blocks: Array<{ caption: string; table: string; heading: string; headerRow: string }> = [];
+  const blocks: Array<{ caption: string; table: string; heading: string; sectionHeading: string; headerRow: string }> =
+    [];
+  let sectionHeading = '';
   let currentHeading = '';
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i]!.trim();
-    if (/^#{1,4}\s+/.test(trimmed)) {
+    if (/^#{1,2}\s+/.test(trimmed)) {
+      sectionHeading = trimmed;
+      currentHeading = trimmed;
+      continue;
+    }
+    if (/^#{3,4}\s+/.test(trimmed)) {
       currentHeading = trimmed;
       continue;
     }
@@ -721,18 +766,59 @@ function extractFirstMarkdownTableBlock(md: string, keywordPattern?: RegExp): st
         tblLines.push(lines[j]!);
         j++;
       }
-      blocks.push({ caption, table: tblLines.join('\n'), heading: currentHeading, headerRow: lines[i]! });
+      blocks.push({
+        caption,
+        table: tblLines.join('\n'),
+        heading: currentHeading,
+        sectionHeading,
+        headerRow: lines[i]!
+      });
       i = j - 1;
     }
+  }
+  return blocks;
+}
+
+function filterMarkdownTableRows(
+  tableBlock: string,
+  predicate: (rowLine: string) => boolean,
+  minMatchedRows = 1
+): string | null {
+  const lines = tableBlock.replace(/\r\n/g, '\n').split('\n');
+  const tblStart = lines.findIndex((l, idx) => l.trim().includes('|') && idx + 1 < lines.length && /^\|?\s*:?-{1,}:?\s*\|/.test(lines[idx + 1]!.trim()));
+  if (tblStart < 0) return null;
+  const prefix = lines.slice(0, tblStart);
+  const hdr = lines[tblStart]!;
+  const sep = lines[tblStart + 1]!;
+  const bodyRows = lines.slice(tblStart + 2).filter((l) => l.trim().includes('|'));
+  const kept = bodyRows.filter(predicate);
+  if (kept.length < minMatchedRows) return null;
+  return [...prefix, hdr, sep, ...kept].join('\n').trim();
+}
+
+function extractFirstMarkdownTableBlock(
+  md: string,
+  keywordPattern?: RegExp,
+  excludePattern?: RegExp
+): string | null {
+  let blocks = parseAllMarkdownTableBlocks(md);
+  if (excludePattern) {
+    const filtered = blocks.filter(
+      (b) => !excludePattern.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.headerRow}`)
+    );
+    if (filtered.length > 0) blocks = filtered;
   }
   if (blocks.length === 0) return null;
   if (!keywordPattern) {
     const first = blocks[0]!;
     return first.caption ? `${first.caption}\n\n${first.table}` : first.table;
   }
-  // Prefer matching the section heading/caption/table-header first so incidental words inside body cells never mis-route
-  const byHeader = blocks.find((b) => keywordPattern.test(`${b.heading}\n${b.caption}\n${b.headerRow}`));
-  const chosen = byHeader || blocks.find((b) => keywordPattern.test(`${b.heading}\n${b.caption}\n${b.table}`)) || blocks[0]!;
+  // Prefer matching the parent section heading + table subheading + caption + table header row first
+  const byHeader = blocks.find((b) =>
+    keywordPattern.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.headerRow}`)
+  );
+  const chosen =
+    byHeader || blocks.find((b) => keywordPattern.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.table}`)) || blocks[0]!;
   return chosen.caption ? `${chosen.caption}\n\n${chosen.table}` : chosen.table;
 }
 
@@ -1113,44 +1199,96 @@ function resolveAppendixSection(
   }
 
   // 3. Smart fallback extraction from standard A1-C2 files for Appendices 1–8
+  const excludeGapAndSources = /待补充|待审定|引用来源清单|缺口|责任部门|风险提示/;
   if (num === 1) {
     const a2 = findBatchFileContent(attachmentFiles, /^A2[-_]|政策清单/i);
     if (a2) {
-      const tbl = extractFirstMarkdownTableBlock(a2, /政策|文件|文号/);
+      const tbl = extractFirstMarkdownTableBlock(a2, /政策文件|文件名称|文号/, excludeGapAndSources);
       if (tbl) return { markdown: `## 附件 1：${APPENDIX_TITLES[1]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 2) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
     if (b1) {
-      const tbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团/);
-      if (tbl) return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${tbl}`, fromTemplate: false };
+      const rawTbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团/, excludeGapAndSources);
+      if (rawTbl) {
+        // If B1 combined industry orgs & enterprises in one table, slice ONLY org/association/bureau rows for Appendix 2
+        const orgOnly = filterMarkdownTableRows(rawTbl, (r) => /行业组织|产业组织|协会|联合会|职教集团|产教联合体|工信局|实训平台|创新中心/.test(r));
+        const hasEnterpriseRows = /龙头|集团|股份|服饰|纺织/.test(rawTbl);
+        const chosen = orgOnly && hasEnterpriseRows ? orgOnly : rawTbl;
+        return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${chosen}`, fromTemplate: false };
+      }
     }
   } else if (num === 3) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
     if (b1) {
-      const tbl = extractFirstMarkdownTableBlock(b1, /龙头.*企业名录|代表性.*企业|企业名录|企业名称/);
-      if (tbl) return { markdown: `## 附件 3：${APPENDIX_TITLES[3]}\n\n${tbl}`, fromTemplate: false };
+      const rawTbl = extractFirstMarkdownTableBlock(
+        b1,
+        /龙头.*企业|代表性.*企业|企业名录|企业名称|行业协会.*龙头企业/,
+        excludeGapAndSources
+      );
+      if (rawTbl) {
+        // If mixed with industry associations, keep ONLY enterprise rows for Appendix 3
+        const entOnly = filterMarkdownTableRows(rawTbl, (r) => !/行业组织|产业组织|联合会|工信局/.test(r) && /龙头|企业|集团|股份|纺织|服饰|纤维|新材|制衣|希努尔|坦博尔|耶莉娅/.test(r));
+        const chosen = entOnly || rawTbl;
+        return { markdown: `## 附件 3：${APPENDIX_TITLES[3]}\n\n${chosen}`, fromTemplate: false };
+      }
     }
   } else if (num === 4) {
     const a3 = findBatchFileContent(attachmentFiles, /^A3[-_]|院校/i);
     if (a3) {
-      const tbl = extractFirstMarkdownTableBlock(a3, /院校|学校名称|本科|高职/);
+      const tbl = extractFirstMarkdownTableBlock(a3, /同类调研院校明细|院校名称|学校名称/, excludeGapAndSources);
       if (tbl) return { markdown: `## 附件 4：${APPENDIX_TITLES[4]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 5 || num === 6 || num === 7) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
     if (b1) {
-      const kw =
+      // Exclude cross-tier comparison tables whose header contains 全国 + 省 + 市 together, and gap/source tables
+      const tierExcl = /待补充|待审定|引用来源清单|缺口|责任部门|关键结构指标对比/;
+      const blocks = parseAllMarkdownTableBlocks(b1).filter(
+        (b) => !tierExcl.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.headerRow}`)
+      );
+      const dedicatedKw =
         num === 5
-          ? /全国|跨省|典型龙头|国家级/
+          ? /全国各地|全国龙头|国家级.*集群/
           : num === 6
-            ? /省级口径|山东省|本省|省内|省域/
-            : /地市级|县市区|本市|市域|潍坊/;
-      const tbl = extractFirstMarkdownTableBlock(b1, kw);
-      if (tbl) return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${tbl}`, fromTemplate: false };
+            ? /省级口径|本省重点|山东省（省级|全省龙头/
+            : /地市级|县市区|本市特色|潍坊市（地市/;
+      const dedicated = blocks.find(
+        (b) =>
+          dedicatedKw.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}`) &&
+          !(b.headerRow.includes('全国') && b.headerRow.includes('省') && b.headerRow.includes('市'))
+      );
+      if (dedicated) {
+        const txt = dedicated.caption ? `${dedicated.caption}\n\n${dedicated.table}` : dedicated.table;
+        return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${txt}`, fromTemplate: false };
+      }
+      // Otherwise slice distinct tier rows from combined B1 enterprise/cluster/industry tables so 5/6/7 NEVER duplicate
+      const rowPred =
+        num === 5
+          ? (r: string) => /^\|\s*(?:\*\*)?全国(?:\*\*|\s*\|)/.test(r.trim())
+          : num === 6
+            ? (r: string) => /^\|\s*(?:\*\*)?(?:全省龙头|本省龙头|山东省?|全省|本省|省级)/.test(r.trim())
+            : (r: string) => /^\|\s*(?:\*\*)?(?:潍坊龙头|潍坊市?|本市|地市|诸城|高密|昌邑|寒亭|青州)/.test(r.trim());
+      // Prefer enterprise tables for 6/7 and national industry base table for 5 (avoiding repeating Appendix 2 org rows)
+      const ranked = [...blocks].sort((a, b) => {
+        const score = (x: typeof a) =>
+          num === 5
+            ? (/底座|产业实数|规模/.test(`${x.sectionHeading} ${x.heading}`) ? 25 : 0) +
+              (/龙头|企业|集群/.test(`${x.sectionHeading} ${x.heading}`) ? 10 : 0)
+            : (/龙头企业|企业名录/.test(`${x.sectionHeading} ${x.heading}`) ? 25 : 0) +
+              (/集群|园区/.test(`${x.sectionHeading} ${x.heading}`) ? 15 : 0) +
+              (/底座|产业实数|规模/.test(`${x.sectionHeading} ${x.heading}`) ? 10 : 0);
+        return score(b) - score(a);
+      });
+      for (const blk of ranked) {
+        const sliced = filterMarkdownTableRows(blk.table, rowPred, 1);
+        if (sliced) {
+          return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${sliced}`, fromTemplate: false };
+        }
+      }
     }
   } else if (num === 8) {
-    const c2 = findBatchFileContent(attachmentFiles, /^C2[-_]|能力项|课程建议|五维转化/i);
+    const c2 = findBatchFileContent(attachmentFiles, /^C2[-_]|能力项|课程建议|五维转化|三维层次/i);
     if (c2) {
       const tbl =
         extractAppendix8ThreeTierTable(c2) ||
@@ -2312,7 +2450,7 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   }
   const pendingNetCount = (normalized.match(/【待联网[^】]{0,140}】/g) || []).length;
   const internalCodeLeaks = (
-    normalized.match(/〔S(?:-[A-Za-z0-9-]+|\d+)〕|(?<![A-Za-z0-9_-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+/g) ||
+    normalized.match(/〔S(?:-[A-Za-z0-9-]+|\d+)〕|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+/g) ||
     []
   ).length;
   rows.push({
@@ -2390,7 +2528,7 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
     }
   }
   const pracPcts = new Set<string>();
-  for (const m of normalized.matchAll(/实践(?:性教学)?学时占比(?:达到|为|实算为?|约)?\s*(\d{2}\.\d{1,2})%/g)) {
+  for (const m of normalized.matchAll(/(?<![核基拓模板块包])实践性教学学时占比(?:达到|为|实算为?|约)?\s*(\d{2}\.\d{1,2})%/g)) {
     pracPcts.add(m[1]!);
   }
   if (pracPcts.size >= 2) {

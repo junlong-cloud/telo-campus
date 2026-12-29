@@ -1192,4 +1192,91 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.equal(goodAudit.fatalCount, 0);
   assert.equal(goodAudit.tableCellFootnoteCount, 0);
   assert.ok(goodAudit.boldLeadRatePct >= 90, `expected high bold-lead coverage, got ${goodAudit.boldLeadRatePct}%`);
+
+  // 4. Whole-file "## 附件 1" & "## 附件 4" followed by "## 一、/## 二、" must NOT truncate into 5 metadata lines,
+  // and combined B1 tables must slice cleanly into distinct Appendices 2, 3, 5, 6, 7 with zero internal source codes.
+  const wholeFileA2 = [
+    '## 附件 1：相关政策文件与国家标准明细表',
+    '**专业名称与代码**：服装工程技术（280402）',
+    '**办学层次与学制**：职业本科·四年',
+    '**编制单位**：山东科技职业大学专业调研组',
+    '**数据截止日期**：2026 年 12 月 29 日',
+    '**使用说明**：本附件为调研阶段第 1 批附件，表内〔S1〕对应第六节。',
+    '## 一、编制口径与四层结构',
+    '内部收录规则。',
+    '## 二、政策文件基本信息表',
+    '| 序号 | 文件名称 | 文号 | 核实状态 |',
+    '| --- | --- | --- | --- |',
+    '| S1 | 《中华人民共和国职业教育法》 | 主席令第一一二号 | 已核 |',
+    '## 六、引用来源清单',
+    '| 编号 | 链接 |',
+    '| --- | --- |',
+    '| S1 | https://www.npc.gov.cn/ |'
+  ].join('\n');
+  const wholeFileA3 = [
+    '## 附件 4：同类调研院校明细表',
+    '**专业名称与代码**：服装工程技术（280402）',
+    '**使用说明**：本附件为调研阶段第 1 批附件。',
+    '## 一、院校选取口径与三分类',
+    '选取规则。',
+    '## 二、同类调研院校明细（14 所）',
+    '| 序号 | 院校名称 | 所在地 | 来源 |',
+    '| --- | --- | --- | --- |',
+    '| 1 | 东华大学 | 上海 | 〔S15〕 |'
+  ].join('\n');
+  const combinedB1 = [
+    '## 附件 B1：产业需求与人才缺口测算',
+    '## 二、三级产业底座',
+    '| 层级 | 指标 | 数值 | 来源 |',
+    '| --- | --- | --- | --- |',
+    '| 全国 | 规上纺织营收 | 49,532.1 亿元 | S-B1-01 |',
+    '| 山东省 | 规上企业数 | 2,875 家 | S-B1-04 |',
+    '| 潍坊市 | 规上企业数 | 547 家 | S-B1-08 |',
+    '## 五、行业协会与龙头企业名录',
+    '### 表 5-1 行业协会、产业组织与龙头企业',
+    '| 类别 | 名称 | 关键事实/定位 | 来源 |',
+    '| --- | --- | --- | --- |',
+    '| 全国性行业组织 | 中国纺织工业联合会 | 行业规划主体〔S11〕 | S-B1-15、A2 表 2-1 |',
+    '| 潍坊龙头 | 孚日集团 | 高密家纺龙头 | S-B1-10 |',
+    '| 全省龙头 | 迪尚集团 | 威海工装龙头 | S-B1-07 |',
+    '## 八、待补充与待审定清单',
+    '### 8.2 待补充（责任部门）',
+    '| 序号 | 缺口 | 责任部门 |',
+    '| --- | --- | --- |',
+    '| 1 | 潍坊市规上纺织服装企业名录 | 校企合作处 |'
+  ].join('\n');
+  const sampleC2 = [
+    '## 一、三维层次对比',
+    '| 对比维度 | 高职专科 | 职业本科 | 应用型本科 |',
+    '| --- | --- | --- | --- |',
+    '| 培养目标 | 规范执行 | 复杂工程问题解决〔S-C2-04〕 | 机理研发 |'
+  ].join('\n');
+  const fixedAsm = assembleSurveyReport({
+    mainBodyMd: goodDraft,
+    attachmentFiles: {
+      'A2-国家与区域产教政策清单.md': wholeFileA2,
+      'A3-同类院校建设对标表.md': wholeFileA3,
+      'B1-产业需求与人才缺口测算.md': combinedB1,
+      'C2-三维层次对比与岗任能证课五维转化.md': sampleC2
+    },
+    meta: { majorCode: '280402', majorName: '服装工程技术', organization: '山东科技职业大学' },
+    options: { sanitizeForPublication: true, appendStandardQuestionnaires: true }
+  });
+  const fixedAudit = auditSurveyReportMachineGate(fixedAsm.assembledMarkdown);
+  assert.equal(fixedAudit.passed, true, `re-assembled whole-file A2/A3 + combined B1 must pass Layer-1 gate: ${formatMachineAuditMarkdown(fixedAudit)}`);
+  assert.ok(fixedAsm.assembledMarkdown.includes('《中华人民共和国职业教育法》'), 'Appendix 1 must keep full policy table from whole-file A2');
+  assert.ok(fixedAsm.assembledMarkdown.includes('东华大学'), 'Appendix 4 must keep full college table from whole-file A3');
+  assert.ok(!fixedAsm.assembledMarkdown.includes('使用说明：本附件为调研阶段'), 'must strip draft 使用说明 header');
+  assert.ok(!fixedAsm.assembledMarkdown.includes('S-B1-15') && !fixedAsm.assembledMarkdown.includes('〔S11〕') && !fixedAsm.assembledMarkdown.includes('〔S-C2-04〕'), 'must strip internal source codes');
+  assert.ok(!fixedAsm.assembledMarkdown.includes('A2 表 2-1'), 'must strip A2 表 2-1 internal cross-ref from Appendix 2');
+  const app3Sec = fixedAsm.assembledMarkdown.split('## 附件 3：')[1]?.split('## 附件 4：')[0] || '';
+  assert.ok(app3Sec.includes('孚日集团') && !app3Sec.includes('责任部门'), 'Appendix 3 must pull real enterprises, never the gap table');
+  const app5Sec = fixedAsm.assembledMarkdown.split('## 附件 5：')[1]?.split('## 附件 6：')[0] || '';
+  const app6Sec = fixedAsm.assembledMarkdown.split('## 附件 6：')[1]?.split('## 附件 7：')[0] || '';
+  const app7Sec = fixedAsm.assembledMarkdown.split('## 附件 7：')[1]?.split('## 附件 8：')[0] || '';
+  assert.ok(app5Sec.includes('49,532.1') || app5Sec.includes('中国纺织工业联合会'), 'Appendix 5 must hold national rows');
+  assert.ok(app6Sec.includes('迪尚集团'), 'Appendix 6 must hold provincial rows');
+  assert.ok(app7Sec.includes('孚日集团'), 'Appendix 7 must hold municipal rows');
+  assert.notEqual(app5Sec.trim(), app6Sec.trim());
+  assert.notEqual(app6Sec.trim(), app7Sec.trim());
 });
