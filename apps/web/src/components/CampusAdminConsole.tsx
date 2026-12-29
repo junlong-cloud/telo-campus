@@ -525,7 +525,6 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({
               <span className="admin-kpi-label">近 30 天 Token 消耗</span>
               <strong className="admin-kpi-val">
                 {fmtNum(overview.kpis.totalTokens30d)}
-                <small> ≈ ¥{overview.kpis.estimatedCostCny30d.toFixed(2)}</small>
               </strong>
             </div>
             <div className="admin-kpi-card">
@@ -1120,7 +1119,6 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({
                     <th>来源</th>
                     <th>模型</th>
                     <th>Tokens（入/出）</th>
-                    <th>估算费用</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1131,7 +1129,6 @@ export const CampusAdminConsole: React.FC<CampusAdminConsoleProps> = ({
                       <td><code>{item.source}</code></td>
                       <td><code>{item.model || '—'}</code></td>
                       <td>{fmtNum(item.totalTokens)} ({fmtNum(item.promptTokens)}/{fmtNum(item.completionTokens)})</td>
-                      <td>¥{item.estimatedCostCny.toFixed(4)}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -931,14 +931,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               </td>
                               <td>
                                 <select
-                                  className="field-select"
-                                  style={{
-                                    height: 24,
-                                    fontSize: 11.8,
-                                    padding: '0 6px',
-                                    width: 84,
-                                    lineHeight: '22px'
-                                  }}
+                                  className="field-select is-compact"
+                                  style={{ width: 94 }}
                                   value={u.role}
                                   disabled={isSelf}
                                   onChange={(e) =>

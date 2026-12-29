@@ -84,16 +84,70 @@ html[data-theme="dark"] .dialog-box,
 html[data-theme="dark"] .telo-modal-box,
 html[data-theme="dark"] .telo-team-modal,
 html[data-theme="dark"] .telo-modal-member-item,
-html[data-theme="dark"] .field-input,
-html[data-theme="dark"] .field-select,
-html[data-theme="dark"] .field-textarea,
-html[data-theme="dark"] .settings-select,
-html[data-theme="dark"] .telo-minitask-select,
 html[data-theme="dark"] .telo-preset-chip,
 html[data-theme="dark"] .telo-scan-model-chip {
   background: var(--ds-raised) !important;
   border-color: var(--ds-border-default) !important;
   color: var(--ds-text-primary) !important;
+}
+
+html[data-theme="dark"] .field-input,
+html[data-theme="dark"] .field-select,
+html[data-theme="dark"] .field-textarea,
+html[data-theme="dark"] .text-input,
+html[data-theme="dark"] .select-input,
+html[data-theme="dark"] .settings-select,
+html[data-theme="dark"] .telo-minitask-select,
+html[data-theme="dark"] .admin-search-input,
+html[data-theme="dark"] .kb-graph-search {
+  background-color: var(--ds-raised) !important;
+  border-color: rgba(255, 248, 235, 0.14) !important;
+  color: var(--ds-text-primary) !important;
+  box-shadow: none !important;
+}
+html[data-theme="dark"] .field-input:hover:not(:disabled),
+html[data-theme="dark"] .field-select:hover:not(:disabled),
+html[data-theme="dark"] .field-textarea:hover:not(:disabled),
+html[data-theme="dark"] .text-input:hover:not(:disabled),
+html[data-theme="dark"] .select-input:hover:not(:disabled),
+html[data-theme="dark"] .settings-select:hover:not(:disabled),
+html[data-theme="dark"] .telo-minitask-select:hover:not(:disabled) {
+  border-color: rgba(255, 248, 235, 0.26) !important;
+}
+html[data-theme="dark"] .field-input:focus,
+html[data-theme="dark"] .field-select:focus,
+html[data-theme="dark"] .field-textarea:focus,
+html[data-theme="dark"] .text-input:focus,
+html[data-theme="dark"] .select-input:focus,
+html[data-theme="dark"] .settings-select:focus,
+html[data-theme="dark"] .telo-minitask-select:focus,
+html[data-theme="dark"] .admin-search-input:focus-within,
+html[data-theme="dark"] .kb-graph-search:focus-within {
+  border-color: rgba(242, 194, 56, 0.65) !important;
+  box-shadow: 0 0 0 3px rgba(242, 194, 56, 0.18) !important;
+}
+html[data-theme="dark"] select.field-select,
+html[data-theme="dark"] select.field-input,
+html[data-theme="dark"] select.select-input,
+html[data-theme="dark"] select.text-input,
+html[data-theme="dark"] select.settings-select,
+html[data-theme="dark"] select.telo-minitask-select,
+html[data-theme="dark"] select.telo-cfg-select:not(.telo-bot-kv-select) {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23bfb7aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 10px center !important;
+  background-size: 14px 14px !important;
+}
+html[data-theme="dark"] select.is-compact,
+html[data-theme="dark"] table td select.field-select,
+html[data-theme="dark"] table td select.select-input,
+html[data-theme="dark"] table td select.text-input {
+  background-position: right 8px center !important;
+  background-size: 13px 13px !important;
+}
+html[data-theme="dark"] select option {
+  background-color: #24201b;
+  color: #f2ece2;
 }
 
 html[data-theme="dark"] .telo-chip-toggle:not(.active) {

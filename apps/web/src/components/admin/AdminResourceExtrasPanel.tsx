@@ -172,8 +172,8 @@ export const AdminResourceExtrasPanel: React.FC<AdminResourceExtrasProps> = ({
                     </td>
                     <td>
                       <select
-                        className="select-input"
-                        style={{ minWidth: 118, padding: '4px 8px', fontSize: 12 }}
+                        className="select-input is-compact"
+                        style={{ minWidth: 122 }}
                         value={kb.visibility || 'campus_shared'}
                         onChange={async (e) => {
                           try {
@@ -191,10 +191,10 @@ export const AdminResourceExtrasPanel: React.FC<AdminResourceExtrasProps> = ({
                       </select>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <div className="admin-kb-scope-stack">
                         <select
-                          className="select-input"
-                          style={{ maxWidth: 140, padding: '4px 6px', fontSize: 12 }}
+                          className="select-input is-compact"
+                          style={{ width: 162 }}
                           value={kb.deptId || ''}
                           onChange={async (e) => {
                             await api.updateKbOntologyScope(kb.id, { deptId: e.target.value || null });
@@ -210,8 +210,8 @@ export const AdminResourceExtrasPanel: React.FC<AdminResourceExtrasProps> = ({
                           ))}
                         </select>
                         <select
-                          className="select-input"
-                          style={{ maxWidth: 150, padding: '4px 6px', fontSize: 12 }}
+                          className="select-input is-compact"
+                          style={{ width: 162 }}
                           value={kb.majorId || ''}
                           onChange={async (e) => {
                             await api.updateKbOntologyScope(kb.id, { majorId: e.target.value || null });
