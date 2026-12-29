@@ -507,32 +507,31 @@ async function main() {
     await page.waitForSelector('nav[aria-label="主功能导航栏"]', { timeout: 10000 });
     pass('Standalone Admin <-> Workbench navigation');
 
-    // 5a-ter. v0.21 Unified Built-in Ontology KB (5 Majors + 5-Level Semantic Mindmap + Tri-Color/3-Domain Ontology Graph) + Feedback Modal
+    // 5a-ter. v0.21 Unified Built-in Ontology KB (3 Clean Tabs: 文档/Wiki/本体图谱 + Permission-Gated Semantic Config) + Feedback Modal
     await page.click('button[aria-label="知识库"]');
     await page.waitForSelector('text=山科职本专业本体知识库', { timeout: 10000 });
     await page.getByText('山科职本专业本体知识库').first().click();
     await page.waitForSelector('[data-testid="kb-detail-tabs"]', { timeout: 10000 });
     await page.waitForSelector('[data-testid="kb-major-scope-select"]', { timeout: 10000 });
     await page.waitForSelector('[data-testid="kb-folder-rail"]', { timeout: 10000 });
-    assert.equal(await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab').count(), 4, 'Built-in ontology KB must expose 4 view tabs');
+    assert.equal(await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab').count(), 3, 'Built-in ontology KB must expose 3 clean view tabs (文档/Wiki/本体图谱)');
     assert.equal(await page.locator('[data-testid="kb-major-scope-select"] option').count(), 5, 'Admin must see all 5 first-batch majors');
     await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab', { hasText: 'Wiki' }).click();
     await page.waitForSelector('.kb-wiki-layout', { timeout: 10000 });
-    await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab', { hasText: '语义' }).click();
-    await page.waitForSelector('[data-testid="kb-semantic-graph"]', { timeout: 10000 });
     await page.locator('[data-testid="kb-detail-tabs"] .kb-detail-tab', { hasText: '本体图谱' }).click();
     await page.waitForSelector('[data-testid="kb-ontology-graph"]', { timeout: 10000 });
+    // Verify demo clutter is completely removed (no 三域脑图, no 挂载行动)
+    assert.equal(await page.locator('[data-testid="kb-ontology-graph"] button:has-text("领域架构")').count(), 0, '3-domain mindmap button must be removed');
+    assert.equal(await page.locator('[data-testid="kb-graph-node-drawer"]:has-text("挂载行动")').count(), 0, 'Demo actions drawer block must be removed');
     const triNodes = await page.locator('[data-testid="kb-ontology-graph"] .kb-graph-node-hit').count();
     assert.ok(triNodes >= 25, `Expected >=25 tri-color ontology nodes, got ${triNodes}`);
     await page.waitForSelector('[data-testid="kb-graph-node-drawer"]', { timeout: 10000 });
-    // Switch to 3-Domain Architecture & Benchmark Matrix drill-down
-    await page.locator('[data-testid="kb-ontology-graph"] button', { hasText: '领域架构（三域脑图）' }).click();
-    await page.waitForTimeout(200);
-    await page.locator('[data-testid="kb-ontology-graph"] button', { hasText: '标杆人培对标矩阵' }).click();
-    await page.waitForSelector('[data-testid="kb-ontology-drill"]', { timeout: 10000 });
-    await page.locator('[data-testid="kb-ontology-drill"] button', { hasText: '返回本体图谱' }).click();
-    await assertNoHorizontalOverflow(page, 'v0.21 Unified Ontology KB 4-View Workspace');
-    pass('v0.21 Unified 5-Major Ontology KB (5-Level Semantic + Tri-Color/3-Domain + Benchmark Matrix)', `triNodes=${triNodes}, 5 majors, 0 overflow`);
+    // Admin sees permission-gated Semantic Rule Config table inside 本体图谱
+    await page.click('[data-testid="kb-ontology-semantics-tab"]');
+    await page.waitForSelector('[data-testid="kb-semantic-config"]', { timeout: 10000 });
+    await page.locator('[data-testid="kb-ontology-perm-bar"] button', { hasText: '本体图谱' }).click();
+    await assertNoHorizontalOverflow(page, 'v0.21 Unified Ontology KB 3-Tab Workspace');
+    pass('v0.21 Unified 5-Major Ontology KB (3 Clean Tabs + Permission-Gated Semantic Config)', `triNodes=${triNodes}, 5 majors, 0 demo clutter, 0 overflow`);
 
     // Submit Feedback via subtle NavRail button -> verify persisted
     await page.click('button[aria-label="问题反馈"]');

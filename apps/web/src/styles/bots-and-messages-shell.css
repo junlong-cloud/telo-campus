@@ -1321,12 +1321,12 @@
   flex-shrink: 0;
 }
 .telo-cfg-select {
-  border: 1px solid var(--ds-border-default);
-  border-radius: 8px;
-  padding: 0 10px;
+  border: 1px solid rgba(28, 25, 23, 0.13);
+  border-radius: 9px;
+  padding: 0 30px 0 10px;
   height: 34px;
   font-size: 12.6px;
-  background: var(--ds-bg-secondary);
+  background-color: var(--ds-bg-secondary);
   color: var(--ds-text-primary);
   outline: none;
   width: 100%;
@@ -3948,12 +3948,14 @@ html[data-theme="dark"] .telo-clarity-opt-row.selected {
   color: var(--ds-text-muted);
 }
 .telo-minitask-select {
+  width: auto;
   min-width: 196px;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--ds-border-default, rgba(26, 28, 31, 0.14));
-  background: var(--ds-raised, #ffffff);
+  max-width: 260px;
+  height: 34px;
+  padding: 0 30px 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(28, 25, 23, 0.13);
+  background-color: var(--ds-raised, #ffffff);
   color: var(--ds-text-primary, #1a1c1f);
   font-size: 13px;
   flex-shrink: 0;

@@ -9,6 +9,10 @@ import {
   readKbFileSectionForUser,
   searchKnowledgeBasesForUser
 } from '../kb.js';
+import {
+  executeAgentCampusOntologyQuery,
+  listAuthorizedOntologyKbIds
+} from '../ontology/index.js';
 import { upsertProjectContextEntries, type ProjectContextSectionKey } from '../project-context.js';
 import type { WorkspaceToolContext, WorkspaceToolModule } from './types.js';
 
@@ -304,6 +308,53 @@ export const knowledgeToolsModule: WorkspaceToolModule = {
     }
 
     // Progressive Skill Loading Tool
+    // Built-in Read-Only Campus Ontology & Semantic Layer Query Tool (permission-scoped + Docker gateway aware)
+    if (
+      (allowTool('query_campus_ontology') || allowTool('search_knowledge_base')) &&
+      listAuthorizedOntologyKbIds(appDb, user).length > 0
+    ) {
+      tools.push({
+        name: 'query_campus_ontology',
+        label: '查询专业本体与口径',
+        description:
+          '按当前用户专业权限查询山科职本专业本体知识库：获取已审定业务术语与计算公式（action="semantics"）、实体与业务关系网（action="entities"）、具体概念全量实例表如全部专业课程/标杆院校/国家职业（action="instances"，配 conceptKey）或专业总览（action="overview"）。严禁越权查询未授权专业。',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: {
+              type: 'string',
+              enum: ['overview', 'semantics', 'entities', 'instances'],
+              description: '查询模式：overview=专业总览，semantics=语义术语与计算口径，entities=本体对象关系，instances=某概念全量明细表'
+            },
+            query: { type: 'string', description: '可选，按关键词筛选术语、实体或实例' },
+            conceptKey: {
+              type: 'string',
+              description: '仅 action="instances" 时使用，如「专业课程」「标杆院校」「国家职业」「职业岗位」「培养规范」「公共基础课程」'
+            },
+            majorCode: { type: 'string', description: '可选，指定专业代码（如 280402），须在当前用户授权范围内' },
+            limit: { type: 'number', description: '可选，返回最大条数（1-30）' }
+          },
+          additionalProperties: false
+        },
+        execute: async (
+          _id,
+          params: {
+            action?: 'overview' | 'semantics' | 'entities' | 'instances';
+            query?: string;
+            conceptKey?: string;
+            majorCode?: string;
+            limit?: number;
+          }
+        ) => {
+          const text = await executeAgentCampusOntologyQuery(appDb, user, params || {});
+          return {
+            content: [{ type: 'text', text: guard.truncateToolText(text) }],
+            details: { action: params?.action || 'overview', conceptKey: params?.conceptKey || null }
+          };
+        }
+      });
+    }
+
     if (allowTool('load_skill_guide')) {
       tools.push({
         name: 'load_skill_guide',

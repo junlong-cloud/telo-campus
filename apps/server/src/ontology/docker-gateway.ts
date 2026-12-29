@@ -341,6 +341,19 @@ function applySemanticOverridesToSnapshot(
   return cloned;
 }
 
+export function canUserConfigureOntologySemantics(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>
+): boolean {
+  if (user.role === 'admin') return true;
+  const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
+  return (
+    org.orgRoles.has('campus_admin') ||
+    org.orgRoles.has('dept_admin') ||
+    org.orgRoles.has('major_lead')
+  );
+}
+
 export async function getOntologyWorkspaceSnapshot(
   appDb: AppDatabase,
   user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
@@ -358,9 +371,7 @@ export async function getOntologyWorkspaceSnapshot(
 > {
   const bundle = loadBundledFiveMajorsSnapshots();
   const perm = resolveAllowedMajorScopeInfo(appDb, user);
-  const canEditSemantics =
-    user.role === 'admin' ||
-    getUserOrgContext(appDb, user.tenantId, user.id, user.role).orgRoles.has('campus_admin');
+  const canEditSemantics = canUserConfigureOntologySemantics(appDb, user);
 
   if (perm.allowedMajors.length === 0) {
     return {
@@ -521,13 +532,15 @@ export async function saveOntologySemanticItem(
   termId: string | null,
   body: Record<string, unknown>
 ): Promise<{ ok: true; item: StoredSemanticOverride } | { ok: false; status: number; error: string }> {
-  const org = getUserOrgContext(appDb, user.tenantId, user.id, user.role);
-  if (user.role !== 'admin' && !org.orgRoles.has('campus_admin')) {
-    return { ok: false, status: 403, error: '内置本体知识库语义口径仅允许系统/校级管理员审定编辑' };
+  if (!canUserConfigureOntologySemantics(appDb, user)) {
+    return { ok: false, status: 403, error: '仅管理员、院系管理员或专业负责人可配置与审定语义口径' };
   }
 
   const perm = resolveAllowedMajorScopeInfo(appDb, user);
   const targetScope = scope || perm.allowedMajors[0]?.scope || 'major:280402@2027';
+  if (!perm.isUnrestricted && !perm.allowedScopes.includes(targetScope)) {
+    return { ok: false, status: 403, error: `无权修改专业空间「${targetScope}」的语义口径` };
+  }
   const cfg = getOntologyServiceConfig();
 
   if (cfg.serviceUrl) {
@@ -590,4 +603,225 @@ export async function saveOntologySemanticItem(
   });
 
   return { ok: true, item };
+}
+
+/**
+ * Returns reviewed semantic glossary entries (terms, calculation formulas, redline rules, synonyms)
+ * strictly within the current user's permitted major scope(s) for direct Agent prompt grounding.
+ */
+export function getAuthorizedSemanticGlossaryForAgent(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
+  query: string,
+  opts?: { majorCode?: string; limit?: number; includePending?: boolean }
+): {
+  scope: string;
+  majorName: string;
+  items: StoredSemanticOverride[];
+} | null {
+  const perm = resolveAllowedMajorScopeInfo(appDb, user);
+  if (perm.allowedMajors.length === 0) return null;
+
+  const requestedCode = String(opts?.majorCode || '').trim();
+  const targetMajor =
+    (requestedCode
+      ? perm.allowedMajors.find((m) => m.major_code === requestedCode)
+      : perm.allowedMajors.find((m) => query.includes(m.major_code) || query.includes(m.major_name))) ||
+    perm.allowedMajors[0]!;
+
+  const bundle = loadBundledFiveMajorsSnapshots();
+  const rawSnap = bundle.snapshots[targetMajor.scope];
+  if (!rawSnap) return null;
+
+  const hydrated = applySemanticOverridesToSnapshot(appDb, user.tenantId, targetMajor.scope, rawSnap);
+  const allItems = (Array.isArray(hydrated.semantics) ? hydrated.semantics : []) as StoredSemanticOverride[];
+  const eligible = opts?.includePending
+    ? allItems
+    : allItems.filter((s) => s.review_status === '已审定');
+
+  const qLower = String(query || '').trim().toLowerCase();
+  const tokens = qLower
+    .replace(/[，、。？！?,.()（）《》「」]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  // Also extract CJK bigrams so natural Chinese sentences without spaces still match terms & formulas
+  const cjkBigrams: string[] = [];
+  const cjkRuns = qLower.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  for (const run of cjkRuns) {
+    for (let i = 0; i <= run.length - 2 && cjkBigrams.length < 40; i += 1) {
+      cjkBigrams.push(run.slice(i, i + 2));
+    }
+  }
+
+  const scored = eligible.map((item) => {
+    const termLower = item.term_name.toLowerCase();
+    const hay = `${termLower} ${item.category} ${item.standard_definition} ${item.formula_or_rule || ''} ${(item.synonyms || []).join(' ')} ${item.related_concept}`.toLowerCase();
+    let score = item.category === '计算口径' || item.category === '培养规范' ? 2 : 1;
+    if (qLower) {
+      if (hay.includes(qLower)) score += 16;
+      if (termLower.length >= 2 && qLower.includes(termLower)) score += 24;
+      for (const syn of item.synonyms || []) {
+        const sl = syn.trim().toLowerCase();
+        if (sl.length >= 2 && qLower.includes(sl)) score += 22;
+      }
+    }
+    for (const tok of tokens) {
+      if (hay.includes(tok)) score += 4;
+    }
+    for (const bg of cjkBigrams) {
+      if (termLower.includes(bg) || (item.formula_or_rule || '').toLowerCase().includes(bg)) {
+        score += 2;
+      } else if (hay.includes(bg)) {
+        score += 1;
+      }
+    }
+    return { item, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const limit = Math.max(1, Math.min(20, opts?.limit ?? 8));
+  return {
+    scope: targetMajor.scope,
+    majorName: `${targetMajor.major_code} ${targetMajor.major_name}`,
+    items: scored.slice(0, limit).map((x) => x.item)
+  };
+}
+
+/**
+ * On-demand Agent read-only tool executor (`query_campus_ontology`):
+ * Routes through Standalone Ontology Docker when configured, otherwise uses
+ * the bundled 5-major snapshots + reviewed semantic overrides, strictly enforcing
+ * per-major permissions.
+ */
+export async function executeAgentCampusOntologyQuery(
+  appDb: AppDatabase,
+  user: Pick<UserDTO, 'id' | 'tenantId' | 'role'>,
+  params: {
+    action?: 'overview' | 'semantics' | 'entities' | 'instances';
+    query?: string;
+    conceptKey?: string;
+    majorCode?: string;
+    limit?: number;
+  }
+): Promise<string> {
+  const perm = resolveAllowedMajorScopeInfo(appDb, user);
+  if (perm.allowedMajors.length === 0) {
+    return '当前账号暂未分配已开通的专业本体空间（无权读取专业本体与计算口径）。';
+  }
+
+  const reqCode = String(params.majorCode || '').trim();
+  if (reqCode && !perm.isUnrestricted && !perm.allowedMajors.some((m) => m.major_code === reqCode)) {
+    return `权限拦截：当前账号无权查询专业代码「${reqCode}」的本体与语义口径，仅允许查询：${perm.allowedMajors.map((m) => `${m.major_code} ${m.major_name}`).join('、')}。`;
+  }
+
+  const q = String(params.query || '').trim();
+  const targetMajor =
+    (reqCode
+      ? perm.allowedMajors.find((m) => m.major_code === reqCode)
+      : perm.allowedMajors.find((m) => q.includes(m.major_code) || q.includes(m.major_name))) ||
+    perm.allowedMajors[0]!;
+
+  const action = params.action || 'overview';
+  const limit = Math.max(1, Math.min(30, Number(params.limit) || 12));
+
+  // Route through live standalone Ontology Docker if configured, else real bundled snapshot
+  const ws = await getOntologyWorkspaceSnapshot(appDb, user, targetMajor.scope);
+  if (!ws.ok) return `无法读取本体数据：${ws.error}`;
+  const snap = ws.snapshot as {
+    active_major?: OntologyMajorMeta;
+    semantics?: StoredSemanticOverride[];
+    concept_skeleton?: { nodes?: Array<{ key: string; domain: string; instance_count: number; summary: string }> };
+    tri_color_graph?: {
+      nodes?: Array<{ id: string; kind: string; label: string; desc: string; concept_key?: string }>;
+      edges?: Array<{ source: string; target: string; label: string }>;
+    };
+  };
+
+  if (action === 'semantics') {
+    const allSem = (snap.semantics || []).filter((s) => s.review_status === '已审定');
+    const qLower = q.toLowerCase();
+    const matched = qLower
+      ? allSem.filter((s) =>
+          `${s.term_name} ${s.category} ${s.standard_definition} ${s.formula_or_rule || ''} ${(s.synonyms || []).join(' ')} ${s.related_concept}`
+            .toLowerCase()
+            .includes(qLower)
+        )
+      : allSem;
+    const picked = (matched.length > 0 ? matched : allSem).slice(0, limit);
+    const lines = [
+      `## 专业语义口径查询结果（${targetMajor.major_code} ${targetMajor.major_name} · 来源=${ws.gatewayMode}）`,
+      `共匹配 ${matched.length} 条已审定口径（展示前 ${picked.length} 条）：`
+    ];
+    for (const s of picked) {
+      lines.push(
+        `- **${s.term_name}**（${s.category}｜关联概念：${s.related_concept}）：${s.standard_definition}${
+          s.formula_or_rule ? `；【计算公式/约束】${s.formula_or_rule}` : ''
+        }${s.synonyms?.length ? `；同义词：${s.synonyms.join('、')}` : ''}`
+      );
+    }
+    return lines.join('\n');
+  }
+
+  if (action === 'instances') {
+    const conceptKey = String(params.conceptKey || '').trim() || '专业课程';
+    const inst = await getOntologyConceptInstances(appDb, user, targetMajor.scope, conceptKey);
+    if (!inst.ok) {
+      const avail = (snap.concept_skeleton?.nodes || []).map((n) => `${n.key}(${n.instance_count})`).join('、');
+      return `${inst.error}。可查概念包括：${avail}`;
+    }
+    const payload = inst.data as {
+      count?: number;
+      note?: string;
+      columns?: string[];
+      rows?: Array<Record<string, unknown>>;
+    };
+    let rows = payload.rows || [];
+    if (q) {
+      const ql = q.toLowerCase();
+      const filtered = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(ql));
+      if (filtered.length > 0) rows = filtered;
+    }
+    const cols = payload.columns || [];
+    const shown = rows.slice(0, limit);
+    const lines = [
+      `## 本体概念实例明细：${conceptKey}（${targetMajor.major_code} ${targetMajor.major_name}，共 ${payload.count ?? rows.length} 条，展示 ${shown.length} 条）`,
+      payload.note ? `说明：${payload.note}` : '',
+      cols.length > 0 ? `| ${cols.join(' | ')} |` : '',
+      cols.length > 0 ? `| ${cols.map(() => '---').join(' | ')} |` : '',
+      ...shown.map((r) => `| ${cols.map((c) => String(r[c] ?? '—').replace(/\|/g, '/').replace(/\r?\n/g, ' ')).join(' | ')} |`)
+    ].filter(Boolean);
+    return lines.join('\n');
+  }
+
+  if (action === 'entities') {
+    const nodes = snap.tri_color_graph?.nodes || [];
+    const edges = snap.tri_color_graph?.edges || [];
+    const ql = q.toLowerCase();
+    const matched = ql
+      ? nodes.filter((n) => `${n.label} ${n.desc} ${n.concept_key || ''}`.toLowerCase().includes(ql))
+      : nodes;
+    const picked = (matched.length > 0 ? matched : nodes).slice(0, limit);
+    const idSet = new Set(picked.map((n) => n.id));
+    const nodeNameById = new Map(nodes.map((n) => [n.id, n.label.replace(/\n/g, '')]));
+    const rels = edges.filter((e) => idSet.has(e.source) || idSet.has(e.target)).slice(0, 20);
+    const lines = [
+      `## 本体图谱对象与关系（${targetMajor.major_code} ${targetMajor.major_name} · 来源=${ws.gatewayMode}）`,
+      ...picked.map((n) => `- [${n.kind}/${n.concept_key || '本体'}] **${n.label.replace(/\n/g, '')}**：${n.desc}`),
+      rels.length > 0 ? '\n### 关键业务关系' : '',
+      ...rels.map((e) => `- ${nodeNameById.get(e.source) || e.source} —${e.label}→ ${nodeNameById.get(e.target) || e.target}`)
+    ].filter(Boolean);
+    return lines.join('\n');
+  }
+
+  // Default: overview
+  const concepts = snap.concept_skeleton?.nodes || [];
+  const reviewedSemCount = (snap.semantics || []).filter((s) => s.review_status === '已审定').length;
+  return [
+    `## 专业本体库总览（当前授权专业：${perm.allowedMajors.map((m) => `${m.major_code} ${m.major_name}`).join('、')}）`,
+    `当前定位专业：**${targetMajor.major_code} ${targetMajor.major_name}**（依据：${targetMajor.basis}；示范核心课：《${targetMajor.flagship_course}》；数据源：${ws.gatewayMode}）`,
+    `- 已审定语义口径与计算公式：**${reviewedSemCount} 条**（可调用 action="semantics" 查询精确公式与红线）`,
+    `- 本体核心概念及实例数：${concepts.map((c) => `${c.key}(${c.instance_count})`).join('、')}`,
+    '- 如需某类明细全表（如全部专业课程、标杆院校、国家职业编码），可调用 action="instances" 并传入 conceptKey。'
+  ].join('\n');
 }

@@ -26,7 +26,10 @@ import {
 import { mirrorCampusDeleteToMysql } from '../db/mysql-adapter.js';
 import { chunkText, isProtectedExternalKbId, mirrorKbFileRowById, mirrorKbRowById } from '../kb.js';
 import { BUILTIN_ONTOLOGY_KB_SEEDS, SHANKE_FIVE_MAJORS_ORG_SEED } from './seed-data.js';
-import { resolveAllowedMajorScopeInfo } from './docker-gateway.js';
+import {
+  getAuthorizedSemanticGlossaryForAgent,
+  resolveAllowedMajorScopeInfo
+} from './docker-gateway.js';
 
 // ============================================================================
 // Built-in Multi-Tenant Ontology Engine, Dual-Track Auto-Update & Dual-MCP Core
@@ -1732,12 +1735,27 @@ export function buildDualMcpOntologyPromptBlock(
   const confirmed = assembled.groups?.confirmed || [];
   const historical = assembled.groups?.historical || [];
   const rels = assembled.relations || [];
-  if (confirmed.length === 0 && historical.length === 0) return '';
+  const semanticPack = getAuthorizedSemanticGlossaryForAgent(appDb, user, userQuery, { limit: 6 });
+
+  if (confirmed.length === 0 && historical.length === 0 && (!semanticPack || semanticPack.items.length === 0)) {
+    return '';
+  }
 
   const lines: string[] = [
-    '## 双 MCP 协同 · 专业本体结构化骨架（已按当前用户专业权限过滤）',
-    '以下对象与关系来自内置只读本体库（确认态已标注）；如需详读原文条款，请继续使用 `read_knowledge_base_file` / `search_knowledge_base` 按文档出处查证：'
+    '## 双 MCP 协同 · 专业本体骨架与已审定语义口径（已按当前用户专业权限过滤）',
+    '以下业务术语公式与本体对象均来自内置只读本体库（确认态已标注）；如需查询全量课程清单、标杆院校或更多公式请调用 `query_campus_ontology`，如需核对原文条款请调用 `search_knowledge_base` / `read_knowledge_base_file`：'
   ];
+
+  if (semanticPack && semanticPack.items.length > 0) {
+    lines.push(`### 已审定语义口径与计算公式（${semanticPack.majorName} · 必须严格遵照）`);
+    for (const s of semanticPack.items) {
+      lines.push(
+        `- **${s.term_name}**（${s.category}）：${s.standard_definition}${
+          s.formula_or_rule ? `｜公式/红线：${s.formula_or_rule}` : ''
+        }${s.synonyms?.length ? `｜同义词：${s.synonyms.join('、')}` : ''}`
+      );
+    }
+  }
 
   if (confirmed.length > 0) {
     lines.push('### 现行已确认对象（Confirmed）');

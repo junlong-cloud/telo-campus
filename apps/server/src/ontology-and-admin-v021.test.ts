@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createServer } from './app.js';
 import { parseMysqlSchemaTableNames, resolveMysqlSchemaPath } from './db/mysql-adapter.js';
+import { buildDualMcpOntologyPromptBlock, executeAgentCampusOntologyQuery } from './ontology/index.js';
 
 async function startTempServer() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-v021-test-'));
@@ -37,7 +38,7 @@ async function startTempServer() {
     fs.rmSync(dataDir, { recursive: true, force: true });
   };
 
-  return { baseUrl, cleanup };
+  return { baseUrl, bundle, cleanup };
 }
 
 async function loginAs(baseUrl: string, username: string, password: string): Promise<string> {
@@ -416,6 +417,98 @@ test('v0.21 Monkey AI 4-Group Commercial Admin APIs: analytics, privacy-gated us
       })
     });
     assert.equal(fbSubmit.status, 201);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('v0.21.2 Real Agent Semantic Layer Injection & query_campus_ontology tool (major-scoped + reviewed formulas)', async () => {
+  const { baseUrl, bundle, cleanup } = await startTempServer();
+  try {
+    const adminCookie = await loginAs(baseUrl, 'admin', process.env.TEACHCUB_ADMIN_PASSWORD || 'admin123');
+    const meAdmin = (await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: adminCookie } }).then((r) => r.json()))
+      .user as { id: string; tenantId: string; role: 'admin' };
+
+    const kbList = (
+      await fetch(`${baseUrl}/api/knowledge-bases`, { headers: { Cookie: adminCookie } }).then((r) => r.json())
+    ).knowledgeBases as Array<{ id: string; hasOntology?: boolean }>;
+    const unifiedKb = kbList.find((k) => k.hasOntology)!;
+    assert.ok(unifiedKb);
+
+    // 1. Admin saves a custom reviewed semantic formula -> must be immediately injected into Agent prompt!
+    const saveSem = await fetch(`${baseUrl}/api/knowledge-bases/${unifiedKb.id}/ontology-workspace/semantics`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        scope: 'major:280402@2027',
+        category: '计算口径',
+        term_name: '山科专创融合学分折算口径',
+        standard_definition: '用于核定职业本科专创融合课程有效学分',
+        formula_or_rule: '每 16 实践学时折算 1 学分，上限 4 学分',
+        synonyms: ['双创折算'],
+        related_concept: '培养规范',
+        review_status: '已审定'
+      })
+    });
+    assert.equal(saveSem.status, 201);
+
+    const promptBlock = buildDualMcpOntologyPromptBlock(
+      bundle.appDb,
+      meAdmin,
+      [unifiedKb.id],
+      '请按双创折算核对实践学时占比红线'
+    );
+    assert.ok(promptBlock.includes('已审定语义口径与计算公式'), 'Prompt must include Semantic Layer section');
+    assert.ok(promptBlock.includes('山科专创融合学分折算口径'), 'Prompt must inject newly saved reviewed semantic term');
+    assert.ok(promptBlock.includes('每 16 实践学时折算 1 学分'), 'Prompt must inject exact formula rule');
+
+    // 2. Agent tool `query_campus_ontology` queries semantics & full instances cleanly
+    const semText = await executeAgentCampusOntologyQuery(bundle.appDb, meAdmin, {
+      action: 'semantics',
+      query: '实践',
+      majorCode: '280402'
+    });
+    assert.ok(semText.includes('专业语义口径查询结果') && semText.includes('280402'));
+
+    const instText = await executeAgentCampusOntologyQuery(bundle.appDb, meAdmin, {
+      action: 'instances',
+      conceptKey: '专业课程',
+      majorCode: '280402',
+      limit: 5
+    });
+    assert.ok(instText.includes('女装版型设计') || instText.includes('专业课程'));
+
+    // 3. Cross-major isolation in `query_campus_ontology` for regular teacher
+    const uRobot = (
+      await fetch(`${baseUrl}/api/admin/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+        body: JSON.stringify({ username: 'agent_robot_t', displayName: '机器人老师', password: 'Password123!', role: 'teacher' })
+      }).then((r) => r.json())
+    ).user as { id: string; tenantId: string; role: 'teacher' };
+    const depts = (
+      await fetch(`${baseUrl}/api/admin/campus/org/departments`, { headers: { Cookie: adminCookie } }).then((r) => r.json())
+    ).departments as Array<{ id: string; code: string }>;
+    const majors = (
+      await fetch(`${baseUrl}/api/admin/campus/org/majors`, { headers: { Cookie: adminCookie } }).then((r) => r.json())
+    ).majors as Array<{ id: string; code: string }>;
+    await fetch(`${baseUrl}/api/admin/campus/org/members`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        userId: uRobot.id,
+        deptId: depts.find((d) => d.code === 'D03')!.id,
+        majorId: majors.find((m) => m.code === '260304')!.id,
+        orgRole: 'teacher'
+      })
+    });
+
+    const blockedText = await executeAgentCampusOntologyQuery(bundle.appDb, uRobot, {
+      action: 'instances',
+      conceptKey: '专业课程',
+      majorCode: '280402'
+    });
+    assert.ok(blockedText.includes('权限拦截'), 'Agent ontology tool must block cross-major query for regular teacher');
   } finally {
     await cleanup();
   }

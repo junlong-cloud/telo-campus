@@ -322,9 +322,22 @@ select.telo-cfg-select:not(.telo-bot-kv-select) {
   background-position: right 10px center;
   background-size: 14px 14px;
 }
-select.select-input {
+select.select-input,
+select.settings-select,
+select.telo-minitask-select {
   width: auto;
+  flex-shrink: 0;
+}
+select.select-input {
   min-width: 126px;
+}
+select.settings-select {
+  min-width: 170px;
+  max-width: 240px;
+}
+select.telo-minitask-select {
+  min-width: 196px;
+  max-width: 260px;
 }
 select.is-compact,
 table td select.field-select,

@@ -179,6 +179,13 @@ export const ALL_TOOL_CATALOG: ToolCatalogItemDTO[] = [
     description: '按文档名/编号或关键词连续读取知识库文档的完整章节与相邻段落，避免长条文被切片截断。'
   },
   {
+    id: 'query_campus_ontology',
+    name: 'ontology_query',
+    label: '专业本体与语义口径查询',
+    group: 'campus-safe',
+    description: '按当前用户专业权限实时查询内置/独立本体 Docker 的语义计算公式、本体关系网以及课程/岗位/标杆院校全量实例。'
+  },
+  {
     id: 'run_role_validator',
     name: 'validator',
     label: '高校规范质检脚本',

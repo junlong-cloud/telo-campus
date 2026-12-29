@@ -2,88 +2,75 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BookOpen,
+  Check,
   ExternalLink,
-  Layers,
   Maximize2,
   Network,
-  Play,
-  RotateCcw,
+  Plus,
+  Search,
+  SlidersHorizontal,
   X,
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
 import type {
   BenchmarkPlanItem,
-  ConceptActionDetail,
   ConceptInstancesPayload,
-  GuardrailItem,
+  OntologySemanticItem,
   OntologyWorkspaceSnapshot,
-  SimulationScenario,
-  TriColorNode,
-  ValidationReportData
+  TriColorNode
 } from './ontologyWorkspaceTypes';
 
 interface KbOntologyRichGraphViewProps {
   snapshot: OntologyWorkspaceSnapshot;
-  initialDrill?: { conceptKey: string; subMode?: string } | null;
-  onConsumeInitialDrill?: () => void;
+  canEditSemantics: boolean;
+  onSaveSemantic: (termId: string | null, payload: Record<string, unknown>) => Promise<void>;
   onFetchConceptInstances: (conceptKey: string) => Promise<ConceptInstancesPayload | null>;
-  onRunAction: (
-    action: 'validate' | 'simulate',
-    payload?: Record<string, unknown>
-  ) => Promise<Record<string, unknown> | null>;
-  onJumpToSemantic: (termId: string) => void;
   onJumpToWiki: (slug: string) => void;
-  onJumpToDocs: (query?: string) => void;
   onNotify: (msg: string, type?: 'info' | 'error') => void;
 }
 
-// Telo Theme 3 Harmonized Tri-Color Palette (matching green=concept, blue=spec/param, gold=instance)
-const TRI_STYLE: Record<TriColorNode['kind'], { fill: string; stroke: string; text: string; badge: string; label: string }> = {
-  concept: { fill: '#cdeab9', stroke: '#5d9e44', text: '#1d4612', badge: 'is-concept', label: '本体概念类' },
-  property: { fill: '#c2dff5', stroke: '#4d8ec4', text: '#16436b', badge: 'is-prop', label: '规范参数 / 三要素' },
-  instance: { fill: '#f6d96b', stroke: '#c98e16', text: '#634105', badge: 'is-inst', label: '专业真实实例' }
-};
-
-const DOMAIN_STYLE: Record<string, { fill: string; stroke: string; text: string; boxStroke: string; boxFill: string; boxTitle: string }> = {
-  国家标准域: {
-    fill: '#f1f6fc',
-    stroke: '#4d7ea8',
-    text: '#1d4368',
-    boxStroke: '#9ec0df',
-    boxFill: 'rgba(239, 246, 253, 0.72)',
-    boxTitle: '#2a5a87'
+// Telo Theme 3 Harmonized Tri-Color Palette
+const TRI_STYLE: Record<
+  TriColorNode['kind'],
+  { fill: string; stroke: string; text: string; badge: string; label: string; dotCls: string }
+> = {
+  concept: {
+    fill: '#cdeab9',
+    stroke: '#5d9e44',
+    text: '#1d4612',
+    badge: 'is-concept',
+    label: '本体概念',
+    dotCls: 'is-green'
   },
-  校级治理域: {
-    fill: '#fdf4e6',
-    stroke: '#c9851c',
-    text: '#6e4306',
-    boxStroke: '#e5be7e',
-    boxFill: 'rgba(254, 247, 232, 0.78)',
-    boxTitle: '#945b08'
+  property: {
+    fill: '#c2dff5',
+    stroke: '#4d8ec4',
+    text: '#16436b',
+    badge: 'is-prop',
+    label: '规范参数',
+    dotCls: 'is-blue'
   },
-  专业本体域: {
-    fill: '#ffffff',
-    stroke: '#2d7d6a',
-    text: '#1c1917',
-    boxStroke: '#8dc9b8',
-    boxFill: 'rgba(255, 255, 255, 0.82)',
-    boxTitle: '#1e6555'
+  instance: {
+    fill: '#f6d96b',
+    stroke: '#c98e16',
+    text: '#634105',
+    badge: 'is-inst',
+    label: '业务实例',
+    dotCls: 'is-gold'
   }
 };
 
 export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = ({
   snapshot,
-  initialDrill,
-  onConsumeInitialDrill,
+  canEditSemantics,
+  onSaveSemantic,
   onFetchConceptInstances,
-  onRunAction,
-  onJumpToSemantic,
   onJumpToWiki,
-  onJumpToDocs,
   onNotify
 }) => {
-  const [graphStyle, setGraphStyle] = useState<'tricolor' | 'domain'>('tricolor');
+  // Authorized roles can toggle between Graph & Semantic Rule Config inside Ontology tab
+  const [subView, setSubView] = useState<'graph' | 'semantics'>('graph');
   const [triFilters, setTriFilters] = useState<{ concept: boolean; property: boolean; instance: boolean }>({
     concept: true,
     property: true,
@@ -92,7 +79,6 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
   const [triPos, setTriPos] = useState<Record<string, { x: number; y: number }>>({});
   const [selectedTriId, setSelectedTriId] = useState<string | null>(null);
   const [triFocusOnly, setTriFocusOnly] = useState(false);
-  const [selectedConceptKey, setSelectedConceptKey] = useState<string | null>('专业课程');
 
   // Drill-down mode state
   const [drillState, setDrillState] = useState<{
@@ -100,14 +86,23 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
     subMode: 'table' | 'bench_matrix' | '7elem';
     data: ConceptInstancesPayload | null;
   } | null>(null);
+  const [benchmarkModal, setBenchmarkModal] = useState<BenchmarkPlanItem | null>(null);
 
-  // Action & Benchmark detail modal
-  const [modalState, setModalState] = useState<
-    | { kind: 'validate'; validation: ValidationReportData; guardrails: GuardrailItem[] }
-    | { kind: 'simulate'; scenarios: SimulationScenario[]; activeIdx: number }
-    | { kind: 'benchmark'; plan: BenchmarkPlanItem }
-    | null
-  >(null);
+  // Semantic Rule Config Table state (visible ONLY when canEditSemantics === true)
+  const [semQuery, setSemQuery] = useState('');
+  const [semCat, setSemCat] = useState('全部');
+  const [semStatus, setSemStatus] = useState('全部');
+  const [selectedTermId, setSelectedTermId] = useState<string | null>(null);
+  const [isCreatingSem, setIsCreatingSem] = useState(false);
+  const [fCat, setFCat] = useState('权威术语');
+  const [fName, setFName] = useState('');
+  const [fDef, setFDef] = useState('');
+  const [fRule, setFRule] = useState('');
+  const [fSyn, setFSyn] = useState('');
+  const [fConcept, setFConcept] = useState('培养规范');
+  const [fSrc, setFSrc] = useState('专业负责人审定');
+  const [fNote, setFNote] = useState('');
+  const [savingSem, setSavingSem] = useState(false);
 
   // Pan & zoom for Tri-Color canvas
   const triStageRef = useRef<HTMLDivElement>(null);
@@ -122,7 +117,14 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
     moved: boolean;
   }>({ mode: 'none', nodeId: null, sx: 0, sy: 0, startX: 0, startY: 0, moved: false });
 
-  // Reset positions when switching major scope
+  // Guard: non-privileged users never enter semantics config
+  useEffect(() => {
+    if (!canEditSemantics && subView === 'semantics') {
+      setSubView('graph');
+    }
+  }, [canEditSemantics, subView]);
+
+  // Reset positions & selection when switching major scope
   useEffect(() => {
     const pos: Record<string, { x: number; y: number }> = {};
     for (const n of snapshot.tri_color_graph?.nodes || []) {
@@ -135,9 +137,37 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
       null;
     setSelectedTriId(defaultNode?.id || null);
     setTriFocusOnly(false);
-    setSelectedConceptKey(defaultNode?.concept_key || '专业课程');
     setDrillState(null);
-  }, [snapshot.scope, snapshot.tri_color_graph]);
+    setSelectedTermId(snapshot.semantics?.[0]?.term_id || null);
+    setIsCreatingSem(false);
+  }, [snapshot.scope, snapshot.tri_color_graph, snapshot.semantics]);
+
+  const selectedTerm = useMemo<OntologySemanticItem | null>(() => {
+    if (isCreatingSem) return null;
+    return (snapshot.semantics || []).find((s) => s.term_id === selectedTermId) || null;
+  }, [isCreatingSem, selectedTermId, snapshot.semantics]);
+
+  useEffect(() => {
+    if (isCreatingSem) {
+      setFCat('权威术语');
+      setFName('');
+      setFDef('');
+      setFRule('');
+      setFSyn('');
+      setFConcept(snapshot.concept_skeleton?.nodes?.[0]?.key || '培养规范');
+      setFSrc('专业负责人审定');
+      setFNote('');
+    } else if (selectedTerm) {
+      setFCat(selectedTerm.category || '权威术语');
+      setFName(selectedTerm.term_name || '');
+      setFDef(selectedTerm.standard_definition || '');
+      setFRule(selectedTerm.formula_or_rule || '');
+      setFSyn((selectedTerm.synonyms || []).join('、'));
+      setFConcept(selectedTerm.related_concept || '培养规范');
+      setFSrc(selectedTerm.authority_source || '');
+      setFNote(selectedTerm.reviewer_note || '');
+    }
+  }, [isCreatingSem, selectedTerm, snapshot.concept_skeleton]);
 
   const triFitView = useCallback(() => {
     const wrap = triStageRef.current;
@@ -167,11 +197,11 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
   }, [snapshot.tri_color_graph, triFilters, triPos]);
 
   useEffect(() => {
-    if (graphStyle === 'tricolor' && !drillState && Object.keys(triPos).length > 0) {
+    if (subView === 'graph' && !drillState && Object.keys(triPos).length > 0) {
       const t = window.setTimeout(triFitView, 35);
       return () => window.clearTimeout(t);
     }
-  }, [graphStyle, drillState, snapshot.scope, triFitView, Object.keys(triPos).length]);
+  }, [subView, drillState, snapshot.scope, triFitView, Object.keys(triPos).length]);
 
   const openDrill = useCallback(
     async (conceptKey: string, forcedSub?: string) => {
@@ -180,7 +210,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
         data = await onFetchConceptInstances(conceptKey);
       }
       if (!data) {
-        onNotify(`暂无「${conceptKey}」的实例数据`, 'error');
+        onNotify(`暂无「${conceptKey}」的明细数据`, 'error');
         return;
       }
       const subMode: 'table' | 'bench_matrix' | '7elem' =
@@ -198,33 +228,29 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
     [snapshot.instances_by_concept, onFetchConceptInstances, onNotify]
   );
 
-  useEffect(() => {
-    if (initialDrill?.conceptKey) {
-      void openDrill(initialDrill.conceptKey, initialDrill.subMode);
-      onConsumeInitialDrill?.();
+  const handleSaveSemantic = async (status: '已审定' | '待审定') => {
+    if (!canEditSemantics || !fName.trim()) return;
+    setSavingSem(true);
+    try {
+      await onSaveSemantic(isCreatingSem ? null : selectedTermId, {
+        scope: snapshot.scope,
+        category: fCat,
+        term_name: fName.trim(),
+        standard_definition: fDef.trim(),
+        formula_or_rule: fRule.trim(),
+        synonyms: fSyn
+          .split(/[、,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        related_concept: fConcept,
+        authority_source: fSrc.trim(),
+        reviewer_note: fNote.trim(),
+        review_status: status
+      });
+      setIsCreatingSem(false);
+    } finally {
+      setSavingSem(false);
     }
-  }, [initialDrill, openDrill, onConsumeInitialDrill]);
-
-  const runValidate = async () => {
-    const res = await onRunAction('validate', { scope: snapshot.scope });
-    const validation = (res?.validation as ValidationReportData | undefined) || snapshot.validation;
-    const guardrails = (res?.guardrails as GuardrailItem[] | undefined) || snapshot.guardrails || [];
-    if (validation) setModalState({ kind: 'validate', validation, guardrails });
-  };
-
-  const runSimulate = async (simIdx = 0) => {
-    const res = await onRunAction('simulate', { scope: snapshot.scope, sim_index: simIdx });
-    const scenarios = (res?.scenarios as SimulationScenario[] | undefined) || snapshot.simulations || [];
-    if (scenarios.length > 0) setModalState({ kind: 'simulate', scenarios, activeIdx: simIdx });
-  };
-
-  const executeAction = (act: ConceptActionDetail) => {
-    if (act.kind === 'validate') void runValidate();
-    else if (act.kind === 'simulate') void runSimulate(act.sim_index ?? 0);
-    else if (act.kind === 'nav_docs') onJumpToDocs(act.query);
-    else if (act.kind === 'nav_wiki' && act.slug) onJumpToWiki(act.slug);
-    else if (act.kind === 'drill_instances') void openDrill(act.concept || selectedConceptKey || '专业课程');
-    else if (act.kind === 'export') onNotify('可在「语义」视图底部一键复制 Apache Ossie / OWL / Neo4j Cypher 标准导出文件');
   };
 
   const visTriNodes = useMemo(
@@ -248,22 +274,40 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
     return set;
   }, [selectedTriId, visTriEdges]);
 
+  const triNodeMap = useMemo(
+    () => new Map((snapshot.tri_color_graph?.nodes || []).map((n) => [n.id, n])),
+    [snapshot.tri_color_graph]
+  );
+
   const selectedTriNode = useMemo(
     () => (snapshot.tri_color_graph?.nodes || []).find((n) => n.id === selectedTriId) || null,
     [snapshot.tri_color_graph, selectedTriId]
   );
 
   const selectedConceptMeta = useMemo(() => {
-    const key = graphStyle === 'tricolor' ? selectedTriNode?.concept_key : selectedConceptKey;
+    const key = selectedTriNode?.concept_key;
     return (snapshot.concept_skeleton?.nodes || []).find((n) => n.key === key) || null;
-  }, [graphStyle, selectedTriNode, selectedConceptKey, snapshot.concept_skeleton]);
+  }, [selectedTriNode, snapshot.concept_skeleton]);
 
-  const benchCount = snapshot.benchmark_plans?.collected_count ?? snapshot.benchmark_plans?.plans?.length ?? 0;
+  const filteredSemantics = useMemo(() => {
+    const ql = semQuery.trim().toLowerCase();
+    return (snapshot.semantics || []).filter((s) => {
+      if (semCat !== '全部' && s.category !== semCat) return false;
+      if (semStatus !== '全部' && s.review_status !== semStatus) return false;
+      if (ql) {
+        const hay = `${s.term_name} ${s.standard_definition} ${s.formula_or_rule || ''} ${(s.synonyms || []).join(' ')} ${s.related_concept}`.toLowerCase();
+        if (!hay.includes(ql)) return false;
+      }
+      return true;
+    });
+  }, [snapshot.semantics, semQuery, semCat, semStatus]);
+
+  const reviewedCount = (snapshot.semantics || []).filter((s) => s.review_status === '已审定').length;
   const flagshipCourse = snapshot.active_major?.flagship_course || '示范核心课';
 
   // ---- Instance Drill-Down Mode ----
   if (drillState) {
-    const { conceptKey, subMode, data } = drillState;
+    const { conceptKey, subMode: dSub, data } = drillState;
     const bm = data?.benchmark_matrix || snapshot.benchmark_plans;
     const sevenRows = snapshot.two_layer_graph?.layer2_course_7elem?.rows || [];
 
@@ -275,7 +319,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
               <ArrowLeft size={13} /> 返回本体图谱
             </button>
             <h3>
-              {conceptKey} · {snapshot.active_major?.major_name}实例
+              {conceptKey} · {snapshot.active_major?.major_name}明细
             </h3>
             <span className="badge">共 {data?.count ?? 0} 条</span>
           </div>
@@ -285,17 +329,17 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
               <>
                 <button
                   type="button"
-                  className={`kb-rich-pill ${subMode === 'table' ? 'active' : ''}`}
+                  className={`kb-rich-pill ${dSub === 'table' ? 'active' : ''}`}
                   onClick={() => setDrillState((s) => (s ? { ...s, subMode: 'table' } : s))}
                 >
-                  实例明细表
+                  课程清单
                 </button>
                 <button
                   type="button"
-                  className={`kb-rich-pill ${subMode === '7elem' ? 'active' : ''}`}
+                  className={`kb-rich-pill ${dSub === '7elem' ? 'active' : ''}`}
                   onClick={() => setDrillState((s) => (s ? { ...s, subMode: '7elem' } : s))}
                 >
-                  《{flagshipCourse}》七要素图谱
+                  《{flagshipCourse}》七要素明细
                 </button>
               </>
             )}
@@ -303,17 +347,17 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
               <>
                 <button
                   type="button"
-                  className={`kb-rich-pill ${subMode === 'bench_matrix' ? 'active' : ''}`}
+                  className={`kb-rich-pill ${dSub === 'bench_matrix' ? 'active' : ''}`}
                   onClick={() => setDrillState((s) => (s ? { ...s, subMode: 'bench_matrix' } : s))}
                 >
-                  标杆量化对标矩阵（已采 {bm?.collected_count || 0} 校）
+                  标杆院校对标（{bm?.collected_count || 0} 校）
                 </button>
                 <button
                   type="button"
-                  className={`kb-rich-pill ${subMode === 'table' ? 'active' : ''}`}
+                  className={`kb-rich-pill ${dSub === 'table' ? 'active' : ''}`}
                   onClick={() => setDrillState((s) => (s ? { ...s, subMode: 'table' } : s))}
                 >
-                  标杆院校清册全表（{data.count} 校）
+                  全部院校清册（{data.count} 校）
                 </button>
               </>
             )}
@@ -322,82 +366,72 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
 
         {data?.note && <p className="kb-rich-muted" style={{ margin: '0 0 10px' }}>{data.note}</p>}
 
-        {subMode === 'bench_matrix' && bm ? (
-          <div>
-            <div className="kb-readonly-tip" style={{ marginBottom: 12 }}>
-              <strong>隔离边界：</strong>
-              {bm.isolation_boundary}
-            </div>
-            <div className="telo-lib-table-wrap">
-              <table className="telo-lib-table">
-                <thead>
-                  <tr>
-                    <th>院校与标杆类别</th>
-                    <th>对应专业与年级</th>
-                    <th>总学分 / 学时</th>
-                    <th>实践占比</th>
-                    <th>选修占比</th>
-                    <th>核心课程与改革亮点</th>
-                    <th>原件详阅</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr className="kb-baseline-row">
+        {dSub === 'bench_matrix' && bm ? (
+          <div className="telo-lib-table-wrap">
+            <table className="telo-lib-table">
+              <thead>
+                <tr>
+                  <th>院校与标杆类别</th>
+                  <th>对应专业与年级</th>
+                  <th>总学分 / 学时</th>
+                  <th>实践占比</th>
+                  <th>选修占比</th>
+                  <th>核心课程与改革亮点</th>
+                  <th>原件详阅</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="kb-baseline-row">
+                  <td>
+                    <strong>{bm.school_baseline.school_name}</strong>
+                    <div style={{ marginTop: 4 }}><span className="campus-status-pill ok">本校真源</span></div>
+                  </td>
+                  <td>{bm.school_baseline.program_name}</td>
+                  <td><strong>{bm.school_baseline.total_credits} / {bm.school_baseline.total_hours}</strong></td>
+                  <td><span className="campus-status-pill ok">{bm.school_baseline.practice_ratio}</span></td>
+                  <td>{bm.school_baseline.elective_ratio}</td>
+                  <td>共 {bm.school_baseline.course_count} 门课（17 门公基锁定、{bm.school_baseline.core_courses?.length || 0} 门核心课）</td>
+                  <td><span className="badge brand">基准真源</span></td>
+                </tr>
+                {bm.plans.map((p) => (
+                  <tr key={p.plan_id}>
                     <td>
-                      <strong>{bm.school_baseline.school_name}</strong>
-                      <div style={{ marginTop: 4 }}><span className="campus-status-pill ok">本校真源</span></div>
+                      <strong>{p.school_name}</strong>（{p.province}）
+                      <div style={{ marginTop: 4 }}>
+                        <span className={`campus-status-pill ${p.tier === '同层职业本科标杆' ? 'ok' : 'warn'}`}>{p.tier}</span>
+                      </div>
                     </td>
-                    <td>{bm.school_baseline.program_name}</td>
-                    <td><strong>{bm.school_baseline.total_credits} / {bm.school_baseline.total_hours}</strong></td>
-                    <td><span className="campus-status-pill ok">{bm.school_baseline.practice_ratio}</span></td>
-                    <td>{bm.school_baseline.elective_ratio}</td>
-                    <td>共 {bm.school_baseline.course_count} 门课（17 门公基锁定、{bm.school_baseline.core_courses?.length || 0} 门核心课、职本能力 100% 覆盖）</td>
-                    <td><span className="badge brand">基准真源</span></td>
+                    <td>
+                      {p.program_name}
+                      <div className="kb-rich-muted" style={{ fontSize: 11 }}>{p.grade_year} · {p.source_completeness}</div>
+                    </td>
+                    <td>
+                      <strong>{p.total_credits}</strong>
+                      <div className="kb-rich-muted" style={{ fontSize: 11 }}>{p.total_hours}</div>
+                    </td>
+                    <td><strong>{p.practice_ratio}</strong></td>
+                    <td>{p.elective_ratio}</td>
+                    <td style={{ maxWidth: 320 }}>
+                      <div style={{ fontSize: 12 }}>
+                        <strong>核心课：</strong>
+                        {p.core_courses.slice(0, 5).join('、')}
+                        {p.core_courses.length > 5 ? ` 等 ${p.core_courses.length} 门` : ''}
+                      </div>
+                      <div className="kb-rich-muted" style={{ fontSize: 11.5, marginTop: 3 }}>
+                        {p.takeaway_for_shanke.slice(0, 74)}…
+                      </div>
+                    </td>
+                    <td>
+                      <button type="button" className="btn xs primary" onClick={() => setBenchmarkModal(p)}>
+                        看对标详情
+                      </button>
+                    </td>
                   </tr>
-                  {bm.plans.map((p) => (
-                    <tr key={p.plan_id}>
-                      <td>
-                        <strong>{p.school_name}</strong>（{p.province}）
-                        <div style={{ marginTop: 4 }}>
-                          <span className={`campus-status-pill ${p.tier === '同层职业本科标杆' ? 'ok' : 'warn'}`}>{p.tier}</span>
-                        </div>
-                      </td>
-                      <td>
-                        {p.program_name}
-                        <div className="kb-rich-muted" style={{ fontSize: 11 }}>{p.grade_year} · {p.source_completeness}</div>
-                      </td>
-                      <td>
-                        <strong>{p.total_credits}</strong>
-                        <div className="kb-rich-muted" style={{ fontSize: 11 }}>{p.total_hours}</div>
-                      </td>
-                      <td><strong>{p.practice_ratio}</strong></td>
-                      <td>{p.elective_ratio}</td>
-                      <td style={{ maxWidth: 320 }}>
-                        <div style={{ fontSize: 12 }}>
-                          <strong>核心课：</strong>
-                          {p.core_courses.slice(0, 5).join('、')}
-                          {p.core_courses.length > 5 ? ` 等 ${p.core_courses.length} 门` : ''}
-                        </div>
-                        <div className="kb-rich-muted" style={{ fontSize: 11.5, marginTop: 3 }}>
-                          {p.takeaway_for_shanke.slice(0, 74)}…
-                        </div>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn xs primary"
-                          onClick={() => setModalState({ kind: 'benchmark', plan: p })}
-                        >
-                          看对标详情
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
           </div>
-        ) : subMode === '7elem' ? (
+        ) : dSub === '7elem' ? (
           <div className="telo-lib-table-wrap">
             <table className="telo-lib-table">
               <thead>
@@ -430,9 +464,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
           <div className="telo-lib-table-wrap">
             <table className="telo-lib-table">
               <thead>
-                <tr>
-                  {(data?.columns || []).map((c) => <th key={c}>{c}</th>)}
-                </tr>
+                <tr>{(data?.columns || []).map((c) => <th key={c}>{c}</th>)}</tr>
               </thead>
               <tbody>
                 {(data?.rows || []).map((row, idx) => (
@@ -443,11 +475,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                         const foundPlan = bm?.plans?.find((p) => p.plan_id === row._plan_id);
                         return (
                           <td key={c}>
-                            <button
-                              type="button"
-                              className="btn xs"
-                              onClick={() => foundPlan && setModalState({ kind: 'benchmark', plan: foundPlan })}
-                            >
+                            <button type="button" className="btn xs" onClick={() => foundPlan && setBenchmarkModal(foundPlan)}>
                               已采 · 看对标详情
                             </button>
                           </td>
@@ -462,259 +490,259 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
           </div>
         )}
 
-        {renderModal()}
+        {benchmarkModal && (
+          <div className="modal-backdrop" onClick={() => setBenchmarkModal(null)}>
+            <div className="dialog-box" style={{ maxWidth: 740, maxHeight: '84vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
+              <div className="dialog-head">
+                <h3>{benchmarkModal.school_name} · {benchmarkModal.program_name}</h3>
+                <button type="button" className="icon-btn" onClick={() => setBenchmarkModal(null)}><X size={16} /></button>
+              </div>
+              <div className="dialog-body">
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="badge brand">{benchmarkModal.tier} · {benchmarkModal.province}</span>
+                  <span className="badge">{benchmarkModal.grade_year}</span>
+                </div>
+                <div className="kb-sim-grid-4">
+                  <div className="kb-mini-stat"><span>总学分 / 学时</span><strong>{benchmarkModal.total_credits} / {benchmarkModal.total_hours}</strong></div>
+                  <div className="kb-mini-stat"><span>实践占比</span><strong>{benchmarkModal.practice_ratio}</strong></div>
+                  <div className="kb-mini-stat"><span>公共基础占比</span><strong>{benchmarkModal.public_ratio || '—'}</strong></div>
+                  <div className="kb-mini-stat"><span>选修占比</span><strong>{benchmarkModal.elective_ratio}</strong></div>
+                </div>
+                <div className="kb-rich-source-box"><strong>直接借鉴要点：</strong>{benchmarkModal.takeaway_for_shanke}</div>
+                {benchmarkModal.highlights && <div className="kb-rich-source-box"><strong>培养模式与特色：</strong>{benchmarkModal.highlights}</div>}
+                <div className="kb-rich-source-box"><strong>专业核心课程（{benchmarkModal.core_courses.length} 门）：</strong>{benchmarkModal.core_courses.join('、')}</div>
+                {benchmarkModal.source_url && (
+                  <a className="btn sm primary" href={benchmarkModal.source_url} target="_blank" rel="noopener noreferrer" style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
+                    <ExternalLink size={12} /> 访问高校官网出处
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
-  function renderModal() {
-    if (!modalState) return null;
-    if (modalState.kind === 'validate') {
-      const { validation, guardrails } = modalState;
-      return (
-        <div className="modal-backdrop" onClick={() => setModalState(null)}>
-          <div className="dialog-box" style={{ maxWidth: 740, maxHeight: '84vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
-            <div className="dialog-head">
-              <h3>职本红线与本体硬约束校验报告</h3>
-              <button type="button" className="icon-btn" onClick={() => setModalState(null)}><X size={16} /></button>
-            </div>
-            <div className="dialog-body">
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <span className="campus-status-pill ok">正向硬约束 {validation.passed_count}/{validation.total_count} 全部通过</span>
-                <span className="badge brand">负向越权护栏 {guardrails.filter((g) => g.blocked).length}/{guardrails.length} 全部拦截</span>
-              </div>
-              <h4 style={{ margin: '6px 0 4px', fontSize: 13.5 }}>6 组正向本体红线校验</h4>
-              {validation.checks.map((c, idx) => (
-                <div key={idx} className="kb-modal-check-row">
-                  <div>
-                    <strong>{c.name}</strong>
-                    <div className="kb-rich-muted" style={{ fontSize: 12 }}>{c.detail}</div>
-                  </div>
-                  <span className={`campus-status-pill ${c.passed ? 'ok' : 'err'}`}>{c.passed ? '通过' : '不通过'}</span>
-                </div>
-              ))}
-              <h4 style={{ margin: '10px 0 4px', fontSize: 13.5 }}>6 项负向越权与脏写拦截实证</h4>
-              {guardrails.map((g, idx) => (
-                <div key={idx} className="kb-modal-check-row">
-                  <div style={{ fontSize: 12.2 }}>{g.reason}</div>
-                  <span className={`campus-status-pill ${g.blocked ? 'ok' : 'err'}`}>{g.blocked ? '已拦截' : '漏放'}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    if (modalState.kind === 'simulate') {
-      const { scenarios, activeIdx } = modalState;
-      const cur = scenarios[activeIdx] || scenarios[0];
-      if (!cur) return null;
-      return (
-        <div className="modal-backdrop" onClick={() => setModalState(null)}>
-          <div className="dialog-box" style={{ maxWidth: 820, maxHeight: '84vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
-            <div className="dialog-head">
-              <h3>三态锁上游变更影响推演</h3>
-              <button type="button" className="icon-btn" onClick={() => setModalState(null)}><X size={16} /></button>
-            </div>
-            <div className="dialog-body">
-              <div className="kb-rich-pills">
-                {scenarios.map((s, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    className={`kb-rich-pill ${idx === activeIdx ? 'active' : ''}`}
-                    onClick={() => setModalState({ kind: 'simulate', scenarios, activeIdx: idx })}
-                  >
-                    场景 {idx + 1}：{s.title.slice(0, 20)}…
-                  </button>
-                ))}
-              </div>
-              <div>
-                <strong>{cur.title}</strong>
-                <div className="kb-rich-muted" style={{ fontSize: 12.2, marginTop: 3 }}>触发事件：{cur.trigger}</div>
-              </div>
-              <div className="kb-sim-grid-3">
-                <div className="kb-sim-col is-auto">
-                  <div className="kb-sim-col-title">自动联动</div>
-                  <ul className="kb-compact-ul">
-                    {(cur.impact_by_lock.AUTO.length ? cur.impact_by_lock.AUTO : ['本场景无自动联动项']).map((x, i) => <li key={i}>{x}</li>)}
-                  </ul>
-                </div>
-                <div className="kb-sim-col is-alert">
-                  <div className="kb-sim-col-title">变动提醒（不覆盖成熟课）</div>
-                  <ul className="kb-compact-ul">
-                    {(cur.impact_by_lock.ALERT.length ? cur.impact_by_lock.ALERT : ['本场景无提醒项']).map((x, i) => <li key={i}>{x}</li>)}
-                  </ul>
-                </div>
-                <div className="kb-sim-col is-locked">
-                  <div className="kb-sim-col-title">已锁定 / 隔离保护</div>
-                  <ul className="kb-compact-ul">
-                    {(cur.impact_by_lock.LOCKED.length ? cur.impact_by_lock.LOCKED : ['本场景无锁定拦截']).map((x, i) => <li key={i}>{x}</li>)}
-                  </ul>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    const p = modalState.plan;
-    return (
-      <div className="modal-backdrop" onClick={() => setModalState(null)}>
-        <div className="dialog-box" style={{ maxWidth: 740, maxHeight: '84vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
-          <div className="dialog-head">
-            <h3>{p.school_name} · {p.program_name}</h3>
-            <button type="button" className="icon-btn" onClick={() => setModalState(null)}><X size={16} /></button>
-          </div>
-          <div className="dialog-body">
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <span className="campus-status-pill warn">外部标杆参考（隔离域，不混入本校真源）</span>
-              <span className="badge brand">{p.tier} · {p.province}</span>
-              <span className="badge">{p.grade_year}</span>
-            </div>
-            <div className="kb-sim-grid-4">
-              <div className="kb-mini-stat"><span>总学分 / 学时</span><strong>{p.total_credits} / {p.total_hours}</strong></div>
-              <div className="kb-mini-stat"><span>实践占比</span><strong>{p.practice_ratio}</strong></div>
-              <div className="kb-mini-stat"><span>公共基础占比</span><strong>{p.public_ratio || '—'}</strong></div>
-              <div className="kb-mini-stat"><span>选修占比</span><strong>{p.elective_ratio}</strong></div>
-            </div>
-            <div className="kb-rich-source-box"><strong>直接借鉴要点：</strong>{p.takeaway_for_shanke}</div>
-            {p.highlights && <div className="kb-rich-source-box"><strong>培养模式与特色：</strong>{p.highlights}</div>}
-            <div className="kb-rich-source-box"><strong>专业核心课程（{p.core_courses.length} 门）：</strong>{p.core_courses.join('、')}</div>
-            {p.source_url && (
-              <a className="btn sm primary" href={p.source_url} target="_blank" rel="noopener noreferrer" style={{ alignSelf: 'flex-start', textDecoration: 'none' }}>
-                <ExternalLink size={12} /> 访问高校官网出处
-              </a>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // ---- Graph Mode (Tri-Color OR 3-Domain 21-Concept Architecture) ----
-  const triNodeMap = new Map((snapshot.tri_color_graph?.nodes || []).map((n) => [n.id, n]));
-  const conceptNodeMap = new Map((snapshot.concept_skeleton?.nodes || []).map((n) => [n.key, n]));
-
-  const domainRelatedSet = new Set<string>();
-  if (selectedConceptKey) {
-    domainRelatedSet.add(selectedConceptKey);
-    for (const e of snapshot.concept_skeleton?.edges || []) {
-      if (e.source === selectedConceptKey) domainRelatedSet.add(e.target);
-      if (e.target === selectedConceptKey) domainRelatedSet.add(e.source);
-    }
-  }
-
-  const domainBoxes = [
-    { x: 24, y: 20, w: 786, h: 112, title: '国家标准域（只读共享，全校对齐）', style: DOMAIN_STYLE['国家标准域'] },
-    { x: 856, y: 20, w: 584, h: 112, title: '校级治理域（统一规约与锁定底板）', style: DOMAIN_STYLE['校级治理域'] },
-    { x: 24, y: 162, w: 1510, h: 426, title: `专业本体域（${snapshot.active_major?.major_name || ''} · 独立本体空间，跨专业隔离不互扰）`, style: DOMAIN_STYLE['专业本体域'] }
-  ];
-
-  const inspectorEdgesIn =
-    graphStyle === 'tricolor' && selectedTriNode
-      ? visTriEdges.filter((e) => e.target === selectedTriNode.id)
-      : [];
-  const inspectorEdgesOut =
-    graphStyle === 'tricolor' && selectedTriNode
-      ? visTriEdges.filter((e) => e.source === selectedTriNode.id)
-      : [];
+  const inspectorEdgesIn = selectedTriNode ? visTriEdges.filter((e) => e.target === selectedTriNode.id) : [];
+  const inspectorEdgesOut = selectedTriNode ? visTriEdges.filter((e) => e.source === selectedTriNode.id) : [];
 
   return (
     <div className="kb-ont-rich-shell" data-testid="kb-ontology-graph">
-      {/* Toolbar */}
-      <div className="kb-rich-toolbar">
-        <div className="kb-rich-toolbar-left">
+      {/* Subtle Permission-Gated Sub-View Bar: ONLY visible to Admins / Major Leads who can configure Agent semantics */}
+      {canEditSemantics && (
+        <div className="kb-ont-perm-bar" data-testid="kb-ontology-perm-bar">
           <div className="admin-v21-seg">
             <button
               type="button"
-              className={graphStyle === 'tricolor' ? 'active' : ''}
-              onClick={() => setGraphStyle('tricolor')}
+              className={subView === 'graph' ? 'active' : ''}
+              onClick={() => setSubView('graph')}
             >
-              <Network size={12} /> 本体图谱（三色圆点）
+              <Network size={12} /> 本体图谱
             </button>
             <button
               type="button"
-              className={graphStyle === 'domain' ? 'active' : ''}
-              onClick={() => setGraphStyle('domain')}
+              data-testid="kb-ontology-semantics-tab"
+              className={subView === 'semantics' ? 'active' : ''}
+              onClick={() => setSubView('semantics')}
             >
-              <Layers size={12} /> 领域架构（三域脑图）
+              <SlidersHorizontal size={12} /> 语义口径配置（{reviewedCount}/{snapshot.semantics?.length || 0}）
             </button>
           </div>
+          <span className="kb-rich-stat-text">
+            {subView === 'semantics'
+              ? '已审定的业务术语、计算公式与同义词会自动注入 Agent 上下文并供本体查询工具实时调用'
+              : '点击画布右上角色标筛选类型，点击空白处取消高亮'}
+          </span>
+        </div>
+      )}
 
-          {graphStyle === 'tricolor' && (
-            <div className="kb-tri-checkboxes">
-              <label>
+      {subView === 'semantics' && canEditSemantics ? (
+        /* ---------- Commercial Semantic Rule Config Table (Authorized Roles Only) ---------- */
+        <div className="kb-sem-cfg-shell" data-testid="kb-semantic-config">
+          <div className="kb-rich-toolbar">
+            <div className="kb-rich-toolbar-left">
+              <div className="admin-search-input" style={{ width: 240 }}>
+                <Search size={14} />
                 <input
-                  type="checkbox"
-                  checked={triFilters.concept}
-                  onChange={(e) => setTriFilters((f) => ({ ...f, concept: e.target.checked }))}
+                  placeholder="搜索术语、计算公式或同义词…"
+                  value={semQuery}
+                  onChange={(e) => setSemQuery(e.target.value)}
                 />
-                <span>概念类(绿)</span>
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={triFilters.property}
-                  onChange={(e) => setTriFilters((f) => ({ ...f, property: e.target.checked }))}
-                />
-                <span>规范参数(蓝)</span>
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={triFilters.instance}
-                  onChange={(e) => setTriFilters((f) => ({ ...f, instance: e.target.checked }))}
-                />
-                <span>业务实例(黄)</span>
-              </label>
+              </div>
+              <div className="kb-rich-pills">
+                {['全部', '权威术语', '计算口径', '培养规范'].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`kb-rich-pill ${semCat === c ? 'active' : ''}`}
+                    onClick={() => setSemCat(c)}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
-        </div>
 
-        <div className="kb-rich-toolbar-right">
-          <button
-            type="button"
-            className="btn xs"
-            onClick={() => void openDrill('标杆院校', 'bench_matrix')}
-          >
-            标杆人培对标矩阵（已采 {benchCount} 校）
-          </button>
-          <button
-            type="button"
-            className="btn xs"
-            onClick={() => void openDrill('专业课程', '7elem')}
-          >
-            查看《{flagshipCourse}》7 要素明细
-          </button>
-          <button
-            type="button"
-            className="btn xs"
-            onClick={() => {
-              if (graphStyle === 'tricolor') {
-                setTriFocusOnly(false);
-                setSelectedTriId(null);
-              } else {
-                setSelectedConceptKey(null);
-              }
-            }}
-          >
-            <RotateCcw size={12} /> 取消高亮
-          </button>
-        </div>
-      </div>
+            <div className="kb-rich-toolbar-right">
+              <select
+                className="select-input is-compact"
+                value={semStatus}
+                onChange={(e) => setSemStatus(e.target.value)}
+                aria-label="按审定状态筛选"
+              >
+                <option value="全部">全部状态</option>
+                <option value="已审定">已审定（Agent 生效）</option>
+                <option value="待审定">待审定</option>
+              </select>
+              <button
+                type="button"
+                className="btn xs primary"
+                onClick={() => setIsCreatingSem(true)}
+              >
+                <Plus size={12} /> 新增口径
+              </button>
+            </div>
+          </div>
 
-      {/* Main Split: Graph Stage + Right Inspector */}
-      <div className="kb-rich-split">
-        <div className="kb-rich-main">
-          {graphStyle === 'tricolor' ? (
+          <div className="kb-rich-split">
+            <div className="kb-rich-main">
+              <div className="telo-lib-table-wrap">
+                <table className="telo-lib-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: '24%' }}>规范名称</th>
+                      <th style={{ width: '13%' }}>分类</th>
+                      <th>计算公式 / 约束规则</th>
+                      <th style={{ width: '15%' }}>关联概念</th>
+                      <th style={{ width: '12%' }}>状态</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSemantics.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', color: 'var(--ds-text-muted)', padding: 24 }}>
+                          暂无匹配的语义口径配置
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSemantics.map((item) => {
+                        const active = !isCreatingSem && selectedTermId === item.term_id;
+                        return (
+                          <tr
+                            key={item.term_id}
+                            className={active ? 'kb-baseline-row' : undefined}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              setIsCreatingSem(false);
+                              setSelectedTermId(item.term_id);
+                            }}
+                          >
+                            <td>
+                              <strong>{item.term_name}</strong>
+                              {item.synonyms && item.synonyms.length > 0 && (
+                                <div className="kb-rich-muted" style={{ fontSize: 11, marginTop: 2 }}>
+                                  同义词：{item.synonyms.slice(0, 3).join('、')}
+                                </div>
+                              )}
+                            </td>
+                            <td><span className="badge">{item.category}</span></td>
+                            <td style={{ fontSize: 12.2, color: 'var(--ds-text-secondary)' }}>
+                              {item.formula_or_rule || item.standard_definition}
+                            </td>
+                            <td><span className="badge">{item.related_concept}</span></td>
+                            <td>
+                              <span className={`campus-status-pill ${item.review_status === '已审定' ? 'ok' : 'warn'}`}>
+                                {item.review_status}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <aside className="kb-rich-inspector">
+              <div className="kb-rich-inspector-head">
+                <h3>{isCreatingSem ? '新增 Agent 语义口径' : selectedTerm ? `编辑口径 · ${selectedTerm.term_name}` : '语义口径配置'}</h3>
+              </div>
+
+              {!isCreatingSem && !selectedTerm ? (
+                <p className="kb-rich-muted">点击左侧表格任一词条，查看或审定 Agent 执行口径与公式。</p>
+              ) : (
+                <div className="kb-rich-form">
+                  <div className="admin-form-field">
+                    <label>分类</label>
+                    <select className="field-select" value={fCat} onChange={(e) => setFCat(e.target.value)}>
+                      <option value="权威术语">权威术语</option>
+                      <option value="计算口径">计算口径</option>
+                      <option value="培养规范">培养规范</option>
+                    </select>
+                  </div>
+                  <div className="admin-form-field">
+                    <label>规范中文名称</label>
+                    <input className="text-input" value={fName} onChange={(e) => setFName(e.target.value)} />
+                  </div>
+                  <div className="admin-form-field">
+                    <label>业务定义</label>
+                    <textarea className="text-input" rows={3} value={fDef} onChange={(e) => setFDef(e.target.value)} />
+                  </div>
+                  <div className="admin-form-field">
+                    <label>计算公式 / 硬约束口径（供 Agent 核算遵照）</label>
+                    <textarea className="text-input" rows={3} value={fRule} onChange={(e) => setFRule(e.target.value)} />
+                  </div>
+                  <div className="admin-form-field">
+                    <label>同义词（顿号或逗号分隔）</label>
+                    <input className="text-input" value={fSyn} onChange={(e) => setFSyn(e.target.value)} />
+                  </div>
+                  <div className="admin-form-field">
+                    <label>关联本体概念</label>
+                    <select className="field-select" value={fConcept} onChange={(e) => setFConcept(e.target.value)}>
+                      {(snapshot.concept_skeleton?.nodes || []).map((n) => (
+                        <option key={n.key} value={n.key}>{n.key}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="admin-form-field">
+                    <label>审定备注</label>
+                    <input className="text-input" value={fNote} placeholder="记录本次口径修订说明（可选）" onChange={(e) => setFNote(e.target.value)} />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      style={{ flex: 1 }}
+                      disabled={savingSem || !fName.trim()}
+                      onClick={() => void handleSaveSemantic('已审定')}
+                    >
+                      <Check size={13} /> 保存并生效
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={savingSem || !fName.trim()}
+                      onClick={() => void handleSaveSemantic('待审定')}
+                    >
+                      存为待审
+                    </button>
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        </div>
+      ) : (
+        /* ---------- Clean Tri-Color Ontology Graph + Minimalist 3-Block Node Inspector ---------- */
+        <div className="kb-rich-split">
+          <div className="kb-rich-main">
             <div
               ref={triStageRef}
               className="kb-rich-stage kb-ont-stage-tall"
               onMouseDown={(e) => {
-                if ((e.target as HTMLElement).closest('.kb-graph-node-hit')) return;
+                if ((e.target as HTMLElement).closest('.kb-graph-node-hit, .kb-float-legend, .kb-float-zoom')) return;
                 dragRef.current = {
                   mode: 'pan',
                   nodeId: null,
@@ -789,7 +817,6 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                   </marker>
                 </defs>
                 <g transform={`translate(${triTf.x},${triTf.y}) scale(${triTf.k})`}>
-                  {/* Edges */}
                   {visTriEdges.map((e, idx) => {
                     const a = triNodeMap.get(e.source);
                     const b = triNodeMap.get(e.target);
@@ -842,7 +869,6 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                     );
                   })}
 
-                  {/* Tri-color circular nodes */}
                   {visTriNodes.map((n) => {
                     const p = triPos[n.id] || { x: n.x, y: n.y };
                     const st = TRI_STYLE[n.kind];
@@ -876,17 +902,9 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                           if (dragRef.current.moved) return;
                           setSelectedTriId(n.id);
                           setTriFocusOnly(true);
-                          if (n.concept_key) setSelectedConceptKey(n.concept_key);
                         }}
                       >
-                        {isSel && (
-                          <circle
-                            r={n.r + 6}
-                            fill="none"
-                            stroke="#c9851c"
-                            strokeWidth={2.8}
-                          />
-                        )}
+                        {isSel && <circle r={n.r + 6} fill="none" stroke="#c9851c" strokeWidth={2.8} />}
                         <circle
                           r={n.r}
                           fill={st.fill}
@@ -908,14 +926,10 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                           </text>
                         ))}
                         {n.kind === 'property' && (
-                          <text x={0} y={n.r - 8} textAnchor="middle" fontSize={11} fontWeight={700} fill="#1d5d96">
-                            ↔
-                          </text>
+                          <text x={0} y={n.r - 8} textAnchor="middle" fontSize={11} fontWeight={700} fill="#1d5d96">↔</text>
                         )}
                         {n.kind === 'instance' && (
-                          <text x={0} y={n.r - 8} textAnchor="middle" fontSize={10} fill="#8c5806">
-                            ◆
-                          </text>
+                          <text x={0} y={n.r - 8} textAnchor="middle" fontSize={10} fill="#8c5806">◆</text>
                         )}
                       </g>
                     );
@@ -935,153 +949,32 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                 </button>
               </div>
 
+              {/* Clickable Legend Filter Pills (replaces bulky top checkboxes) */}
               <div className="kb-float-legend">
-                <span><i className="kb-dot-tri is-green" />本体概念</span>
-                <span><i className="kb-dot-tri is-blue" />规范参数 / 三要素</span>
-                <span><i className="kb-dot-tri is-gold" />专业实例</span>
-                <span style={{ opacity: 0.72 }}>· 滚轮缩放 / 拖拽节点 / 点选看详情</span>
+                {(['concept', 'property', 'instance'] as const).map((kind) => {
+                  const st = TRI_STYLE[kind];
+                  const active = triFilters[kind];
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      className={`kb-legend-toggle ${active ? '' : 'is-off'}`}
+                      onClick={() => setTriFilters((f) => ({ ...f, [kind]: !f[kind] }))}
+                      title={`点击${active ? '隐藏' : '显示'}${st.label}`}
+                    >
+                      <i className={`kb-dot-tri ${st.dotCls}`} />
+                      <span>{st.label}</span>
+                    </button>
+                  );
+                })}
+                <span style={{ opacity: 0.65 }}>· 滚轮缩放 / 拖拽节点 / 点空白取消高亮</span>
               </div>
             </div>
-          ) : (
-            <div className="kb-rich-stage kb-ont-stage-tall" style={{ cursor: 'default' }}>
-              <svg className="kb-rich-svg" viewBox="0 0 1560 610" preserveAspectRatio="xMidYMid meet">
-                <defs>
-                  <marker id="telo-dom-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#9c9488" />
-                  </marker>
-                  <marker id="telo-dom-arr-hl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#c9851c" />
-                  </marker>
-                </defs>
-                {/* 3 Domain Dashed Frames */}
-                {domainBoxes.map((b) => (
-                  <g key={b.title}>
-                    <rect
-                      x={b.x}
-                      y={b.y}
-                      width={b.w}
-                      height={b.h}
-                      rx={14}
-                      fill={b.style.boxFill}
-                      stroke={b.style.boxStroke}
-                      strokeWidth={1.4}
-                      strokeDasharray="6 4"
-                    />
-                    <text x={b.x + 14} y={b.y + 22} fill={b.style.boxTitle} fontSize={12.5} fontWeight={700}>
-                      {b.title}
-                    </text>
-                  </g>
-                ))}
-                {/* Concept Edges */}
-                {(snapshot.concept_skeleton?.edges || []).map((e, idx) => {
-                  const a = conceptNodeMap.get(e.source);
-                  const b = conceptNodeMap.get(e.target);
-                  if (!a || !b) return null;
-                  const isHl = Boolean(selectedConceptKey && (e.source === selectedConceptKey || e.target === selectedConceptKey));
-                  const dim = Boolean(selectedConceptKey) && !isHl;
-                  let dStr = '';
-                  let lx = (a.x + b.x) / 2;
-                  let ly = (a.y + b.y) / 2 - 5;
-                  if (e.source === e.target) {
-                    dStr = `M ${a.x + 56} ${a.y - 18} C ${a.x + 96} ${a.y - 54}, ${a.x - 10} ${a.y - 54}, ${a.x + 18} ${a.y - 20}`;
-                    lx = a.x + 48;
-                    ly = a.y - 46;
-                  } else {
-                    const dx = (b.x - a.x) * 0.35;
-                    const dy = (b.y - a.y) * 0.12;
-                    dStr = `M ${a.x} ${a.y} C ${a.x + dx} ${a.y + dy}, ${b.x - dx} ${b.y - dy}, ${b.x} ${b.y}`;
-                  }
-                  return (
-                    <g key={`${e.source}-${e.target}-${idx}`} opacity={dim ? 0.18 : 0.9}>
-                      <path
-                        d={dStr}
-                        fill="none"
-                        stroke={isHl ? '#c9851c' : '#cbc3b6'}
-                        strokeWidth={isHl ? 2.2 : 1.2}
-                        markerEnd={isHl ? 'url(#telo-dom-arr-hl)' : 'url(#telo-dom-arr)'}
-                      />
-                      {(isHl || !selectedConceptKey) && (
-                        <text
-                          x={lx}
-                          y={ly}
-                          textAnchor="middle"
-                          fontSize={isHl ? 11 : 9.5}
-                          fontWeight={isHl ? 700 : 500}
-                          fill={isHl ? '#8c5806' : '#655d54'}
-                        >
-                          {e.label}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
-                {/* 21 Concept Nodes */}
-                {(snapshot.concept_skeleton?.nodes || []).map((n) => {
-                  const st = DOMAIN_STYLE[n.domain] || DOMAIN_STYLE['专业本体域'];
-                  const isSel = n.key === selectedConceptKey;
-                  const isRel = domainRelatedSet.has(n.key);
-                  const dim = Boolean(selectedConceptKey) && !isRel;
-                  const w = Math.max(134, n.key.length * 15 + 48);
-                  const h = 42;
-                  const bx = w / 2 - 22;
-                  return (
-                    <g
-                      key={n.key}
-                      transform={`translate(${n.x},${n.y})`}
-                      className="kb-graph-node-hit"
-                      style={{ cursor: 'pointer', opacity: dim ? 0.24 : 1 }}
-                      onClick={() => setSelectedConceptKey(n.key)}
-                    >
-                      <rect
-                        x={-w / 2}
-                        y={-h / 2}
-                        width={w}
-                        height={h}
-                        rx={10}
-                        fill={isSel ? '#fef4d1' : st.fill}
-                        stroke={isSel ? '#c9851c' : st.stroke}
-                        strokeWidth={isSel ? 2.5 : isRel ? 1.8 : 1.3}
-                      />
-                      <text
-                        x={-14}
-                        y={5}
-                        textAnchor="middle"
-                        fontSize={12.5}
-                        fontWeight={700}
-                        fill={isSel ? '#7a4c05' : st.text}
-                      >
-                        {n.key}
-                      </text>
-                      <rect
-                        x={bx - 14}
-                        y={-10}
-                        width={28}
-                        height={20}
-                        rx={10}
-                        fill={isSel ? '#1c1917' : '#efebe1'}
-                      />
-                      <text
-                        x={bx}
-                        y={4}
-                        textAnchor="middle"
-                        fontSize={10.5}
-                        fontWeight={700}
-                        fill={isSel ? '#fcfbf8' : '#5e564c'}
-                      >
-                        {n.instance_count}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
-            </div>
-          )}
-        </div>
+          </div>
 
-        {/* Right-hand Unified Inspector Drawer */}
-        <aside className="kb-rich-inspector" data-testid="kb-graph-node-drawer">
-          {graphStyle === 'tricolor' ? (
-            selectedTriNode ? (
+          {/* Minimalist 3-Block Inspector Drawer (Description + Relations + Data/Source) */}
+          <aside className="kb-rich-inspector" data-testid="kb-graph-node-drawer">
+            {selectedTriNode ? (
               <>
                 <div className="kb-rich-tags">
                   <span className={`kb-tri-pill ${TRI_STYLE[selectedTriNode.kind].badge}`}>
@@ -1089,7 +982,7 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                   </span>
                   {selectedConceptMeta && (
                     <span className="badge">
-                      归属：{selectedConceptMeta.domain} · {selectedConceptMeta.key}
+                      {selectedConceptMeta.domain} · {selectedConceptMeta.key}
                     </span>
                   )}
                 </div>
@@ -1101,74 +994,10 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                   <p className="kb-rich-desc">{selectedTriNode.desc}</p>
                 </div>
 
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {selectedConceptMeta && (
-                    <button
-                      type="button"
-                      className="btn sm primary"
-                      style={{ flex: 1 }}
-                      onClick={() => void openDrill(selectedConceptMeta.key)}
-                    >
-                      查看「{selectedConceptMeta.key}」全量实例（{selectedConceptMeta.instance_count}）
-                    </button>
-                  )}
-                  {selectedTriNode.drill_7elem && (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      onClick={() => void openDrill('专业课程', '7elem')}
-                    >
-                      看 7 要素明细
-                    </button>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {selectedTriNode.sem_id && (
-                    <button
-                      type="button"
-                      className="btn xs"
-                      onClick={() => onJumpToSemantic(selectedTriNode.sem_id!)}
-                    >
-                      在语义脑图中查看此口径 →
-                    </button>
-                  )}
-                  {selectedTriNode.wiki_slug && (
-                    <button
-                      type="button"
-                      className="btn xs"
-                      onClick={() => onJumpToWiki(selectedTriNode.wiki_slug!)}
-                    >
-                      <BookOpen size={12} /> 阅读关联专题 Wiki →
-                    </button>
-                  )}
-                </div>
-
-                {selectedConceptMeta?.actions_detail && selectedConceptMeta.actions_detail.length > 0 && (
-                  <div className="kb-rich-sec">
-                    <div className="kb-rich-sec-title">挂载行动（可点击实跑）</div>
-                    <div className="kb-action-stack">
-                      {selectedConceptMeta.actions_detail.map((act) => (
-                        <button
-                          key={act.id}
-                          type="button"
-                          className="kb-action-card"
-                          onClick={() => executeAction(act)}
-                        >
-                          <div className="kb-action-card-title">
-                            <Play size={11} />
-                            <span>{act.label}</span>
-                          </div>
-                          <div className="kb-action-card-desc">{act.desc}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
+                {/* Block 2: Related Nodes */}
                 <div className="kb-rich-sec">
                   <div className="kb-rich-sec-title">
-                    关联节点 ({inspectorEdgesIn.length + inspectorEdgesOut.length})
+                    关联节点（{inspectorEdgesIn.length + inspectorEdgesOut.length}）
                   </div>
                   <div className="kb-chip-wrap">
                     {inspectorEdgesIn.map((e, i) => {
@@ -1205,80 +1034,62 @@ export const KbOntologyRichGraphView: React.FC<KbOntologyRichGraphViewProps> = (
                     })}
                   </div>
                 </div>
+
+                {/* Block 3: Underlying Records & Wiki/Semantic Trace */}
+                <div className="kb-rich-sec">
+                  <div className="kb-rich-sec-title">明细与溯源</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                    {selectedConceptMeta && (
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        onClick={() => void openDrill(selectedConceptMeta.key)}
+                      >
+                        查看「{selectedConceptMeta.key}」明细数据（{selectedConceptMeta.instance_count}）
+                      </button>
+                    )}
+                    {selectedTriNode.drill_7elem && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => void openDrill('专业课程', '7elem')}
+                      >
+                        查看课程七要素明细
+                      </button>
+                    )}
+                    {selectedTriNode.wiki_slug && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => onJumpToWiki(selectedTriNode.wiki_slug!)}
+                      >
+                        <BookOpen size={13} /> 阅读关联专题 Wiki
+                      </button>
+                    )}
+                    {canEditSemantics && selectedTriNode.sem_id && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => {
+                          setSelectedTermId(selectedTriNode.sem_id!);
+                          setIsCreatingSem(false);
+                          setSubView('semantics');
+                        }}
+                      >
+                        <SlidersHorizontal size={13} /> 配置此节点语义口径
+                      </button>
+                    )}
+                  </div>
+                </div>
               </>
             ) : (
               <p className="kb-rich-muted">
-                点击左侧任意绿/蓝/黄圆点，查看节点语义、关联规范、可执行行动并下钻全量实例。
+                点击左侧任意节点，查看节点定义、上下游关联关系与对应明细数据。
               </p>
-            )
-          ) : selectedConceptMeta ? (
-            <>
-              <div className="kb-rich-tags">
-                <span className="badge brand">{selectedConceptMeta.domain}</span>
-                <span className="badge">当前实例 {selectedConceptMeta.instance_count} 条</span>
-              </div>
-              <div>
-                <h3 className="kb-rich-title">{selectedConceptMeta.key}</h3>
-                <p className="kb-rich-desc">{selectedConceptMeta.summary}</p>
-                <div className="kb-rich-muted" style={{ fontSize: 11.5, marginTop: 6 }}>
-                  权威依据：{selectedConceptMeta.authority}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn sm primary"
-                onClick={() => void openDrill(selectedConceptMeta.key)}
-              >
-                下钻查看「{selectedConceptMeta.key}」具体实例（{selectedConceptMeta.instance_count}） →
-              </button>
-              {selectedConceptMeta.actions_detail && selectedConceptMeta.actions_detail.length > 0 && (
-                <div className="kb-rich-sec">
-                  <div className="kb-rich-sec-title">挂载行动（可点击实跑）</div>
-                  <div className="kb-action-stack">
-                    {selectedConceptMeta.actions_detail.map((act) => (
-                      <button
-                        key={act.id}
-                        type="button"
-                        className="kb-action-card"
-                        onClick={() => executeAction(act)}
-                      >
-                        <div className="kb-action-card-title">
-                          <Play size={11} />
-                          <span>{act.label}</span>
-                        </div>
-                        <div className="kb-action-card-desc">{act.desc}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {selectedConceptMeta.related_semantics && selectedConceptMeta.related_semantics.length > 0 && (
-                <div className="kb-rich-sec">
-                  <div className="kb-rich-sec-title">关联语义口径</div>
-                  <div className="kb-chip-wrap">
-                    {selectedConceptMeta.related_semantics.map((s) => (
-                      <button
-                        key={s.term_id}
-                        type="button"
-                        className="kb-node-chip"
-                        onClick={() => onJumpToSemantic(s.term_id)}
-                      >
-                        {s.term_name} · {s.review_status}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <p className="kb-rich-muted">
-              点击左侧三域架构中的任一概念框，查看业务定位、可执行行动或下钻具体实例。
-            </p>
-          )}
-        </aside>
-      </div>
-
-      {renderModal()}
+            )}
+          </aside>
+        </div>
+      )}
     </div>
   );
 };
