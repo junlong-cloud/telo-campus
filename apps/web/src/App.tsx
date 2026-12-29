@@ -1652,16 +1652,26 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDepositToKb = async (kbId: string, file: ProjectFileDTO) => {
+  const handleDepositToKb = async (
+    kbId: string,
+    file: ProjectFileDTO,
+    meta?: { versionTag?: string; dataCutoffDate?: string; stageLabel?: string }
+  ) => {
     if (!activeProject) return;
     try {
       await api.depositProjectFileToKb(kbId, {
         projectId: activeProject.id,
-        fileId: file.id
+        fileId: file.id,
+        ...(meta?.versionTag ? { versionTag: meta.versionTag } : {}),
+        ...(meta?.dataCutoffDate ? { dataCutoffDate: meta.dataCutoffDate } : {}),
+        ...(meta?.stageLabel ? { stageLabel: meta.stageLabel } : {})
       });
       await refreshKnowledgeBases();
       const kbName = knowledgeBases.find((k) => k.id === kbId)?.name || '目标知识库';
-      notify(`已将「${file.name}」存入知识库「${kbName}」`);
+      const verNote = [meta?.versionTag, meta?.dataCutoffDate ? `截止 ${meta.dataCutoffDate}` : '']
+        .filter(Boolean)
+        .join(' · ');
+      notify(`已将「${file.name}」${verNote ? `（${verNote}）` : ''}归档至知识库「${kbName}」`);
     } catch (err) {
       handleApiFailure(err, '存入知识库失败');
     }

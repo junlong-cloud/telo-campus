@@ -738,7 +738,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body)
     }),
-  depositProjectFileToKb: (kbId: string, body: { projectId: string; fileId: string }) =>
+  depositProjectFileToKb: (
+    kbId: string,
+    body: {
+      projectId: string;
+      fileId: string;
+      versionTag?: string;
+      dataCutoffDate?: string;
+      stageLabel?: string;
+    }
+  ) =>
     requestJson<{ file: KbFileDTO }>(
       `/api/knowledge-bases/${encodeURIComponent(kbId)}/deposit-project-file`,
       {

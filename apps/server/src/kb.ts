@@ -20,7 +20,11 @@ import type {
 import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { maskApiKey, newId } from './crypto.js';
-import { readProjectFileBufferForUser } from './files.js';
+import {
+  readProjectFileBufferByNameForUser,
+  readProjectFileBufferForUser,
+  upsertProjectFileForUser
+} from './files.js';
 import { canUserAccessSharedKb } from './admin.js';
 import {
   ensureBuiltinOntologyKbs,
@@ -3706,7 +3710,13 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
     if (!assertKbWriteAccess(kb, user, res)) {
       return;
     }
-    const body = (req.body || {}) as { projectId?: string; fileId?: string };
+    const body = (req.body || {}) as {
+      projectId?: string;
+      fileId?: string;
+      versionTag?: string;
+      dataCutoffDate?: string;
+      stageLabel?: string;
+    };
     const projectId = String(body.projectId || '').trim();
     const fileId = String(body.fileId || '').trim();
     if (!projectId || !fileId) {
@@ -3718,6 +3728,14 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
       res.status(404).json({ error: '未找到该项目文件或无权访问' });
       return;
     }
+    const versionTag = String(body.versionTag || '').trim().slice(0, 24);
+    const dataCutoffDate = String(body.dataCutoffDate || '').trim().slice(0, 20);
+    const stageLabel = String(body.stageLabel || '').trim().slice(0, 32);
+    const metaTags = [versionTag, dataCutoffDate ? `数据截止${dataCutoffDate}` : '', stageLabel].filter(Boolean);
+    const targetFileName =
+      metaTags.length > 0 && !loaded.file.name.startsWith('[')
+        ? `[${metaTags.join('·')}] ${loaded.file.name}`
+        : loaded.file.name;
     try {
       const saved = await storeAndIndexKbFile(
         appDb,
@@ -3725,9 +3743,48 @@ export function createKnowledgeBaseRouter(appDb: AppDatabase): Router {
         user.id,
         user.displayName || user.username,
         kb,
-        loaded.file.name,
+        targetFileName,
         loaded.buffer
       );
+      // If the project has report_versions.json, record milestone archive trace onto the matching/latest entry
+      try {
+        const ledgerLoaded = readProjectFileBufferByNameForUser(
+          appDb,
+          user.tenantId,
+          user.id,
+          projectId,
+          'report_versions.json'
+        );
+        if (ledgerLoaded) {
+          const parsed = JSON.parse(ledgerLoaded.buffer.toString('utf8')) as {
+            entries?: Array<Record<string, unknown>>;
+          };
+          if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) {
+            const matchIdx = versionTag
+              ? parsed.entries.findIndex((e) => String(e.version || '') === versionTag)
+              : parsed.entries.length - 1;
+            const targetIdx = matchIdx >= 0 ? matchIdx : parsed.entries.length - 1;
+            parsed.entries[targetIdx] = {
+              ...parsed.entries[targetIdx],
+              archivedToKbId: kb.id,
+              archivedKbName: kb.name,
+              archivedAt: new Date().toISOString()
+            };
+            upsertProjectFileForUser(
+              appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              'report_versions.json',
+              Buffer.from(JSON.stringify(parsed, null, 2), 'utf8'),
+              undefined,
+              `归档定稿至知识库「${kb.name}」`
+            );
+          }
+        }
+      } catch {
+        // Best-effort ledger sync
+      }
       res.status(201).json({ file: saved });
     } catch (err) {
       if (err instanceof KbVlmQuotaExceededError) {

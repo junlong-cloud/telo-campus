@@ -16,13 +16,24 @@ const execFileAsync = promisify(execFile);
 
 export interface EvidenceSourceItem {
   id: string;
-  tier?: number;
+  refId?: string;
+  idAliases?: string[];
+  aliases?: string[];
+  mergedFrom?: string[];
+  mergedMembers?: Array<string | { id?: string; refId?: string; url?: string; title?: string }>;
+  tier?: number | string;
   dimension?: string;
   agency: string;
+  publisher?: string;
+  organization?: string;
+  source?: string;
   title: string;
+  docNo?: string;
   period?: string;
+  date?: string;
+  publishDate?: string;
   url?: string;
-  usedIn?: string[];
+  usedIn?: string[] | string;
 }
 
 export interface SurveyReportMeta {
@@ -34,12 +45,38 @@ export interface SurveyReportMeta {
   serviceProvince?: string;
   serviceCity?: string;
   organization?: string;
+  version?: string;
+  stageLabel?: string;
+  dataCutoffDate?: string;
+  changeSummary?: string;
   postClusters?: string[];
   coreCourseExamples?: {
     zk?: string[];
     bk?: string[];
     ug?: string[];
   };
+}
+
+export interface ReportVersionLedgerEntry {
+  version: string;
+  stageLabel: string;
+  dataCutoffDate: string;
+  updatedAt: string;
+  changeSummary: string;
+  reportMdFile?: string;
+  reportDocxFile?: string;
+  changedAttachments?: string[];
+  archivedToKbId?: string | null;
+  archivedKbName?: string | null;
+  archivedAt?: string | null;
+}
+
+export interface ReportVersionLedger {
+  majorCode: string;
+  majorName: string;
+  currentVersion: string;
+  currentDataCutoffDate: string;
+  entries: ReportVersionLedgerEntry[];
 }
 
 export interface AssembleSurveyReportInput {
@@ -50,6 +87,7 @@ export interface AssembleSurveyReportInput {
   options?: {
     stripBackticks?: boolean;
     appendStandardQuestionnaires?: boolean;
+    sanitizeForPublication?: boolean;
   };
 }
 
@@ -59,6 +97,7 @@ export interface AssembleSurveyReportGate {
   unusedSourceIds: string[];
   inlineBareUrlInProseCount: number;
   aiMetaJargonHits: string[];
+  systemLeakHits: string[];
   pendingNetCount: number;
   appendicesResolved: number[];
   appendicesFromTemplates: number[];
@@ -144,6 +183,263 @@ const AI_META_PATTERNS: Array<{ label: string; re: RegExp }> = [
   { label: '本底稿严格执行', re: /本底稿严格执行/g }
 ];
 
+const OFFICIAL_PUBLICATION_LEAK_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: 'kb://内部协议', re: /kb:\/\/[^\s）)\]]+/gi },
+  { label: 'project://内部协议', re: /project:\/\/[^\s）)\]]+/gi },
+  { label: '本体库/本体系统词', re: /本体库|本体快照|本体确认态|专业本体/g },
+  { label: '知识库内部词', re: /知识库文档|已挂知识库|本地知识库|知识库/g },
+  { label: '项目口径卡', re: /项目口径卡|共享口径卡|口径卡/g },
+  { label: '证据账本/内部JSON', re: /证据账本|evidence_sources\.json|evidence_[ABC]\d*\.json|project-context\.md/gi },
+  { label: '脚本实算/程序直拼', re: /脚本实算|脚本复核|脚本核算|程序直拼/g },
+  { label: '内部核验/批次词', re: /原文(?:要点)?核到|摘要核到|第\s*[1-3一二三]\s*批审定/g },
+  { label: 'AI生成痕迹', re: /由\s*AI\s*生成|大模型生成|强模型撰写|助手落盘/gi }
+];
+
+export function sanitizeChartSourceLabel(raw: string, meta?: Pick<SurveyReportMeta, 'majorName' | 'majorCode' | 'organization'>): string {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  const schoolOrg = meta?.organization || (meta?.majorName ? `${meta.majorName}专业建设调研组` : '专业建设调研组');
+  s = s
+    .replace(/kb:\/\/[^\s，。；、）)]+/gi, '')
+    .replace(/project:\/\/[^\s，。；、）)]+/gi, '')
+    .replace(/A3\s*表\s*\d+-\d+/g, '省内高校公开本科招生计划统计')
+    .replace(/C2\s*原文未给出\s*1[—-]5\s*数值[，,]?\s*/g, '')
+    .replace(/本图分值为按该梯度作的序级判读[，,]?\s*/g, '本图分值为教研组依据三类层次定位梯次形成的对比研判值，')
+    .replace(/序级判读/g, '梯次研判')
+    .replace(/(?:gxt\s*转载页[，,]?\s*)/gi, '')
+    .replace(/[，,；;、]?\s*由\s*[\d.,÷×+\-]+\s*脚本(?:实算|复核|核算)/g, '')
+    .replace(/[，,；;、]?\s*脚本(?:按[^）)，,；;]+)?(?:实算|复核|核算)/g, '')
+    .replace(/[，,；;、]?\s*(?:原文(?:要点)?核到|摘要核到待复核|摘要核到)[：:]?/g, '')
+    .replace(/[，,；;、]?\s*(?:取\s*\d+\s*学时)?经第\s*[1-3一二三]\s*批审定/g, '')
+    .replace(/[，,；;、]?\s*经项目口径卡核定/g, '')
+    .replace(/[ABC][1-3]\s*[一二三四五六七八九十]+(?:（[一二三四五六七八九十\d]+）)*[、，,]?/g, '')
+    .replace(/[ABC][1-3]-\d+(?:\s*\/\s*[ABC][1-3]-\d+)*(?:\s*(?:复算|脚本复核|核定))*[、，,]?/g, '')
+    .replace(/依据\s*[ABC][1-3]\s*已审定/g, '依据专业核心')
+    .replace(/按已审定高职专科层/g, '按高职专科层')
+    .replace(/(?:山东科技职业大学\s*[·・]?\s*)?(?:专业)?本体库(?:已审定实例)?/g, '学校现行专业人才培养方案及教学计划')
+    .replace(/知识库(?:文档)?/g, '公开标准与学校专业建设资料')
+    .replace(/项目口径卡/g, schoolOrg)
+    .replace(/原件未入库/g, '原件待核对')
+    .replace(/【待学校补充[：:][^】]*】/g, '（待学校补充核定）')
+    .replace(/（[，,；;、\s]*）/g, '')
+    .replace(/\([，,；;、\s]*\)/g, '')
+    .replace(/（[，,；;、\s]+/g, '（')
+    .replace(/[，,；;、\s]+）/g, '）')
+    .replace(/[、，,]\s*（/g, '（')
+    .replace(/[；;]{2,}/g, '；')
+    .replace(/[，,]{2,}/g, '，')
+    .replace(/[、]{2,}/g, '、')
+    .replace(/数据来源[：:]\s*[；;，,、]+/g, '数据来源：')
+    .replace(/数据来源[：:]\s*（/g, `数据来源：${schoolOrg}核查统计（`)
+    .replace(/[；;，,、]+$/g, '')
+    .trim();
+  if (s === '数据来源：' || s.length < 6) {
+    return `数据来源：${schoolOrg}公开资料核查与整理`;
+  }
+  return s;
+}
+
+export function sanitizeOfficialFootnote(src: EvidenceSourceItem, meta: SurveyReportMeta): string {
+  const schoolPlanLabel = `《${meta.majorName}${meta.majorCode ? `（${meta.majorCode}）` : ''}专业现行人才培养方案与教学计划》`;
+  const schoolOrg = meta.organization || `${meta.majorName}专业建设调研组`;
+  let agency = String(src.agency || src.publisher || src.organization || src.source || '').trim();
+  let title = String(src.title || '').trim();
+  let docNo = String(src.docNo || '').trim();
+  let period = String(src.period || src.date || src.publishDate || '').trim();
+  let rawUrl = String(src.url || '').trim();
+  if (!/^https?:\/\//i.test(rawUrl) && Array.isArray(src.mergedMembers)) {
+    for (const mem of src.mergedMembers) {
+      if (mem && typeof mem === 'object' && typeof mem.url === 'string' && /^https?:\/\//i.test(mem.url.trim())) {
+        rawUrl = mem.url.trim();
+        break;
+      }
+    }
+  }
+  const publicUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+
+  const isInternalSchoolRef =
+    /本体库|本体知识库|专业本体|项目口径卡|口径卡|kb:\/\/major|project-context|确认态/i.test(`${agency} ${title} ${docNo} ${period} ${rawUrl}`);
+  const isInternalBatchRef =
+    /^(?:[ABC][1-3]-|本项目\s*[ABC][1-3]|project:\/\/)/i.test(`${title} ${agency} ${rawUrl}`);
+
+  const cleanField = (val: string): string =>
+    val
+      .replace(/知识库文档[：:][^\s｜|]*/g, '')
+      .replace(/kb:\/\/[^\s｜|）)]+/gi, '')
+      .replace(/project:\/\/[^\s｜|）)]+/gi, '')
+      .replace(/（?检索日期\s*\d{4}-\d{2}-\d{2}）?/g, '')
+      .replace(/（现任期）/g, '')
+      .replace(/（转载）/g, '')
+      .replace(/（网易转载）/g, '')
+      .replace(/（按\s*tier\s*标注）/gi, '')
+      .replace(/确认态[（(]\s*Confirmed\s*[)）]/gi, '')
+      .replace(/确认态/g, '')
+      .replace(/(?:原文(?:要点)?核到|摘要核到待复核|摘要核到)/g, '')
+      .replace(/(?:山科职本)?(?:280402\s*)?(?:专业)?本体(?:知识)?库(?:已审定实例)?[（(]?[^）)]*[）)]?[：:]?/g, schoolOrg)
+      .replace(/山科职本专业本体(?:知识库)?/g, schoolOrg)
+      .replace(/专业本体(?:知识)?库|本体库\s*\d{4}\s*版|本体库|专业本体/g, '学校专业建设档案')
+      .replace(/语义已审定/g, '现行标准')
+      .replace(/已审定计算口径/g, '核算标准')
+      .replace(/语义口径「([^」]+)」/g, '$1（现行规范）')
+      .replace(/概念实例「([^」]+)」/g, `${meta.majorName}专业$1汇编`)
+      .replace(/实例(?=\s*\d+\s*条|）)/g, '条目')
+      .replace(/知识库/g, '公开政策与标准资料')
+      .replace(/项目口径卡|共享口径卡|口径卡/g, '')
+      .replace(/本项目\s*[ABC][1-3]《([^》]+)》/g, '《$1》')
+      .replace(/本项目教研专家组|本项目教研组/g, schoolOrg)
+      .replace(/[ABC][1-3]-[^｜|\s》]+\.md/g, '')
+      .replace(/(?:^|(?<=《))[ABC][1-3]-/g, '')
+      .replace(/[ABC][1-3]-G\d+(?:\s*至\s*[ABC][1-3]-G\d+)?/g, '')
+      .replace(/待补清单\s*$/g, '专业调研待补充核实事项清单')
+      .replace(/[ABC][1-3]\s*附件引用件/g, '')
+      .replace(/（?[ABC][1-3]\s*附件[^）)]*）?/g, '')
+      .replace(/\s*落盘/g, '')
+      .replace(/本轮未回收[，,]?\s*问卷底稿见\s*C1[^｜|]*/g, '专业建设调研问卷设计底稿（待学校组织回收统计）')
+      .replace(/待回收（[^）]+）/g, schoolOrg)
+      .replace(/核验状态[^｜|]*/g, '')
+      .replace(/《\s*》|〈\s*〉|（\s*）|\(\s*\)/g, '')
+      .replace(/^[—\-–\s]+$/g, '')
+      .replace(/[，,、；;]\s*$/g, '')
+      .replace(/^\s*[，,、；;]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  agency = cleanField(agency);
+  title = cleanField(title);
+  docNo = cleanField(docNo);
+  period = cleanField(period);
+
+  if (isInternalSchoolRef && !/教育部|工信部|人社部|人力资源|省政府|省工信厅|省教育厅|潍坊市/.test(agency)) {
+    agency = agency.replace(/[·・/]\s*$/, '').trim() || schoolOrg;
+    if (!title || /现设方案基准|63\s*门专业课程|196\s*人/.test(title)) {
+      title = schoolPlanLabel;
+    }
+  }
+  if (!title && docNo) {
+    title = docNo;
+    docNo = '';
+  }
+  if (isInternalBatchRef && !title) {
+    title = `${meta.majorName}专业调研专题汇总表`;
+  }
+  if (!agency || agency === '—') agency = schoolOrg;
+
+  // Follow GB/T 15834: avoid nested double guillemets 《关于印发《...》的通知》 -> 《关于印发〈...〉的通知》
+  let titlePart = '';
+  if (title) {
+    let cleanedTitle = title.replace(/^（([^（）]+)）$/, '$1').trim();
+    if (cleanedTitle.startsWith('《') && cleanedTitle.endsWith('》')) {
+      cleanedTitle = cleanedTitle.slice(1, -1);
+    } else if (/^《[^《》]+》[（(][^）)]+[）)]$/.test(cleanedTitle)) {
+      cleanedTitle = cleanedTitle.replace(/^《([^《》]+)》([（(][^）)]+[）)])$/, '$1$2');
+    }
+    const normalizedInner = cleanedTitle.replace(/《/g, '〈').replace(/》/g, '〉').replace(/〈\s*〉/g, '').trim();
+    if (normalizedInner) titlePart = `《${normalizedInner}》`;
+  }
+
+  const agencyPart = publicUrl ? `[${agency}](${publicUrl})` : agency;
+  const metaTail = [docNo && !titlePart.includes(docNo) ? docNo : '', period && !titlePart.includes(period) ? period : '']
+    .filter(Boolean)
+    .join('，');
+  const suffix = metaTail ? `（${metaTail}）` : '';
+  return `数据来源：${agencyPart}${titlePart ? `：${titlePart}` : ''}${suffix}`;
+}
+
+export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): string {
+  const schoolPlan = `本校${meta.majorName}专业现行教学计划与专业建设档案`;
+  const schoolOrg = meta.organization || `${meta.majorName}专业建设调研组`;
+  return md
+    .replace(/kb:\/\/[^\s）)\]，。；、]+/gi, '')
+    .replace(/project:\/\/[^\s）)\]，。；、]+/gi, '')
+    .replace(/知识库文档[：:]\s*/g, '')
+    .replace(/(?:挂载的)?(?:山科职本)?专业本体库(?:已审定实例)?/g, schoolPlan)
+    .replace(/本体库确认态|本体确认态|本体快照|本体库/g, schoolPlan)
+    .replace(/专业本体/g, '专业课程与岗位对应体系')
+    .replace(/已挂知识库|本地知识库|文本库确认态|文本库|知识库/g, '公开权威标准与学校专业档案')
+    .replace(/项目口径卡|共享口径卡|口径卡/g, `${schoolOrg}核定口径`)
+    .replace(/evidence_sources\.json|evidence_[ABC]\d*\.json|project-context\.md|stage1_summary\.json/gi, '调研依据汇编')
+    .replace(/证据账本/g, '调研依据汇编')
+    .replace(/脚本实算回填|脚本实算|脚本复核|脚本核算/g, '统计核算')
+    .replace(/程序直拼/g, '汇总整理')
+    .replace(/走?分支\s*B（降级溯源路径）|分支\s*B/g, '参照《职业教育专业简介（2022年修订）》及相近专业国家教学标准路径')
+    .replace(/（已审定）|确认态/g, '现行有效口径')
+    .replace(/(?:经)?第\s*[1-3一二三]\s*批审定/g, '经调研组核定')
+    .replace(/原文(?:要点)?核到(?:（[^）]*）)?/g, '已核查原文')
+    .replace(/摘要核到待复核|摘要核到/g, '公开摘要参考')
+    .replace(/（可直接派单）/g, '')
+    .replace(/序级判读/g, '梯次研判')
+    .replace(/落盘至项目目录|真实落盘|已落盘|落盘/g, '整理归档')
+    .replace(/返修/g, '修订完善')
+    .replace(/核验状态[：:]?\s*/g, '核查情况：')
+    .replace(/待补核/g, '待进一步核查');
+}
+
+function stripInternalDraftSubsections(sectionMd: string): string {
+  const lines = sectionMd.replace(/\r\n/g, '\n').split('\n');
+  const out: string[] = [];
+  let skippingLevel = 0;
+  for (const line of lines) {
+    const hm = /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    if (hm) {
+      const lvl = hm[1]!.length;
+      const headingTitle = hm[2]!.trim();
+      if (skippingLevel > 0 && lvl <= skippingLevel) {
+        skippingLevel = 0;
+      }
+      if (/^(?:(?:[一二三四五六七八九十]+|\d+)[、.．]\s*)?(?:编制口径|编制说明|说明|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径)/.test(headingTitle)) {
+        skippingLevel = lvl;
+        continue;
+      }
+    }
+    if (skippingLevel > 0) continue;
+    out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+export function buildNextVersionTag(existingEntries: ReportVersionLedgerEntry[], bump: 'minor' | 'major' = 'minor'): string {
+  if (!existingEntries || existingEntries.length === 0) return 'V1.0';
+  const last = existingEntries[existingEntries.length - 1]!.version || 'V1.0';
+  const m = /^V(\d+)\.(\d+)$/i.exec(last.trim());
+  if (!m) return bump === 'major' ? 'V2.0' : 'V1.1';
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return bump === 'major' ? `V${major + 1}.0` : `V${major}.${minor + 1}`;
+}
+
+export function upsertReportVersionLedger(
+  existingRaw: string | null | undefined,
+  meta: Pick<SurveyReportMeta, 'majorCode' | 'majorName'>,
+  entry: ReportVersionLedgerEntry
+): ReportVersionLedger {
+  let ledger: ReportVersionLedger = {
+    majorCode: meta.majorCode,
+    majorName: meta.majorName,
+    currentVersion: entry.version,
+    currentDataCutoffDate: entry.dataCutoffDate,
+    entries: []
+  };
+  if (existingRaw) {
+    try {
+      const parsed = JSON.parse(existingRaw) as Partial<ReportVersionLedger>;
+      if (parsed && Array.isArray(parsed.entries)) {
+        ledger.entries = parsed.entries;
+      }
+    } catch {
+      // start fresh ledger if malformed
+    }
+  }
+  const idx = ledger.entries.findIndex((e) => e.version === entry.version);
+  if (idx >= 0) {
+    ledger.entries[idx] = { ...ledger.entries[idx], ...entry };
+  } else {
+    ledger.entries.push(entry);
+  }
+  ledger.currentVersion = entry.version;
+  ledger.currentDataCutoffDate = entry.dataCutoffDate;
+  return ledger;
+}
+
 const APPENDIX_TITLES: Record<number, string> = {
   1: '相关政策文件与国家标准明细表',
   2: '调研行业组织明细表',
@@ -161,15 +457,58 @@ const APPENDIX_TITLES: Record<number, string> = {
   14: '实地调研与专家论证现场照片归档页'
 };
 
+function collectSourceAliasKeys(item: EvidenceSourceItem): string[] {
+  const keys = new Set<string>();
+  const add = (v: unknown) => {
+    const s = String(v || '').trim();
+    if (s) keys.add(s);
+  };
+  add(item.id);
+  add(item.refId);
+  for (const a of item.idAliases || []) add(a);
+  for (const a of item.aliases || []) add(a);
+  for (const a of item.mergedFrom || []) add(a);
+  for (const m of item.mergedMembers || []) {
+    if (typeof m === 'string') add(m);
+    else if (m && typeof m === 'object') {
+      add(m.id);
+      add(m.refId);
+    }
+  }
+  return [...keys];
+}
+
 export function parseEvidenceSourcesInput(raw?: EvidenceSourceItem[] | string): EvidenceSourceItem[] {
   if (!raw) return [];
   if (Array.isArray(raw)) {
-    return raw.filter((x) => x && String(x.id || '').trim().length > 0 && String(x.agency || '').trim().length > 0);
+    return raw
+      .filter((x) => x && String(x.id || '').trim().length > 0)
+      .map((x) => {
+        let resolvedUrl = String(x.url || '').trim();
+        if (!/^https?:\/\//i.test(resolvedUrl) && Array.isArray(x.mergedMembers)) {
+          for (const mem of x.mergedMembers) {
+            if (mem && typeof mem === 'object' && typeof mem.url === 'string' && /^https?:\/\//i.test(mem.url.trim())) {
+              resolvedUrl = mem.url.trim();
+              break;
+            }
+          }
+        }
+        return {
+          ...x,
+          id: String(x.id).trim(),
+          agency: String(x.agency || x.publisher || x.organization || x.source || '').trim(),
+          title: String(x.title || '').trim(),
+          period: x.period || x.date || x.publishDate,
+          url: resolvedUrl || x.url
+        };
+      })
+      .filter((x) => x.agency.length > 0 || x.title.length > 0);
   }
   try {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) return parseEvidenceSourcesInput(parsed);
     if (parsed && Array.isArray(parsed.sources)) return parseEvidenceSourcesInput(parsed.sources);
+    if (parsed && Array.isArray(parsed.items)) return parseEvidenceSourcesInput(parsed.items);
   } catch {
     // ignore malformed json
   }
@@ -705,17 +1044,24 @@ function resolveAppendixSection(
 export function assembleSurveyReport(input: AssembleSurveyReportInput): AssembleSurveyReportResult {
   const stripBackticks = input.options?.stripBackticks !== false;
   const appendStandardQuestionnaires = input.options?.appendStandardQuestionnaires !== false;
+  const sanitizeForPublication = input.options?.sanitizeForPublication !== false;
   const sources = parseEvidenceSourcesInput(input.evidenceSources);
   const sourceMap = new Map<string, EvidenceSourceItem>();
   for (const s of sources) {
     sourceMap.set(String(s.id).trim(), s);
+    for (const aliasKey of collectSourceAliasKeys(s)) {
+      if (!sourceMap.has(aliasKey)) sourceMap.set(aliasKey, s);
+    }
   }
 
   // Keep ONLY Parts 1-4 from strong-model mainBodyMd (strip any accidentally appended # 附件 tail)
   const rawMain = (input.mainBodyMd || '').replace(/\r\n/g, '\n');
   const strippedTail = rawMain.split(/^\s*#\s+附\s*[录件]/m)[0] || rawMain;
   const { body: bodyWithoutDefs, inlineDefs } = stripExistingFootnoteDefs(strippedTail);
-  const cleanMainBody = stripBackticks ? stripInlineBackticksOutsideCodeFences(bodyWithoutDefs) : bodyWithoutDefs;
+  let cleanMainBody = stripBackticks ? stripInlineBackticksOutsideCodeFences(bodyWithoutDefs) : bodyWithoutDefs;
+  if (sanitizeForPublication) {
+    cleanMainBody = sanitizeOfficialProse(cleanMainBody, input.meta);
+  }
 
   // Assemble Appendices 1-14 deterministically from approved batch files + V7 templates
   const attachmentFiles = input.attachmentFiles || {};
@@ -725,9 +1071,13 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
 
   for (let num = 1; num <= 14; num++) {
     const resolved = resolveAppendixSection(num, attachmentFiles, input.meta, appendStandardQuestionnaires);
-    const cleanedSection = stripBackticks
+    let cleanedSection = stripBackticks
       ? stripInlineBackticksOutsideCodeFences(resolved.markdown)
       : resolved.markdown;
+    if (sanitizeForPublication) {
+      cleanedSection = stripInternalDraftSubsections(cleanedSection);
+      cleanedSection = sanitizeOfficialProse(cleanedSection, input.meta);
+    }
     appendixSections.push(cleanedSection.trim());
     appendicesResolved.push(num);
     if (resolved.fromTemplate) appendicesFromTemplates.push(num);
@@ -741,8 +1091,9 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     .join('\n')
     .trimEnd();
 
-  // Deterministic Footnote Compilation (sn-prepare-citations discipline)
-  const combinedWithoutDefs = `${cleanMainBody}\n\n${appendicesBlock}`;
+  // Deterministic Footnote Compilation (supports numeric & alphanumeric IDs + idAliases,
+  // auto-normalizes alphanumeric IDs like [^B1-07] into clean sequential [^1]..[^N] for Word)
+  let combinedWithoutDefs = `${cleanMainBody}\n\n${appendicesBlock}`;
   const usedOrder: string[] = [];
   const usedSet = new Set<string>();
   for (const m of combinedWithoutDefs.matchAll(/\[\^([^\s\]]+)\]/g)) {
@@ -753,16 +1104,31 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     }
   }
 
+  const hasNonNumericKeys = usedOrder.some((k) => !/^\d+$/.test(k));
+  const keyToOutputId = new Map<string, string>();
+  usedOrder.forEach((origKey, idx) => {
+    keyToOutputId.set(origKey, hasNonNumericKeys ? String(idx + 1) : origKey);
+  });
+  if (hasNonNumericKeys) {
+    combinedWithoutDefs = combinedWithoutDefs.replace(/\[\^([^\s\]]+)\]/g, (_full, rawKey: string) => {
+      const mapped = keyToOutputId.get(rawKey.trim());
+      return mapped ? `[^${mapped}]` : _full;
+    });
+  }
+
   const footnoteLines: string[] = [];
   const missingFootnoteIds: string[] = [];
   for (const key of usedOrder) {
+    const outId = keyToOutputId.get(key) || key;
     const src = sourceMap.get(key);
     if (src) {
-      const agencyText = src.url ? `[${src.agency}](${src.url})` : src.agency;
-      const titlePart = src.title ? `（${src.title}）` : '';
-      footnoteLines.push(`[^${key}]: 数据来源：${agencyText}${titlePart}`);
+      const formatted = sanitizeForPublication
+        ? sanitizeOfficialFootnote(src, input.meta)
+        : `数据来源：${src.url ? `[${src.agency}](${src.url})` : src.agency}${src.title ? `（${src.title}）` : ''}`;
+      footnoteLines.push(`[^${outId}]: ${formatted}`);
     } else if (inlineDefs.has(key)) {
-      footnoteLines.push(`[^${key}]: ${inlineDefs.get(key)!}`);
+      const defRaw = inlineDefs.get(key)!;
+      footnoteLines.push(`[^${outId}]: ${sanitizeForPublication ? sanitizeOfficialProse(defRaw, input.meta) : defRaw}`);
     } else {
       missingFootnoteIds.push(key);
     }
@@ -770,14 +1136,19 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
 
   const unusedSourceIds = sources
     .map((s) => String(s.id).trim())
-    .filter((id) => !usedSet.has(id));
+    .filter((id) => {
+      const src = sourceMap.get(id);
+      if (usedSet.has(id)) return false;
+      if (src && collectSourceAliasKeys(src).some((k) => usedSet.has(k))) return false;
+      return true;
+    });
 
   const footnotesBlock = footnoteLines.join('\n');
   const assembledMarkdown = footnotesBlock
     ? `${combinedWithoutDefs}\n\n${footnotesBlock}\n`
     : `${combinedWithoutDefs}\n`;
 
-  // Audit prose hygiene (bare URLs in narrative prose, AI meta-jargon, 【待联网】)
+  // Audit prose hygiene (bare URLs in narrative prose, AI meta-jargon, internal system leaks, 【待联网】)
   let inlineBareUrlInProseCount = 0;
   for (const rawLine of cleanMainBody.split('\n')) {
     const t = rawLine.trim();
@@ -795,6 +1166,14 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     pat.re.lastIndex = 0;
   }
 
+  const systemLeakHits: string[] = [];
+  for (const pat of OFFICIAL_PUBLICATION_LEAK_PATTERNS) {
+    if (pat.re.test(assembledMarkdown)) {
+      systemLeakHits.push(pat.label);
+    }
+    pat.re.lastIndex = 0;
+  }
+
   const pendingNetCount = (assembledMarkdown.match(/【待联网[^】]{0,140}】/g) || []).length;
   const mainBodyChars = cleanMainBody.length;
   const appendicesChars = appendicesBlock.length;
@@ -807,6 +1186,7 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     missingFootnoteIds.length === 0 &&
     inlineBareUrlInProseCount === 0 &&
     aiMetaJargonHits.length === 0 &&
+    systemLeakHits.length === 0 &&
     pendingNetCount === 0;
 
   return {
@@ -826,6 +1206,7 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
       unusedSourceIds,
       inlineBareUrlInProseCount,
       aiMetaJargonHits,
+      systemLeakHits,
       pendingNetCount,
       appendicesResolved,
       appendicesFromTemplates,

@@ -97,7 +97,11 @@ interface FileManagerPanelProps {
   onSelectProject: (project: ProjectDTO) => void;
   onOpenCreateProject: () => void;
   onDeleteFile: (file: ProjectFileDTO) => void;
-  onDepositToKb: (kbId: string, file: ProjectFileDTO) => Promise<void>;
+  onDepositToKb: (
+    kbId: string,
+    file: ProjectFileDTO,
+    meta?: { versionTag?: string; dataCutoffDate?: string; stageLabel?: string }
+  ) => Promise<void>;
   onDepositToNewKb: (file: ProjectFileDTO) => void;
   onSendAnnotationsToChat: (promptText: string, annotationIds: string[]) => void;
   onSuggestPrompt?: (promptText: string) => void;
@@ -303,6 +307,8 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   // Deposit dropdown state
   const [depositMenuKey, setDepositMenuKey] = useState<string | null>(null);
   const [depositingKey, setDepositingKey] = useState<string | null>(null);
+  const [depositVersionTag, setDepositVersionTag] = useState<string>('V1.0');
+  const [depositCutoffDate, setDepositCutoffDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const depositWrapRef = useRef<HTMLDivElement>(null);
 
   // Create new text file inline form
@@ -803,7 +809,10 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     if (depositingKey === busyKey) return;
     setDepositingKey(busyKey);
     try {
-      await onDepositToKb(kb.id, file);
+      await onDepositToKb(kb.id, file, {
+        versionTag: depositVersionTag.trim() || undefined,
+        dataCutoffDate: depositCutoffDate.trim() || undefined
+      });
       setDepositMenuKey(null);
     } finally {
       setDepositingKey(null);
@@ -813,8 +822,36 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   const renderDepositDropdown = (file: ProjectFileDTO, menuId: string) => {
     if (depositMenuKey !== menuId) return null;
     return (
-      <div className="fm-deposit-menu" role="menu" aria-label="选择目标知识库">
-        <div className="menu-head">存入到知识库</div>
+      <div className="fm-deposit-menu" role="menu" aria-label="归档定稿至知识库">
+        <div className="menu-head">归档定稿至知识库</div>
+        <div
+          style={{
+            padding: '6px 10px 8px',
+            borderBottom: '1px solid var(--ds-border-subtle)',
+            display: 'grid',
+            gridTemplateColumns: '84px 1fr',
+            gap: 6
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <input
+            type="text"
+            className="text-input"
+            value={depositVersionTag}
+            onChange={(e) => setDepositVersionTag(e.target.value)}
+            placeholder="版本号 V1.0"
+            title="定稿版本号（留空则不加前缀）"
+            style={{ height: 28, fontSize: 11.5, padding: '0 7px' }}
+          />
+          <input
+            type="date"
+            className="text-input"
+            value={depositCutoffDate}
+            onChange={(e) => setDepositCutoffDate(e.target.value)}
+            title="本版数据截止日期"
+            style={{ height: 28, fontSize: 11.5, padding: '0 7px' }}
+          />
+        </div>
         {knowledgeBases.length === 0 ? (
           <div style={{ padding: '6px 10px', fontSize: 11.8, color: 'var(--ds-text-muted)' }}>
             暂无已有知识库，可直接新建并存入。

@@ -155,6 +155,48 @@ def wrap_label(text, max_chars=9):
     return "\n".join(parts[:2]) if len(parts) <= 2 else parts[0] + "\n" + "".join(parts[1:])[: max_chars - 1] + "…"
 
 
+import re
+
+
+def sanitize_source_label(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    # Strip internal AI / script / knowledge-base / batch-workflow terms so charts are MOE-submission clean
+    s = re.sub(r"(?:kb|project)://[^\s，。；、）)]+", "", s, flags=re.I)
+    s = re.sub(r"A3\s*表\s*\d+-\d+", "省内高校公开本科招生计划统计", s)
+    s = re.sub(r"C2\s*原文未给出\s*1[—-]5\s*数值[，,]?\s*", "", s)
+    s = re.sub(r"本图分值为按该梯度作的序级判读[，,]?\s*", "本图分值为教研组依据三类层次定位梯次形成的对比研判值，", s)
+    s = s.replace("序级判读", "梯次研判")
+    s = re.sub(r"(?:gxt\s*转载页[，,]?\s*)", "", s, flags=re.I)
+    s = re.sub(r"[，,；;、]?\s*由\s*[\d.,÷×+\-]+\s*脚本(?:实算|复核|核算)", "", s)
+    s = re.sub(r"[，,；;、]?\s*脚本(?:按[^）)，,；;]+)?(?:实算|复核|核算)", "", s)
+    s = re.sub(r"[，,；;、]?\s*(?:原文(?:要点)?核到|摘要核到待复核|摘要核到)[：:]?", "", s)
+    s = re.sub(r"[，,；;、]?\s*(?:取\s*\d+\s*学时)?经第\s*[1-3一二三]\s*批审定", "", s)
+    s = re.sub(r"[，,；;、]?\s*经项目口径卡核定", "", s)
+    s = re.sub(r"[ABC][1-3]\s*[一二三四五六七八九十]+(?:（[一二三四五六七八九十\d]+）)*[、，,]?", "", s)
+    s = re.sub(r"[ABC][1-3]-\d+(?:\s*/\s*[ABC][1-3]-\d+)*(?:\s*(?:复算|脚本复核|核定))*[、，,]?", "", s)
+    s = re.sub(r"依据\s*[ABC][1-3]\s*已审定", "依据专业核心", s)
+    s = re.sub(r"按已审定高职专科层", "按高职专科层", s)
+    s = re.sub(r"(?:山东科技职业大学\s*[·・]?\s*)?(?:专业)?本体库(?:已审定实例)?", "学校现行专业人才培养方案及教学计划", s)
+    s = re.sub(r"知识库(?:文档)?", "公开标准与学校专业建设资料", s)
+    s = s.replace("项目口径卡", "专业建设调研组").replace("原件未入库", "原件待核对")
+    s = re.sub(r"【待学校补充[：:][^】]*】", "（待学校补充核定）", s)
+    s = re.sub(r"（[，,；;、\s]*）|\([，,；;、\s]*\)", "", s)
+    s = re.sub(r"（[，,；;、\s]+", "（", s)
+    s = re.sub(r"[，,；;、\s]+）", "）", s)
+    s = re.sub(r"[、，,]\s*（", "（", s)
+    s = re.sub(r"[；;]{2,}", "；", s)
+    s = re.sub(r"[，,]{2,}", "，", s)
+    s = re.sub(r"[、]{2,}", "、", s)
+    s = re.sub(r"数据来源[：:]\s*[；;，,、]+", "数据来源：", s)
+    s = re.sub(r"数据来源[：:]\s*（", "数据来源：专业建设调研组核查统计（", s)
+    s = re.sub(r"[；;，,、]+$", "", s).strip()
+    if len(s) > 108:
+        s = s[:107] + "…"
+    return s
+
+
 def safe_float(val, default=None):
     if val is None or val == "":
         return default
@@ -772,6 +814,9 @@ def main():
     for idx, spec in enumerate(charts):
         if not isinstance(spec, dict):
             continue
+        if spec.get("sourceLabel"):
+            spec = dict(spec)
+            spec["sourceLabel"] = sanitize_source_label(spec["sourceLabel"])
         ctype = str(spec.get("chartType") or spec.get("type") or "bar").strip().lower()
         fn = DISPATCH.get(ctype)
         if not fn:

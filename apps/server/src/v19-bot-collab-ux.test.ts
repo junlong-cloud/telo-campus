@@ -435,6 +435,24 @@ test('v19 Bot Collab UX #3 & #4: Structured delegation steps, single-step retry 
     assert.equal(disabledSuggestBody.memoryEnabled, false);
     assert.equal(disabledSuggestBody.suggestion, null);
 
+    // v0.21.3: Routine batch confirmation ("确认继续") must NOT spam preference suggestions even with deliverable attachments
+    await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ memoryEnabled: true })
+    });
+    const routineRes = await fetch(`${baseUrl}/api/memories/suggest-preference`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        userText: '第 1 批附件已审阅确认，请按当前口径继续推进第 2 批。',
+        assistantText: '第 2 批 B1–B3 已全部落盘，请审定。',
+        attachmentNames: ['B1-产业实数与集群分布.md', '职业本科专业调研报告.docx']
+      })
+    });
+    const routineBody = (await routineRes.json()) as { suggestion: unknown };
+    assert.equal(routineBody.suggestion, null, 'Routine confirm turn without explicit preference must not spam PreferenceLearningBar');
+
     // v0.21.2: Channel-mirror task traces ("[任务 · ...]") must NOT clutter GET /api/sessions sidebar,
     // while explicit user sessions remain visible and direct GET /api/sessions/:id still resolves.
     const nowIso = new Date().toISOString();

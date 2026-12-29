@@ -1201,14 +1201,20 @@ html[data-theme="dark"] .telo-ext-pair-code strong {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 9px 13px;
   background: var(--brand-soft, #fef4d1);
-  border-bottom: 1px solid rgba(217, 159, 10, 0.18);
 }
 .telo-phased-review-card.is-confirmed .telo-phased-review-head {
   background: rgba(16, 185, 129, 0.08);
-  border-bottom-color: rgba(16, 185, 129, 0.16);
+  padding: 7px 13px;
+}
+.telo-phased-review-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .telo-phased-review-title-wrap {
   display: inline-flex;

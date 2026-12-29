@@ -14,10 +14,13 @@ import { readZipArchive } from './pptx-studio.js';
 import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
 import {
   assembleSurveyReport,
+  buildNextVersionTag,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
   runBundledSurveyChartRenderer,
+  sanitizeChartSourceLabel,
+  upsertReportVersionLedger,
   type EvidenceSourceItem
 } from './survey-report-assembler.js';
 
@@ -784,4 +787,91 @@ test('v0.21.2 Survey fixes: null-safe chart rendering, chart filename auto-recon
   } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
+});
+
+test('v0.21.3 MOE-submission hygiene: zero kb://, ontology, script, or batch-ID leaks across prose, alphanumeric footnotes, charts & version ledger', () => {
+  const dirtyBody = [
+    '# 第一部分 调研背景及目标',
+    '依据挂载的山科职本专业本体库确认态数据，并经项目口径卡核定与脚本实算，本专业实践学时占比 62.60%[^B1-07]，参考国家职业分类大典[^A1-02]。',
+    '本专业走分支 B（降级溯源路径）完成标准锚定，详细条目已落盘至 evidence_sources.json。'
+  ].join('\n\n');
+
+  const dirtySources: EvidenceSourceItem[] = [
+    {
+      id: 'SRC-01',
+      idAliases: ['B1-07'],
+      agency: '山东科技职业大学 · 专业本体库（280402 服装工程技术）',
+      title: '280402 专业本体库已审定实例：63 门专业课程',
+      url: 'kb://kbf_fa07f3026ec84e7c'
+    },
+    {
+      id: 'A1-02',
+      agency: '人力资源和社会保障部',
+      title: '《中华人民共和国职业分类大典（2022年版）》',
+      period: '2022年',
+      url: 'kb://kbf_29e7aa7c12db45b2'
+    }
+  ];
+
+  const dirtyA2 = [
+    '# A2 政策清单',
+    '## 编制口径',
+    '本附件由项目口径卡生成，待补与缺口见下。',
+    '## 附件 1：相关政策文件与国家标准明细表',
+    '| 序号 | 文件名 | 发文单位 |',
+    '| :-: | --- | --- |',
+    '| 1 | 教职成〔2026〕1号 | 教育部 |',
+    '## 三、待补与缺口',
+    '本轮还有 17 条链接待补核。'
+  ].join('\n');
+
+  const res = assembleSurveyReport({
+    mainBodyMd: dirtyBody,
+    evidenceSources: dirtySources,
+    attachmentFiles: { 'A2-政策清单.md': dirtyA2 },
+    meta: {
+      majorCode: '280402',
+      majorName: '服装工程技术',
+      educationLevel: '职业本科',
+      organization: '山东科技职业大学服装工程技术专业建设调研组',
+      version: 'V1.0',
+      stageLabel: '公开调研送审底稿',
+      dataCutoffDate: '2026-12-28'
+    }
+  });
+
+  assert.equal(res.gate.missingFootnoteIds.length, 0, 'alphanumeric idAliases must resolve with 0 missing footnotes');
+  assert.equal(res.gate.systemLeakHits.length, 0, `expected 0 system leaks, got: ${res.gate.systemLeakHits.join(', ')}`);
+  assert.ok(!res.assembledMarkdown.includes('kb://'), 'kb:// internal URI must be stripped');
+  assert.ok(!res.assembledMarkdown.includes('本体库'), '本体库 must be stripped');
+  assert.ok(!res.assembledMarkdown.includes('知识库'), '知识库 must be stripped');
+  assert.ok(!res.assembledMarkdown.includes('口径卡'), '口径卡 must be stripped');
+  assert.ok(!res.assembledMarkdown.includes('脚本实算'), '脚本实算 must be stripped');
+  assert.ok(!res.assembledMarkdown.includes('evidence_sources.json'), 'internal json filename must be stripped');
+  assert.ok(!res.assembledMarkdown.includes('待补与缺口'), 'internal draft subsection must be stripped from Appendix 1');
+  assert.ok(res.assembledMarkdown.includes('[^1]:') && res.assembledMarkdown.includes('[^2]:'), 'alphanumeric footnotes must normalize to sequential numeric [^1] [^2]');
+
+  // Chart sourceLabel sanitization
+  const cleanChartSrc = sanitizeChartSourceLabel(
+    '数据来源：B2 三（二）、C1-12 脚本复核（组合学时 400），经项目口径卡核定、B1-14 复算，经第 3 批审定，由 547÷2,875 脚本实算',
+    { majorName: '服装工程技术', majorCode: '280402', organization: '山东科技职业大学服装工程技术专业建设调研组' }
+  );
+  assert.ok(!/脚本|口径卡|第\s*3\s*批|C1-12|B1-14/.test(cleanChartSrc), `chart source still leaked internal jargon: ${cleanChartSrc}`);
+
+  // Version & data cutoff ledger progression
+  const v1 = upsertReportVersionLedger(
+    null,
+    { majorCode: '280402', majorName: '服装工程技术' },
+    { version: 'V1.0', stageLabel: '公开调研送审底稿', dataCutoffDate: '2026-12-28', updatedAt: '2026-12-28T00:00:00Z', changeSummary: '首版公开调研底稿' }
+  );
+  assert.equal(buildNextVersionTag(v1.entries, 'minor'), 'V1.1');
+  assert.equal(buildNextVersionTag(v1.entries, 'major'), 'V2.0');
+  const v2 = upsertReportVersionLedger(
+    JSON.stringify(v1),
+    { majorCode: '280402', majorName: '服装工程技术' },
+    { version: 'V2.0', stageLabel: '问卷实证版', dataCutoffDate: '2027-03-15', updatedAt: '2027-03-15T00:00:00Z', changeSummary: '回填三套回收问卷' }
+  );
+  assert.equal(v2.entries.length, 2);
+  assert.equal(v2.currentVersion, 'V2.0');
+  assert.equal(v2.currentDataCutoffDate, '2027-03-15');
 });

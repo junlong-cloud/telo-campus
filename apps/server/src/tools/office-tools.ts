@@ -34,10 +34,12 @@ import {
 } from '../pptx-studio.js';
 import {
   assembleSurveyReport,
+  buildNextVersionTag,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
-  runBundledSurveyChartRenderer
+  runBundledSurveyChartRenderer,
+  upsertReportVersionLedger
 } from '../survey-report-assembler.js';
 import type { WorkspaceToolContext, WorkspaceToolModule } from './types.js';
 
@@ -295,6 +297,10 @@ export const officeToolsModule: WorkspaceToolModule = {
             serviceCity: { type: 'string', description: 'assemble 模式可选：服务地市（如 潍坊市）' },
             organization: { type: 'string', description: '可选：封面落款单位（如 服装工程技术专业建设调研组）' },
             date: { type: 'string', description: '可选：封面日期（如 2026年12月）' },
+            version: { type: 'string', description: '可选：报告版本号（如 V1.0 / V1.1 / V2.0；不传时按 report_versions.json 自动递增）' },
+            stageLabel: { type: 'string', description: '可选：阶段版本说明（如 公开调研送审底稿 / 校本台账补齐稿 / 问卷实证版 / 专家论证上报终版）' },
+            dataCutoffDate: { type: 'string', description: '可选：本轮数据截止日期（YYYY-MM-DD，默认当天），写入封面与 report_versions.json 版本台账' },
+            changeSummary: { type: 'string', description: '可选：本轮增量修订摘要（如 更新 C1 实训室台账 / 回填三套问卷实证数据）' },
             outputMdFileName: {
               type: 'string',
               description: '输出完整 Markdown 文件名（默认 <专业名>职业本科专业人才需求调研报告.md）'
@@ -344,6 +350,10 @@ export const officeToolsModule: WorkspaceToolModule = {
             serviceCity?: string;
             organization?: string;
             date?: string;
+            version?: string;
+            stageLabel?: string;
+            dataCutoffDate?: string;
+            changeSummary?: string;
             outputMdFileName?: string;
             exportDocxFileName?: string;
             reportFileName?: string;
@@ -494,6 +504,31 @@ export const officeToolsModule: WorkspaceToolModule = {
               const majorName = (params.majorName || '目标专业').trim();
               const majorCode = (params.majorCode || '').trim();
               const level = (params.educationLevel || '职业本科').trim();
+              const todayIsoDate = new Date().toISOString().slice(0, 10);
+              const existingLedgerBuf = readProjectFileBufferByNameForUser(
+                appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                'report_versions.json'
+              );
+              const existingLedgerRaw = existingLedgerBuf ? existingLedgerBuf.buffer.toString('utf8') : null;
+              let existingEntries: Array<{ version: string }> = [];
+              if (existingLedgerRaw) {
+                try {
+                  const parsed = JSON.parse(existingLedgerRaw) as { entries?: Array<{ version: string }> };
+                  if (Array.isArray(parsed?.entries)) existingEntries = parsed.entries;
+                } catch {
+                  existingEntries = [];
+                }
+              }
+              const versionTag = (params.version || buildNextVersionTag(existingEntries as any, 'minor')).trim();
+              const dataCutoffDate = (params.dataCutoffDate || todayIsoDate).trim();
+              const stageLabel = (
+                params.stageLabel ||
+                (existingEntries.length === 0 ? '公开调研送审底稿' : '增量修订版')
+              ).trim();
+
               const assembled = assembleSurveyReport({
                 mainBodyMd: mainBody,
                 evidenceSources: evidenceRaw,
@@ -506,7 +541,11 @@ export const officeToolsModule: WorkspaceToolModule = {
                   degree: params.degree,
                   serviceProvince: params.serviceProvince,
                   serviceCity: params.serviceCity,
-                  organization: params.organization
+                  organization: params.organization,
+                  version: versionTag,
+                  stageLabel,
+                  dataCutoffDate,
+                  changeSummary: params.changeSummary
                 }
               });
 
@@ -520,7 +559,7 @@ export const officeToolsModule: WorkspaceToolModule = {
                 mdName,
                 Buffer.from(assembled.assembledMarkdown, 'utf8'),
                 undefined,
-                `${bot?.name || 'Telo'} 确定性拼装调研报告终稿`,
+                `${bot?.name || 'Telo'} 确定性拼装调研报告（${versionTag} · 数据截止 ${dataCutoffDate}）`,
                 artifactSourceMeta
               );
               upsertAttachment({
@@ -532,6 +571,7 @@ export const officeToolsModule: WorkspaceToolModule = {
               });
 
               let docxLine = '';
+              let savedDocxName: string | undefined;
               if (params.exportDocxFileName && params.exportDocxFileName.trim()) {
                 const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
                   ? params.exportDocxFileName.trim()
@@ -539,7 +579,9 @@ export const officeToolsModule: WorkspaceToolModule = {
                 const subtitleParts = [
                   `${majorName}专业`,
                   majorCode ? `专业代码：${majorCode}` : '',
-                  params.studyYears ? `${params.studyYears === 4 ? '四年制' : `${params.studyYears}年制`}${params.degree || ''}` : params.degree || ''
+                  params.studyYears ? `${params.studyYears === 4 ? '四年制' : `${params.studyYears}年制`}${params.degree || ''}` : params.degree || '',
+                  `${versionTag}（${stageLabel}）`,
+                  `数据截止日期：${dataCutoffDate}`
                 ].filter(Boolean);
                 const built = await buildProDocxWithQa({
                   title: `${level}专业人才需求调研报告`,
@@ -548,7 +590,7 @@ export const officeToolsModule: WorkspaceToolModule = {
                   date: params.date || `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`,
                   includeCover: true,
                   includeToc: true,
-                  headerText: `${majorName}${majorCode ? `（${majorCode}）` : ''}${level}专业人才需求调研报告`,
+                  headerText: `${majorName}${majorCode ? `（${majorCode}）` : ''}${level}专业人才需求调研报告（${versionTag}）`,
                   projectDir,
                   markdownBody: assembled.assembledMarkdown,
                   fileName: safeDocx,
@@ -563,9 +605,10 @@ export const officeToolsModule: WorkspaceToolModule = {
                   safeDocx,
                   built.buffer,
                   undefined,
-                  `${bot?.name || 'Telo'} 确定性拼装导出正式 Word 报告`,
+                  `${bot?.name || 'Telo'} 导出正式 Word 报告（${versionTag} · 数据截止 ${dataCutoffDate}）`,
                   artifactSourceMeta
                 );
+                savedDocxName = savedDocx.name;
                 upsertAttachment({
                   fileId: savedDocx.id,
                   projectId,
@@ -576,6 +619,33 @@ export const officeToolsModule: WorkspaceToolModule = {
                 const qaNotice = formatDeliverableQaNotice(built.qaReport);
                 docxLine = `\n- 同步导出 Word 成品：「${savedDocx.name}」（${savedDocx.sizeBytes} 字节）${qaNotice ? `\n${qaNotice}` : ''}`;
               }
+
+              // Persist multi-month revision ledger (report_versions.json)
+              const nextLedger = upsertReportVersionLedger(
+                existingLedgerRaw,
+                { majorCode, majorName },
+                {
+                  version: versionTag,
+                  stageLabel,
+                  dataCutoffDate,
+                  updatedAt: new Date().toISOString(),
+                  changeSummary: (params.changeSummary || `确定性拼装生成 ${versionTag}（${stageLabel}）`).trim(),
+                  reportMdFile: savedMd.name,
+                  ...(savedDocxName ? { reportDocxFile: savedDocxName } : {}),
+                  changedAttachments: Object.keys(attachmentFiles).slice(0, 14)
+                }
+              );
+              upsertProjectFileForUser(
+                appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                'report_versions.json',
+                Buffer.from(JSON.stringify(nextLedger, null, 2), 'utf8'),
+                undefined,
+                `更新调研报告版本与数据截止台账（${versionTag}）`,
+                artifactSourceMeta
+              );
 
               emit('project_files_changed', { projectId });
               const gateAlerts: string[] = [];
@@ -588,6 +658,9 @@ export const officeToolsModule: WorkspaceToolModule = {
               if (assembled.gate.aiMetaJargonHits.length > 0) {
                 gateAlerts.push(`⚠️ 检测到 AI 元话术：${assembled.gate.aiMetaJargonHits.join('、')}，请立即去除`);
               }
+              if (assembled.gate.systemLeakHits.length > 0) {
+                gateAlerts.push(`⚠️ 检测到内部系统词残留（上报教育部前须清零）：${assembled.gate.systemLeakHits.join('、')}`);
+              }
               if (assembled.gate.pendingNetCount > 0) {
                 gateAlerts.push(`⚠️ 仍残留 ${assembled.gate.pendingNetCount} 处【待联网】，终稿须清零`);
               }
@@ -597,13 +670,13 @@ export const officeToolsModule: WorkspaceToolModule = {
                   {
                     type: 'text',
                     text: [
-                      `已完成调研报告确定性拼装并落盘「${savedMd.name}」（总计 ${assembled.stats.totalChars} 字：正文 ${assembled.stats.mainBodyChars} 字 + 程序直拼 14 附件与脚注 ${assembled.stats.appendicesChars + assembled.stats.footnotesChars} 字，节省强模型输出约 ${assembled.stats.strongModelOutputSavedPct}%）。`,
+                      `已完成调研报告确定性拼装并落盘「${savedMd.name}」（版本 ${versionTag} · ${stageLabel} · 数据截止 ${dataCutoffDate}；总计 ${assembled.stats.totalChars} 字，节省强模型输出约 ${assembled.stats.strongModelOutputSavedPct}%，已登记 report_versions.json）。`,
                       `- 页底脚注编译：${assembled.stats.footnotesCompiled} 条（孤立脚注 ${assembled.gate.missingFootnoteIds.length} 条）；附件覆盖：${assembled.stats.appendicesCount}/14 份（其中模板补齐：${assembled.gate.appendicesFromTemplates.join(',') || '无'}）。${chartsLine}${docxLine}`,
-                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 AI 元话术、0 待联网）。'
+                      gateAlerts.length > 0 ? `\n门禁告警：\n${gateAlerts.join('\n')}` : '\n门禁核验：全部通过（0 孤立脚注、0 正文裸链、0 系统/AI痕迹、0 待联网）。'
                     ].join('\n')
                   }
                 ],
-                details: { file: savedMd, stats: assembled.stats, gate: assembled.gate }
+                details: { file: savedMd, stats: assembled.stats, gate: assembled.gate, versionLedger: nextLedger }
               };
             }
 
@@ -683,14 +756,42 @@ export const officeToolsModule: WorkspaceToolModule = {
               empChartNotice = `\n- 问卷实证图表：${empOutcome.notice}`;
             }
 
+            const todayIsoDate = new Date().toISOString().slice(0, 10);
+            const existingLedgerBuf = readProjectFileBufferByNameForUser(
+              appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              'report_versions.json'
+            );
+            const existingLedgerRaw = existingLedgerBuf ? existingLedgerBuf.buffer.toString('utf8') : null;
+            let existingEntries: Array<{ version: string }> = [];
+            if (existingLedgerRaw) {
+              try {
+                const parsed = JSON.parse(existingLedgerRaw) as { entries?: Array<{ version: string }> };
+                if (Array.isArray(parsed?.entries)) existingEntries = parsed.entries;
+              } catch {
+                existingEntries = [];
+              }
+            }
+            const refillVersion = (params.version || buildNextVersionTag(existingEntries as any, 'major')).trim();
+            const refillCutoff = (params.dataCutoffDate || todayIsoDate).trim();
+            const refillStage = (params.stageLabel || '问卷实证版').trim();
+
             let docxLine = '';
+            let savedDocxName: string | undefined;
             if (params.exportDocxFileName && params.exportDocxFileName.trim()) {
               const safeDocx = params.exportDocxFileName.trim().toLowerCase().endsWith('.docx')
                 ? params.exportDocxFileName.trim()
                 : `${params.exportDocxFileName.trim()}.docx`;
+              const subParts = [
+                params.majorName ? `${params.majorName}专业${params.majorCode ? `（${params.majorCode}）` : ''}` : '',
+                `${refillVersion}（${refillStage}）`,
+                `数据截止日期：${refillCutoff}`
+              ].filter(Boolean);
               const built = await buildProDocxWithQa({
                 title: `${params.educationLevel || '职业本科'}专业人才需求调研报告`,
-                subtitle: params.majorName ? `${params.majorName}专业（${params.majorCode || ''}）` : undefined,
+                subtitle: subParts.join(' · '),
                 organization: params.organization || (params.majorName ? `${params.majorName}专业建设调研组` : undefined),
                 date: params.date || `${new Date().getFullYear()}年${new Date().getMonth() + 1}月`,
                 includeCover: true,
@@ -709,12 +810,38 @@ export const officeToolsModule: WorkspaceToolModule = {
                 safeDocx,
                 built.buffer,
                 undefined,
-                `${bot?.name || 'Telo'} 回填问卷后重导 Word`,
+                `${bot?.name || 'Telo'} 回填问卷后重导 Word（${refillVersion} · 数据截止 ${refillCutoff}）`,
                 artifactSourceMeta
               );
+              savedDocxName = savedDocx.name;
               upsertAttachment({ fileId: savedDocx.id, projectId, name: savedDocx.name, ext: savedDocx.ext, sizeBytes: savedDocx.sizeBytes });
-              docxLine = `\n- 已重新导出 Word 成品：「${savedDocx.name}」（${savedDocx.sizeBytes} 字节）`;
+              docxLine = `\n- 已重新导出 Word 成品：「${savedDocx.name}」（${savedDocx.sizeBytes} 字节，${refillVersion} · 数据截止 ${refillCutoff}）`;
             }
+
+            const nextLedger = upsertReportVersionLedger(
+              existingLedgerRaw,
+              { majorCode: params.majorCode || '', majorName: params.majorName || '目标专业' },
+              {
+                version: refillVersion,
+                stageLabel: refillStage,
+                dataCutoffDate: refillCutoff,
+                updatedAt: new Date().toISOString(),
+                changeSummary: (params.changeSummary || `阶段 1.5 问卷回填替换 ${refilled.replacedGapCount} 处校本缺口并重算实证统计`).trim(),
+                reportMdFile: savedMd.name,
+                ...(savedDocxName ? { reportDocxFile: savedDocxName } : {})
+              }
+            );
+            upsertProjectFileForUser(
+              appDb,
+              user.tenantId,
+              user.id,
+              projectId,
+              'report_versions.json',
+              Buffer.from(JSON.stringify(nextLedger, null, 2), 'utf8'),
+              undefined,
+              `更新调研报告版本台账（${refillVersion}）`,
+              artifactSourceMeta
+            );
 
             emit('project_files_changed', { projectId });
             return {

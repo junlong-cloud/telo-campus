@@ -475,9 +475,9 @@ export function extractPreferenceSuggestion(opts: {
     return makeResult('制作汇报课件时优先保持每页要点精炼、多用结构化图表少堆大段文字', '排版偏好');
   }
 
-  // 2. Explicit user formatting / ordering preference clause in userText
+  // 2. Explicit user formatting / ordering / correction preference clause in userText
   const explicitHabitMatch = userText.match(
-    /(?:以后|默认|优先|统一|一律|请按|按照|采用|保持)([\u4e00-\u9fa5A-Za-z0-9《》“”「」·、/+_-]{6,38}(?:顺序|排列|格式|模板|口径|风格|结构|排版|导出|呈现|汇报|标注|对照|汇总))/
+    /(?:以后|默认|优先|统一|一律|请按|按照|采用|保持|别再|不要再|每次都)([\u4e00-\u9fa5A-Za-z0-9《》“”「」·、/+_-]{6,38}(?:顺序|排列|格式|模板|口径|风格|结构|排版|导出|呈现|汇报|标注|对照|汇总|方式|要求))/
   );
   if (explicitHabitMatch && explicitHabitMatch[0]) {
     const phrase = explicitHabitMatch[0]
@@ -489,33 +489,8 @@ export function extractPreferenceSuggestion(opts: {
     }
   }
 
-  // 3. Deliverable-driven fallback ONLY when tangible final deliverables were produced
-  const { deliverables } = partitionDeliverableFiles(
-    attachmentNames.map((n) => ({ name: n }))
-  );
-  if (deliverables.length === 0) return null;
-
-  const hasDocx = deliverables.some((d) => /\.docx?$/i.test(d.name));
-  const hasXlsx = deliverables.some((d) => /\.xlsx?$/i.test(d.name));
-  const hasPptx = deliverables.some((d) => /\.pptx?$/i.test(d.name));
-  const hasPhasedMd = deliverables.some((d) => /(?:^|\/)[A-C]\d+-.*\.md$/i.test(d.name));
-
-  if (hasPhasedMd) {
-    return makeResult('专业调研优先按分批 Markdown 附件推进，每批审定后再汇总成稿', '协作节奏');
-  }
-  if (hasDocx && /调研报告/.test(combined)) {
-    return makeResult('专业调研报告默认导出含规范标题层级与原生表格的正式 Word 文档', '交付方式');
-  }
-  if (hasDocx && /(?:人培|人才培养方案)/.test(combined)) {
-    return makeResult('人才培养方案交付时默认附带学分学时核验清单并导出正式 Word', '交付方式');
-  }
-  if (hasXlsx) {
-    return makeResult('表格类交付物默认导出含汇总核验公式的正式 Excel 工作簿', '交付方式');
-  }
-  if (hasPptx) {
-    return makeResult('汇报类交付物默认输出可直接编辑的规范结构 PPTX 演示文稿', '交付方式');
-  }
-
+  // v0.21.3: Do NOT spam a preference bar on routine batch-confirm clicks or ordinary file outputs
+  // when the teacher did not explicitly express a reusable personal preference or correction.
   return null;
 }
 
