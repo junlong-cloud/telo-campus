@@ -187,7 +187,7 @@ export const fileToolsModule: WorkspaceToolModule = {
           const header =
             params.startLine || params.endLine ? `（显示第 ${s}-${e} 行，共 ${lines.length} 行）\n` : '';
           return {
-            content: [{ type: 'text', text: guard.truncateToolText(header + sliced) }],
+            content: [{ type: 'text', text: guard.truncateToolText(header + sliced, 18_000) }],
             details: { file: res.file, totalLines: lines.length }
           };
         }

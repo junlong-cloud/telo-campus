@@ -292,7 +292,7 @@ export const knowledgeToolsModule: WorkspaceToolModule = {
                 ]
               : [];
           return {
-            content: [{ type: 'text', text: guard.truncateToolText(text) }],
+            content: [{ type: 'text', text: guard.truncateToolText(text, 18_000) }],
             details: {
               found: true,
               fileId: readRes.fileId,
@@ -399,7 +399,7 @@ export const knowledgeToolsModule: WorkspaceToolModule = {
               : '';
           onSkillUsed?.(detail.skill.slug, 'tool_load');
           return {
-            content: [{ type: 'text', text: guard.truncateToolText(`${detail.skillMd}${refsNote}`) }],
+            content: [{ type: 'text', text: guard.truncateToolText(`${detail.skillMd}${refsNote}`, 32_000) }],
             details: { skillId: detail.skill.id, references: detail.references || [] }
           };
         }
@@ -457,7 +457,7 @@ export const knowledgeToolsModule: WorkspaceToolModule = {
           }
           onSkillUsed?.(readRes.skill.slug, 'ref_read');
           return {
-            content: [{ type: 'text', text: guard.truncateToolText(readRes.content) }],
+            content: [{ type: 'text', text: guard.truncateToolText(readRes.content, 32_000) }],
             details: { skillId: readRes.skill.id, refPath: readRes.refPath }
           };
         }
@@ -500,7 +500,7 @@ export const knowledgeToolsModule: WorkspaceToolModule = {
         const slice = text.slice(offset, offset + limit);
         const header = `附件「${row.name}」（共 ${text.length} 字，当前 ${offset}–${offset + slice.length}）：\n\n`;
         return {
-          content: [{ type: 'text', text: guard.truncateToolText(header + (slice || '（无更多内容）')) }],
+          content: [{ type: 'text', text: guard.truncateToolText(header + (slice || '（无更多内容）'), 26_000) }],
           details: { attachmentId: row.id, totalLength: text.length }
         };
       }

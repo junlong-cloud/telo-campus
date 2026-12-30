@@ -662,11 +662,15 @@ export class HarnessGuard {
     return this.lastTurnInputTokens / modelContextWindow;
   }
 
-  public truncateToolText(raw: string): string {
-    if (raw.length <= this.config.maxToolOutputChars) return raw;
+  public truncateToolText(raw: string, maxCharsOverride?: number): string {
+    const limit =
+      typeof maxCharsOverride === 'number' && Number.isFinite(maxCharsOverride) && maxCharsOverride > 0
+        ? Math.max(this.config.maxToolOutputChars, Math.floor(maxCharsOverride))
+        : this.config.maxToolOutputChars;
+    if (raw.length <= limit) return raw;
     this.recordEvent('tool_output_truncated');
-    const head = raw.slice(0, Math.floor(this.config.maxToolOutputChars * 0.72));
-    const tail = raw.slice(-Math.floor(this.config.maxToolOutputChars * 0.2));
+    const head = raw.slice(0, Math.floor(limit * 0.72));
+    const tail = raw.slice(-Math.floor(limit * 0.2));
     return `${head}\n\n...（Harness 自动截断中间 ${raw.length - head.length - tail.length} 字符以保护上下文；如需细节请用 read_project_file 分段读取）...\n\n${tail}`;
   }
 }

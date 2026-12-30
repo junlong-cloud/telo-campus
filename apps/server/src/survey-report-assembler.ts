@@ -503,7 +503,9 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/专业本体/g, '专业课程与岗位对应体系')
     .replace(/已挂知识库|本地知识库|文本库确认态|文本库|知识库/g, '公开权威标准与学校专业档案')
     .replace(/项目口径卡|共享口径卡|口径卡/g, `${schoolOrg}核定口径`)
-    .replace(/evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|project-context\.md|stage1_summary\.json/gi, '调研依据汇编')
+    .replace(/evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|sources_[A-Za-z0-9_-]+\.json|project-context\.md|stage1_summary\.json/gi, '调研依据汇编')
+    .replace(/第\s*[1-3]\s*批补采(?:增补)?[:：]?\s*/g, '')
+    .replace(/^\s*\*\*链接升级说明[^\n]*$/gm, '')
     .replace(/证据账本/g, '调研依据汇编')
     .replace(/脚本实算回填|脚本实算|脚本复核|脚本核算/g, '统计核算')
     .replace(/程序直拼/g, '汇总整理')
@@ -1343,9 +1345,13 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
 
   for (let num = 1; num <= 14; num++) {
     const resolved = resolveAppendixSection(num, attachmentFiles, input.meta, appendStandardQuestionnaires);
+    const { body: appBodyNoDefs, inlineDefs: appInlineDefs } = stripExistingFootnoteDefs(resolved.markdown);
+    for (const [k, v] of appInlineDefs.entries()) {
+      if (!inlineDefs.has(k)) inlineDefs.set(k, v);
+    }
     let cleanedSection = stripBackticks
-      ? stripInlineBackticksOutsideCodeFences(resolved.markdown)
-      : resolved.markdown;
+      ? stripInlineBackticksOutsideCodeFences(appBodyNoDefs)
+      : appBodyNoDefs;
     if (sanitizeForPublication) {
       cleanedSection = stripInternalDraftSubsections(cleanedSection);
       cleanedSection = sanitizeOfficialProse(cleanedSection, input.meta);
@@ -2366,10 +2372,13 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
       bgBody.match(
         /758\s*项|覆盖率|另行锚定|降级溯源|降级路径|法定办学层次|样本框|待审定|提示不改方案|不据此下结论|专业简介为定性体例|填报平台[^\n。]{0,20}校验规则|分支\s*[AB]/g
       ) || [];
-    const bgFirstPara = bgBody
+    const bgParas = bgBody
       .split('\n')
       .map((l) => l.trim())
-      .find((l) => l && !l.startsWith('#') && !l.startsWith('|') && !l.startsWith('>') && l.length >= 25);
+      .filter((l) => l && !l.startsWith('#') && !l.startsWith('|') && !l.startsWith('>') && l.length >= 25);
+    const bgFirstPara = bgParas[0];
+    const bloatedBgParas = bgParas.filter((p) => p.replace(/\[\^[^\]]+\]/g, '').length > 340);
+    const veryBloatedBgParas = bgParas.filter((p) => p.replace(/\[\^[^\]]+\]/g, '').length > 420);
     const badOpeningLead =
       bgFirstPara &&
       /^(?:\*\*)?(?:职业本科|教育法|政策依据|标准依据|国家教学标准|教育部办公厅|本专业尚未印发)/.test(bgFirstPara);
@@ -2384,11 +2393,23 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
       const uniq = Array.from(new Set(part1ProcessChatter)).slice(0, 5).join('、');
       p1Issues.push(`调研背景混入内部标准核查/工作纪律废话（${uniq}），此类内容只留附件A1不入正文`);
     }
+    if (bloatedBgParas.length > 0) {
+      const maxLen = Math.max(...bloatedBgParas.map((p) => p.replace(/\[\^[^\]]+\]/g, '').length));
+      p1Issues.push(`调研背景有 ${bloatedBgParas.length} 段偏长（最长 ${maxLen} 字），每段宜控制在 180–280 字（不超 320 字），细项留第三部分展开`);
+    }
     rows.push({
       category: '结构骨架',
-      item: '第一部分无多余子标题且开篇宏观站位纯正（零内部合规废话）',
-      severity: p1Issues.length === 0 ? 'pass' : 'fatal',
-      detail: p1Issues.length === 0 ? '第一部分无三级子标题，开篇由宏观产业规模逐层递进，无内部过程废话' : p1Issues.join('；')
+      item: '第一部分无多余子标题、开篇宏观精炼（每段≤320字、零内部废话）',
+      severity:
+        part1Subheadings.length > 0 || badOpeningLead || part1ProcessChatter.length > 0 || veryBloatedBgParas.length > 0
+          ? 'fatal'
+          : bloatedBgParas.length > 0
+            ? 'warn'
+            : 'pass',
+      detail:
+        p1Issues.length === 0
+          ? '第一部分无三级子标题，开篇由宏观产业规模逐层精炼递进，无内部过程废话'
+          : p1Issues.join('；')
     });
   }
 
@@ -2630,6 +2651,12 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   }
   if (normalized.includes('550108') && normalized.includes('480402')) {
     numericConflicts.push('同时出现旧版高职代码 550108 与 2021 版现行代码 480402，建议统一为 480402');
+  }
+  const wrongCertTermHits = (
+    mainBody.match(/(?<!不得写[作为]?[「“]?国家)(?<!不得写[作为]?[「“]?)(?<!非)职业资格证书/g) || []
+  ).length;
+  if (wrongCertTermHits > 0) {
+    numericConflicts.push(`正文出现 ${wrongCertTermHits} 处「职业资格证书」，技能类评价证书应统一规范表述为「职业技能等级证书」`);
   }
   rows.push({
     category: '口径勾稽',

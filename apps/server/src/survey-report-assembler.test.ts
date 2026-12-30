@@ -12,6 +12,7 @@ import { listProjectFilesForUser, readProjectFileBufferByNameForUser, upsertProj
 import { buildProDocxBuffer } from './office-engine.js';
 import { readZipArchive } from './pptx-studio.js';
 import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
+import { HarnessGuard } from './harness/guard.js';
 import { shouldSpillToolOutput } from './harness/tool-spill.js';
 import {
   assembleSurveyReport,
@@ -1113,6 +1114,9 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.equal(shouldSpillToolOutput('load_skill_guide', spec16k), false, '16KB skill guide must not spill');
   assert.equal(shouldSpillToolOutput('read_project_file', attach14k), false, '14KB project attachment must not spill');
   assert.equal(shouldSpillToolOutput('web_search', web8k), true, '8KB noisy web_search must still spill');
+  const guardCheck = new HarnessGuard();
+  assert.equal(guardCheck.truncateToolText(spec16k, 32_000), spec16k, 'skill reference up to 32KB must never be middle-truncated');
+  assert.ok(guardCheck.truncateToolText(web8k).includes('Harness 自动截断中间'), 'default 6KB limit still truncates noisy web output');
 
   // 2. Machine-Audit Hard Gate catches defects cleanly
   const badDraft = [
@@ -1296,4 +1300,17 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.ok(badP1Audit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('擅自增设三级子标题')), 'must block ### subheadings inside Part 1');
   assert.ok(badP1Audit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('758')), 'must block 758/覆盖率/另行锚定 internal chatter in Part 1');
   assert.ok(badP1Audit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('段首加粗过长')), 'must block overlong comma-compound bold leads (>22 chars)');
+
+  // 5b. Bloated Part-1 paragraph (>420 chars) & wrong '职业资格证书' terminology check
+  const bloatedPart1 = [
+    '# 第一部分  调研背景及目标',
+    '## 一、调研背景',
+    `**生产规模全球第一。**${'中国纺织服装产业规模居全球前列，山东及潍坊全产业链协同发展。'.repeat(18)}`,
+    '## 二、调研目标',
+    '1. 理清服装制版师等职业资格证书的等级衔接。'
+  ].join('\n\n');
+  const bloatedAudit = auditSurveyReportMachineGate(bloatedPart1);
+  assert.equal(bloatedAudit.passed, false, '450+ char bloated Part-1 paragraph must fail hard gate');
+  assert.ok(bloatedAudit.rows.some((r) => r.detail.includes('偏长')), 'must flag bloated Part-1 paragraph');
+  assert.ok(bloatedAudit.numericConflicts.some((c) => c.includes('职业资格证书')), 'must catch 职业资格证书 misuse');
 });
