@@ -2338,8 +2338,17 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
     detail: missingSec.length === 0 ? '11 项核心二级标题全部对齐' : `缺失或改名：${missingSec.join('、')}`
   });
 
-  const part4Match = mainBody.match(/^#\s+第四部分[\s\S]*$/m);
-  const part4Body = part4Match ? part4Match[0] : '';
+  const sliceSection = (src: string, startRe: RegExp, endRe?: RegExp): string => {
+    const sm = startRe.exec(src);
+    if (!sm) return '';
+    const from = sm.index;
+    if (!endRe) return src.slice(from);
+    const tail = src.slice(from + sm[0].length);
+    const em = endRe.exec(tail);
+    return em ? src.slice(from, from + sm[0].length + em.index) : src.slice(from);
+  };
+
+  const part4Body = sliceSection(mainBody, /^#\s+第四部分[^\n]*/m);
   const hasPart4PendingChapter = /^#{2,3}\s+.*(?:待补充|待补调研|待完善清单)/m.test(part4Body);
   rows.push({
     category: '结构骨架',
@@ -2347,6 +2356,70 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
     severity: hasPart4PendingChapter ? 'fatal' : 'pass',
     detail: hasPart4PendingChapter ? '检测到第四部分末尾新增了“待补充”类章节，须移至附件 14 归档台账' : '未见第四部分违规待补章'
   });
+
+  // 1b. Locked Part-1 structure (NO ### subheadings under 调研背景/调研目标) & macro-industry opening (NO internal 758/branch-B chatter)
+  const part1Body = sliceSection(mainBody, /^#\s+第一部分[^\n]*/m, /^#\s+第二部分/m);
+  if (part1Body) {
+    const part1Subheadings = (part1Body.match(/^###\s+[^\n]+/gm) || []).map((s) => s.trim());
+    const bgBody = sliceSection(part1Body, /^##\s+一、调研背景[^\n]*/m, /^##\s+二、调研目标/m) || part1Body;
+    const part1ProcessChatter =
+      bgBody.match(
+        /758\s*项|覆盖率|另行锚定|降级溯源|降级路径|法定办学层次|样本框|待审定|提示不改方案|不据此下结论|专业简介为定性体例|填报平台[^\n。]{0,20}校验规则|分支\s*[AB]/g
+      ) || [];
+    const bgFirstPara = bgBody
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith('#') && !l.startsWith('|') && !l.startsWith('>') && l.length >= 25);
+    const badOpeningLead =
+      bgFirstPara &&
+      /^(?:\*\*)?(?:职业本科|教育法|政策依据|标准依据|国家教学标准|教育部办公厅|本专业尚未印发)/.test(bgFirstPara);
+    const p1Issues: string[] = [];
+    if (part1Subheadings.length > 0) {
+      p1Issues.push(`第一部分擅自增设三级子标题（${part1Subheadings.slice(0, 3).join('、')}），须删除并直写5段宏观背景+4条目标`);
+    }
+    if (badOpeningLead) {
+      p1Issues.push('调研背景首段从教务法规/专业合规切入，须改为从中国及区域宏观产业规模优势切入');
+    }
+    if (part1ProcessChatter.length > 0) {
+      const uniq = Array.from(new Set(part1ProcessChatter)).slice(0, 5).join('、');
+      p1Issues.push(`调研背景混入内部标准核查/工作纪律废话（${uniq}），此类内容只留附件A1不入正文`);
+    }
+    rows.push({
+      category: '结构骨架',
+      item: '第一部分无多余子标题且开篇宏观站位纯正（零内部合规废话）',
+      severity: p1Issues.length === 0 ? 'pass' : 'fatal',
+      detail: p1Issues.length === 0 ? '第一部分无三级子标题，开篇由宏观产业规模逐层递进，无内部过程废话' : p1Issues.join('；')
+    });
+  }
+
+  // 1c. Locked Level-3 skeleton check on Part 3 & Part 4 (only enforced when Part 3/4 use Level-3 headings)
+  const part3Body = sliceSection(mainBody, /^#\s+第三部分[^\n]*/m, /^#\s+第四部分/m);
+  const hasRichL3 = /^###\s+/m.test(part3Body) || /^###\s+/m.test(part4Body);
+  if (hasRichL3) {
+    const requiredL3 = [
+      { label: '国家战略和区域经济发展要求', re: /^###\s+.*国家战略和区域经济发展要求/m, scope: part3Body },
+      { label: '行业高端技能人才需求', re: /^###\s+.*行业高端技能人才需求/m, scope: part3Body },
+      { label: '企业发展现状', re: /^###\s+.*企业发展现状/m, scope: part3Body },
+      { label: '企业高端技能岗位需求情况', re: /^###\s+.*岗位需求情况/m, scope: part3Body },
+      { label: '企业高端技能岗位能力需求情况', re: /^###\s+.*岗位能力需求情况/m, scope: part3Body },
+      { label: '人才供给情况', re: /^###\s+.*供给情况/m, scope: part3Body },
+      { label: '人才培养目标定位分析', re: /^###\s+.*人才培养目标定位分析/m, scope: part3Body },
+      { label: '实习实训建设情况', re: /^###\s+.*实习实训建设情况/m, scope: part3Body },
+      { label: '课程开设情况', re: /^###\s+.*课程开设情况/m, scope: part3Body },
+      { label: '毕业生就业反馈情况', re: /^###\s+.*毕业生就业反馈情况/m, scope: part3Body },
+      { label: '高端技能人才紧缺', re: /^###\s+.*高端技能人才紧缺/m, scope: part4Body },
+      { label: '院校人才供应不足', re: /^###\s+.*供应不足/m, scope: part4Body },
+      { label: '专业结构与课程体系', re: /^###\s+.*专业结构与课程体系/m, scope: part4Body },
+      { label: '教学改革', re: /^###\s+.*教学改革/m, scope: part4Body }
+    ].filter((x) => Boolean(x.scope));
+    const missingL3 = requiredL3.filter((x) => !x.re.test(x.scope)).map((x) => x.label);
+    rows.push({
+      category: '结构骨架',
+      item: '第三、四部分固定三级大纲对齐（严禁擅改或删减标准小节）',
+      severity: missingL3.length === 0 ? 'pass' : missingL3.length <= 2 ? 'warn' : 'fatal',
+      detail: missingL3.length === 0 ? `${requiredL3.length} 项固定三级标题全部对齐` : `缺失或擅改：${missingL3.join('、')}`
+    });
+  }
 
   // 2. Formatting checks
   let tableCellFootnoteCount = 0;
@@ -2379,33 +2452,54 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
     }
   }
 
-  // Bold-lead sentence coverage across C-zone (Part 1-一, Part 3, Part 4)
+  // Bold-lead sentence conciseness & coverage across C-zone (Part 1-一, Part 3, Part 4)
+  // Benchmark rule: bold leads must be crisp 6–18 char single sentences (max 22 chars, NO long comma-compound sentences!)
   let inCZone = false;
   let cZoneParaCount = 0;
   let boldLeadCount = 0;
+  const overlongBoldLeads: string[] = [];
   for (const rawLine of mainBody.split('\n')) {
     const t = rawLine.trim();
     if (/^#\s+第一部分/.test(t)) inCZone = true;
     else if (/^##\s+二、调研目标/.test(t) || /^#\s+第二部分/.test(t)) inCZone = false;
     else if (/^#\s+第三部分/.test(t) || /^#\s+第四部分/.test(t)) inCZone = true;
     if (!inCZone || !t) continue;
-    if (/^(?:#|\||>|!\[|[-*+]\s|\d+[.、]\s|\[\^|表\s*\d|图\s*\d|注[:：])/.test(t)) continue;
+    if (/^(?:#|\||>|!\[|[-*+]\s|\d+[.、]\s|\[\^|表\s*\d|图\s*\d|注[:：]|表注[:：])/.test(t)) continue;
     if (t.length < 45) continue;
     cZoneParaCount += 1;
-    if (/^\*\*[^*]{4,60}\*\*/.test(t)) {
+    const bm = /^\*\*([^*]{4,80})\*\*/.exec(t);
+    if (bm) {
       boldLeadCount += 1;
+      const leadRaw = bm[1]!.trim();
+      const leadCore = leadRaw.replace(/[。：:]+$/g, '').trim();
+      const isPolicyTitleLead = /^《[^》]+》/.test(leadCore) || /^中共中央|国务院《/.test(leadCore);
+      const isClusterLabelLead = /^[\u4e00-\u9fa5A-Za-z0-9]{2,10}类$/.test(leadCore);
+      if (!isPolicyTitleLead && !isClusterLabelLead) {
+        if (leadCore.length > 22 || (leadCore.length > 16 && /[，,]/.test(leadCore))) {
+          overlongBoldLeads.push(`${leadCore.slice(0, 26)}${leadCore.length > 26 ? '…' : ''}（${leadCore.length}字）`);
+        }
+      }
     }
   }
   const boldLeadRatePct = cZoneParaCount > 0 ? Math.round((boldLeadCount / cZoneParaCount) * 100) : 100;
 
   rows.push({
     category: '格式体例',
-    item: 'C类论证区段首核心句加粗覆盖率（目标≥60%）',
-    severity: cZoneParaCount === 0 ? 'pass' : boldLeadRatePct >= 60 ? 'pass' : boldLeadRatePct >= 30 ? 'warn' : 'fatal',
+    item: 'C类论证区段首短句加粗规范（6–18字凝练单句，上限22字）',
+    severity:
+      overlongBoldLeads.length > 0
+        ? 'fatal'
+        : cZoneParaCount === 0 || boldLeadRatePct >= 45
+          ? 'pass'
+          : boldLeadRatePct >= 25
+            ? 'warn'
+            : 'fatal',
     detail:
-      cZoneParaCount > 0
-        ? `已加粗 ${boldLeadCount}/${cZoneParaCount} 段（${boldLeadRatePct}%）`
-        : '未识别到长论证段'
+      overlongBoldLeads.length > 0
+        ? `检出 ${overlongBoldLeads.length} 处段首加粗过长或含逗号复句（如：${overlongBoldLeads.slice(0, 2).join('；')}），须精炼至 6–18 字单句（上限22字）`
+        : cZoneParaCount > 0
+          ? `已加粗 ${boldLeadCount}/${cZoneParaCount} 段（${boldLeadRatePct}%），全部符合 ≤22 字凝练短句规范`
+          : '未识别到长论证段'
   });
   rows.push({
     category: '格式体例',

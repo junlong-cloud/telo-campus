@@ -1279,4 +1279,21 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.ok(app7Sec.includes('孚日集团'), 'Appendix 7 must hold municipal rows');
   assert.notEqual(app5Sec.trim(), app6Sec.trim());
   assert.notEqual(app6Sec.trim(), app7Sec.trim());
+
+  // 5. Locked Part-1 macro opening & concise <=22-char bold-lead gate check:
+  // Must REJECT Image-2 style Part-1 (### subheadings, bureaucratic opening, 36-char comma bold lead, 758/18.88%/另行锚定)
+  const badPart1Draft = [
+    '# 第一部分  调研背景及目标',
+    '## 一、调研背景',
+    '### （一）政策依据与专业设置要求',
+    '**职业本科已是法定办学层次，专业设置须以区域产业需求与岗位需求论证为前提。**2022年修订的《职业教育法》将本科层次职业教育列入法定职业教育层次。',
+    '**本专业尚未印发 2025 版国家教学标准，需求论证的标准依据须另行锚定。**教育部于2025年2月印发758项新版职业教育专业教学标准，覆盖率为 64÷339＝18.88%。',
+    '## 二、调研目标',
+    '1. 摸清区域产业发展现状。'
+  ].join('\n\n');
+  const badP1Audit = auditSurveyReportMachineGate(badPart1Draft);
+  assert.equal(badP1Audit.passed, false);
+  assert.ok(badP1Audit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('擅自增设三级子标题')), 'must block ### subheadings inside Part 1');
+  assert.ok(badP1Audit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('758')), 'must block 758/覆盖率/另行锚定 internal chatter in Part 1');
+  assert.ok(badP1Audit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('段首加粗过长')), 'must block overlong comma-compound bold leads (>22 chars)');
 });
