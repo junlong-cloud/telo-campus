@@ -468,7 +468,8 @@ const SKILL_TRIGGER_RULES: SkillTriggerRule[] = [
   { slug: 'trans-glossary', patterns: [/术语表|翻译风格指南|统一译法|术语漂移|Crowdin/i], boost: 7 },
   { slug: 'trans-localize', patterns: [/本地化|strings\.xml|\.xcstrings|字幕翻成|en\.json\s*翻成|界面[^\n。]{0,6}本地化|占位符/i], boost: 7 },
   { slug: 'trans-review', patterns: [/审校译文|译稿[^\n。]{0,6}问题|机翻[^\n。]{0,6}改一遍|对照原文挑错|译文把关/i], boost: 7 },
-  { slug: 'campus-bk-research', patterns: [/专业调研报告|职业本科[^\n。]{0,12}调研|分批(?:出|生成)?(?:调研)?附件|专业群调研|人培[^\n。]{0,8}调研|人才需求调研|专业需求调研/i], boost: 8 }
+  { slug: 'campus-bk-research', patterns: [/专业调研报告|职业本科[^\n。]{0,12}调研|分批(?:出|生成)?(?:调研)?附件|专业群调研|人培[^\n。]{0,8}调研|人才需求调研|专业需求调研/i], boost: 8 },
+  { slug: 'microcourse-director', patterns: [/动画微课|微课分镜|微课脚本|老课新做|错题快讲|单知识点短视频|分镜单|storyboard|微课导演|做一节微课|做个微课/i], boost: 8 }
 ];
 
 /**
@@ -582,9 +583,15 @@ export function selectAutoInjectedSkills(opts: {
       (/教学|教研|人培|调研/.test(`${s.skill.domainLabel || ''} ${s.skill.label || ''}`) ||
         /research|talent|renpei|bk-/i.test(s.skill.slug))
   );
-  const filteredScored = hasStrongSpecificTeachingSkill
+  const hasStrongMicrocourseSkill =
+    scored.some((s) => s.skill.slug === 'microcourse-director' && s.score >= 8) &&
+    !/ppt|pptx|幻灯片/i.test(userContent);
+  let filteredScored = hasStrongSpecificTeachingSkill
     ? scored.filter((s) => !(s.skill.source === 'builtin' && s.skill.slug === 'talent-plan'))
     : scored;
+  if (hasStrongMicrocourseSkill) {
+    filteredScored = filteredScored.filter((s) => s.skill.slug !== 'courseware-design');
+  }
 
   const picked = filteredScored.slice(0, maxSkills).map((s) => s.skill);
   if (picked.length === 0) {

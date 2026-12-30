@@ -282,14 +282,14 @@ export const officeToolsModule: WorkspaceToolModule = {
         name: 'assemble_survey_report',
         label: '调研终稿确定性拼装、一键出图与问卷回填',
         description:
-          '职业本科/高职专业调研专用确定性引擎：① mode="render_charts"：按项目内图表 JSON 一键生成高清 PNG 数据图；② mode="assemble"：支持传入单个 mainBodyFileName 或按三段式依次传入 mainBodyPartFiles（自动无损合并为 报告正文_1至4部分.md），程序自动运行第一层机审硬表、渲染图表、直拼附件 1–14 与页底脚注并导出公文体 .docx；③ mode="audit"（只读，审核助手专用）：0 秒运行第一层程序机审硬表并输出逐项判定表，供红队填制 5 维 12 项评委核验表；④ mode="refill_survey"：阶段 1.5 解析回收问卷自动实算替换【待学校补充】、出实证图并刷新 .docx。',
+          '职业本科/高职专业调研专用确定性引擎：① mode="render_charts"：按项目内图表 JSON 一键生成高清 PNG 数据图；② mode="assemble"：支持传入单个 mainBodyFileName 或按 5 块分章顺序传入 mainBodyPartFiles（如 ["正文_01_背景与基本情况.md","正文_02_行业调研分析.md","正文_03_企业调研分析.md","正文_04_院校调研分析.md","正文_05_调研结论与培养路径.md"]），程序自动无损合并正文、从 B2/A3 无损直插完整表3-2-1/表3-3-1/表3-3-2、运行第一层机审硬表、直拼附件 1–14 与页底脚注并导出公文体 .docx；③ mode="audit"（只读，审核助手专用）：0 秒运行第一层程序机审硬表并输出逐项判定表；④ mode="refill_survey"：阶段 1.5 解析回收问卷自动实算替换【待学校补充】、出实证图并刷新 .docx。',
         parameters: {
           type: 'object',
           properties: {
             mode: {
               type: 'string',
               enum: ['assemble', 'audit', 'refill_survey', 'render_charts'],
-              description: '执行模式：render_charts（一键出图）、assemble（三段/单稿拼装+机审+导Word）、audit（只读运行第一层程序机审硬表，审核助手可用）或 refill_survey（阶段1.5问卷回填+实证图+刷新Word）'
+              description: '执行模式：render_charts（一键出图）、assemble（5块分章合并+3核心表直插+机审+导Word）、audit（只读运行第一层程序机审硬表，审核助手可用）或 refill_survey（阶段1.5问卷回填+实证图+刷新Word）'
             },
             chartsSpecFileName: {
               type: 'string',
@@ -303,7 +303,7 @@ export const officeToolsModule: WorkspaceToolModule = {
               type: 'array',
               items: { type: 'string' },
               description:
-                'assemble 模式推荐：按顺序传入三段式正文文件列表（如 ["正文_01_背景基本情况与行业分析.md", "正文_02_企业与院校调研分析.md", "正文_03_调研结论与培养路径.md"]），程序自动无损拼接落盘为 报告正文_1至4部分.md 后执行拼装与导出'
+                'assemble 模式推荐：按顺序传入 5 块分章正文文件列表（["正文_01_背景与基本情况.md", "正文_02_行业调研分析.md", "正文_03_企业调研分析.md", "正文_04_院校调研分析.md", "正文_05_调研结论与培养路径.md"]），程序自动无损合并为 报告正文_1至4部分.md 并从 B2/A3 无损直插表3-2-1/表3-3-1/表3-3-2'
             },
             mainBodyFileName: {
               type: 'string',

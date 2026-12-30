@@ -398,13 +398,13 @@ export const fileToolsModule: WorkspaceToolModule = {
         name: 'run_role_validator',
         label: '运行高校校验脚本',
         description:
-          '在白名单内运行高校官方离线校验脚本（check_plan / check_provincial_7tables / deck_check / lesson_check / review_check），核对当前项目目录内文件或目录（职业本科人培校验请为 check_plan 传 extraArgs: ["--profile", "vocational-bachelor"]；省厅 7 表校验用 check_provincial_7tables，支持单份 .xlsx/.csv/.json 或传入 "." 批量扫描项目内省厅导入表）。',
+          '在白名单内运行高校官方离线校验脚本（check_plan / check_provincial_7tables / deck_check / lesson_check / review_check / storyboard_check），核对当前项目目录内文件或目录（职业本科人培校验请为 check_plan 传 extraArgs: ["--profile", "vocational-bachelor"]；省厅 7 表校验用 check_provincial_7tables，支持单份 .xlsx/.csv/.json 或传入 "." 批量扫描项目内省厅导入表；职教微课分镜单防偷懒 8 项硬质检用 storyboard_check 传入 storyboard.json）。',
         parameters: {
           type: 'object',
           properties: {
             validator: {
               type: 'string',
-              enum: ['check_plan', 'check_provincial_7tables', 'deck_check', 'lesson_check', 'review_check'],
+              enum: ['check_plan', 'check_provincial_7tables', 'deck_check', 'lesson_check', 'review_check', 'storyboard_check'],
               description: '要运行的校验脚本名称'
             },
             fileName: {

@@ -162,6 +162,26 @@ test('campus-bk-research skill passes strict length check, auto-triggers cleanly
     const slugs = injected.skills.map((s) => s.slug);
     assert.ok(slugs.includes('campus-bk-research'), `expected campus-bk-research in ${slugs.join(',')}`);
     assert.ok(!slugs.includes('talent-plan'), 'generic talent-plan should be shadowed by campus-bk-research');
+
+    // Verify microcourse-director skill compliance, 7 references, and shadowing over courseware-design
+    const mcSkill = skills.find((s) => s.slug === 'microcourse-director');
+    assert.ok(mcSkill, 'microcourse-director built-in skill must be discovered');
+    const mcDetail = getSkillDetailForUser(appDb, user.tenantId, user.id, mcSkill.id);
+    assert.ok(mcDetail && mcDetail.skillMd.length <= 1850, `microcourse-director SKILL.md must be <=1850 chars, got ${mcDetail?.skillMd.length}`);
+    assert.ok(
+      (mcDetail.references || []).includes('07-百张职教镜头配方卡两级索引.md'),
+      'microcourse-director must expose 108-card two-level index reference'
+    );
+    const mcInjected = selectAutoInjectedSkills({
+      appDb,
+      tenantId: user.tenantId,
+      userId: user.id,
+      allEnabledSkills: skills,
+      userContent: '帮我把这门服装人体工效学做成一节动画微课，顺便出一个 3 分钟高频错题快讲分镜'
+    });
+    const mcSlugs = mcInjected.skills.map((s) => s.slug);
+    assert.ok(mcSlugs.includes('microcourse-director'), `expected microcourse-director in ${mcSlugs.join(',')}`);
+    assert.ok(!mcSlugs.includes('courseware-design'), 'generic PPT courseware-design must be shadowed for microcourse tasks');
   } finally {
     appDb.close();
     fs.rmSync(dir, { recursive: true, force: true });

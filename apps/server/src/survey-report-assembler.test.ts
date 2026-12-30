@@ -1313,4 +1313,169 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.equal(bloatedAudit.passed, false, '450+ char bloated Part-1 paragraph must fail hard gate');
   assert.ok(bloatedAudit.rows.some((r) => r.detail.includes('偏长')), 'must flag bloated Part-1 paragraph');
   assert.ok(bloatedAudit.numericConflicts.some((c) => c.includes('职业资格证书')), 'must catch 职业资格证书 misuse');
+
+  // 6. Deterministic splicing & auto-upgrade of core Part-3 tables (表3-2-1, 表3-3-1, 表3-3-2) from B2 & A3
+  const richB2 = [
+    '# B2 岗位能力阶梯与典型工作任务',
+    '表3-2-1 服装企业就业岗位典型工作任务分析对比表',
+    '| 序号 | 岗位类型 | 岗位名称 | 典型工作任务 | 职业岗位能力 |',
+    '| :---: | :--- | :--- | :--- | :--- |',
+    ...Array.from({ length: 12 }, (_, idx) => {
+      const grp = ['产品设计类', '版型创新类', '工艺优化类', '智能生产类'][Math.floor(idx / 3)];
+      const tier = ['助理岗', '核心岗*', '研发岗'][idx % 3];
+      return `| ${idx + 1} | ${grp} | ${grp}${tier} | 1.任务A<br>2.任务B<br>3.任务C | 1.能力A<br>2.能力B<br>3.能力C |`;
+    })
+  ].join('\n');
+  const richA3 = [
+    '# A3 同类院校建设对标表',
+    '## 附件 4：同类调研院校明细表',
+    '| 序号 | 院校名称 | 学校类型 | 所在地 | 来源 |',
+    '| :---: | :--- | :--- | :--- | :---: |',
+    ...Array.from({ length: 12 }, (_, idx) => `| ${idx + 1} | 示例高校${idx + 1} | 公办本科 | 山东省 | 〔S${idx + 15}〕 |`),
+    '### 山东省同类本科近5年招生计划',
+    '| 序号 | 学校名称 | 专业名称 | 2022年招生计划 | 2023年招生计划 | 2024年招生计划 | 2025年招生计划 | 2026年招生计划 | 来源 |',
+    '| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |',
+    '| 1 | 青岛大学 | 服装设计与工程 | 90 | 84 | 24 | 40 | 30 | S19 |',
+    '| 2 | 德州学院 | 服装设计与工程 | 87 | 40 | 40 | 81 | 81 | S21 |',
+    '| 合计 | — | — | 177 | 124 | 64 | 121 | 111 | — |'
+  ].join('\n');
+  const lazyMain = [
+    '# 第一部分  调研背景及目标',
+    '## 一、调研背景',
+    '**生产规模全球第一。**中国是全球最大的纺织服装生产国与出口国，山东规上企业2,875家。',
+    '## 二、调研目标',
+    '1. 摸清产业需求底数。',
+    '# 第二部分  调研基本情况',
+    '## 一、调研内容',
+    '调研行业、企业、院校。',
+    '## 二、调查对象',
+    '行业组织、企业、院校。',
+    '## 三、调研方法与数据来源',
+    '访谈法、实地法、问卷法、分析法。',
+    '# 第三部分  调研分析',
+    '## 一、行业调研分析',
+    '### （一）国家战略和区域经济发展要求',
+    '**国家政策支持产业发展。**推动全链条数字化转型。',
+    '### （二）行业高端技能人才需求',
+    '**行业高端技能人才紧缺。**复合人才需求持续增长。',
+    '## 二、企业调研分析',
+    '### （一）企业发展现状',
+    '**企业数智转型加速。**产线升级推进。',
+    '### （二）企业高端技能岗位需求情况',
+    '聚焦四大岗位群。',
+    '### （三）企业高端技能岗位能力需求情况',
+    '表3-2-1 简表\n| 岗位群 | 说明 |\n| --- | --- |\n| 产品设计类 | 缩水一行 |',
+    '## 三、院校调研分析',
+    '表3-3-1 调研院校名单\n| 层次 | 名单 |\n| --- | --- |\n| 本科 | 逐校名单见附件 4 |',
+    '### （一）本专业高端技能人才供给情况',
+    '表3-3-2 招生计划\n| 院校 | 招生计划 |\n| --- | --- |\n| 青岛大学 | 【待学校补充：招生就业处】 |',
+    '### （二）人才培养目标定位分析',
+    '定位职业本科。',
+    '### （三）实习实训建设情况',
+    '对标实训标准。',
+    '### （四）课程开设情况',
+    '实践性教学学时占比 62.60%。',
+    '### （五）毕业生就业反馈情况',
+    '详见附件 11。',
+    '# 第四部分  调研结论',
+    '## 一、专业设置必要性',
+    '### （一）高端技能人才紧缺，难以满足区域产业转型升级的现实需要',
+    '**需求持续释放。**急需高端技能人才。',
+    '### （二）院校高端技能人才供应不足',
+    '**供给层次错配。**职业本科布点稀少。',
+    '## 二、岗位能力需求分析',
+    '**能力向数智复合跃迁。**聚焦四大岗位群。',
+    '## 三、人才培养路径',
+    '### （一）专业结构与课程体系',
+    '**构建模块化课程体系。**对接核心岗位。',
+    '### （二）教学改革',
+    '**推进五金建设革新。**落实三阶递进。'
+  ].join('\n\n');
+
+  // Before splicing, Layer-1 audit must catch all 3 lazy shrunken tables + 招生就业处 misattribution
+  const lazyAudit = auditSurveyReportMachineGate(lazyMain);
+  assert.equal(lazyAudit.passed, false);
+  assert.ok(lazyAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('表3-2-1被缩水')), 'must catch shrunken 表3-2-1');
+  assert.ok(lazyAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('表3-3-1被偷懒缩成汇总行')), 'must catch lazy 表3-3-1');
+  assert.ok(lazyAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('招生就业处')), 'must catch external enrollment dumped on 招生就业处');
+
+  // After deterministic assembleSurveyReport with full A2/A3/B1/B2/C2, all 3 core tables & 14 appendices pass 100%!
+  const upgradedAsm = assembleSurveyReport({
+    mainBodyMd: lazyMain,
+    attachmentFiles: {
+      'A2-国家与区域产教政策清单.md': wholeFileA2,
+      'A3-同类院校建设对标表.md': richA3,
+      'B1-产业需求与人才缺口测算.md': combinedB1,
+      'B2-岗位能力阶梯与典型工作任务.md': richB2,
+      'C2-三维层次对比与岗任能证课五维转化.md': sampleC2
+    },
+    meta: { majorCode: '280402', majorName: '服装工程技术', serviceProvince: '山东省', organization: '山东科技职业大学' },
+    options: { sanitizeForPublication: true, appendStandardQuestionnaires: true }
+  });
+  const upgradedAudit = auditSurveyReportMachineGate(upgradedAsm.assembledMarkdown);
+  assert.equal(upgradedAudit.passed, true, `auto-spliced 3 core tables must pass Layer-1 gate: ${formatMachineAuditMarkdown(upgradedAudit)}`);
+  assert.ok(upgradedAsm.assembledMarkdown.includes('示例高校12'), '表3-3-1 must list all 12 individual colleges');
+  assert.ok(upgradedAsm.assembledMarkdown.includes('| 90 | 84 | 24 | 40 | 30 |'), '表3-3-2 must preserve 5-year enrollment numbers');
+  assert.ok(upgradedAsm.assembledMarkdown.includes('智能生产类研发岗'), '表3-2-1 must preserve all 12 rows from B2');
+
+  // 7. V2112 blind-test regressions: strip 证据 S42–S50 col, keep 山东凯泰超纤 in Appendix 3,
+  //    prevent Appendix 2 metrics mis-routing, and realign shifted C1 Appendix 9–13 slots
+  const v2112B1 = [
+    '# B1 产业与岗位需求调研',
+    '### 表1 产业规模总表',
+    '| 层级 | 指标 | 数值 | 年份与口径 | 证据 |',
+    '| --- | --- | --- | --- | --- |',
+    '| 全国 | 规上纺织营收 | 49,532.1亿元 | 2024年 | S47 |',
+    '| 全省 | 规上纺织服装企业 | 2,909家 | 2026年1月 | S43 |',
+    '| 潍坊市 | 规上服装企业 | 547家 | 2025年 | S42 |',
+    '### 表4 山东省纺织服装重点企业名录表（3 家）',
+    '| 序号 | 企业名称 | 所在地 | 主营方向 | 相关性 | 证据 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    '| 1 | 魏桥纺织 | 滨州市 | 棉纺 | 工艺 | S43 |',
+    '| 2 | 山东凯泰超纤 | 潍坊昌邑市柳疃镇 | 超纤绒面革 | 材料检测 | S46 |',
+    '| 3 | 富润纺织 | 潍坊昌邑市 | 印染 | 印染工艺 | S46 |'
+  ].join('\n');
+  const shiftedC1 = [
+    '# C1 校本条件与问卷',
+    '## 附件 9：校本条件对标表（填报台账）',
+    '| 序号 | 指标 | 填报值 |',
+    '| --- | --- | --- |',
+    '| 1 | 实训室 | 待补 |',
+    '## 附件 10：行业企业调研问卷（企业卷·26 题）',
+    '1. 企业所属行业（单选）',
+    '## 附件 11：同类院校调研问卷（院校卷·25 题）',
+    '1. 贵校名称',
+    '## 附件 12：毕业生跟踪调研问卷（26 题）',
+    '1. 毕业年份',
+    '## 附件 13：深度访谈大纲（企业版·院校版）',
+    '### （一）行业企业深度访谈大纲',
+    '1. 企业用工结构变化？',
+    '### （二）同类院校深度访谈大纲',
+    '1. 贵校课程学时分配？'
+  ].join('\n');
+  const cleanV2112 = assembleSurveyReport({
+    mainBodyMd: lazyMain,
+    attachmentFiles: {
+      'A2-国家与区域产教政策清单.md': wholeFileA2,
+      'A3-同类院校建设对标表.md': richA3,
+      'B1-产业与岗位需求调研.md': v2112B1,
+      'B2-就业岗位与典型工作任务分析.md': richB2,
+      'C1-校本条件与问卷调研诊断.md': shiftedC1,
+      'C2-下游人培能力项与课程建议清单.md': sampleC2
+    },
+    meta: { majorCode: '280402', majorName: '服装工程技术', serviceProvince: '山东省', serviceCity: '潍坊市', organization: '山东科技职业大学' },
+    options: { sanitizeForPublication: true, appendStandardQuestionnaires: true }
+  });
+  assert.ok(!/\|\s*S4[36]\s*\|/.test(cleanV2112.assembledMarkdown), '证据 column with S43/S46 must be stripped');
+  assert.ok(cleanV2112.assembledMarkdown.includes('山东凯泰超纤'), 'Appendix 3 must preserve 山东凯泰超纤 without dropping non-keyword rows');
+  const app2Block = cleanV2112.assembledMarkdown.split('## 附件 2：')[1]?.split('## 附件 3：')[0] || '';
+  assert.ok(app2Block.includes('行业组织名称') && !app2Block.includes('2,909家'), 'Appendix 2 must not mis-route Table 1 metrics');
+  const app9Block = cleanV2112.assembledMarkdown.split('## 附件 9：')[1]?.split('## 附件 10：')[0] || '';
+  const app12Block = cleanV2112.assembledMarkdown.split('## 附件 12：')[1]?.split('## 附件 13：')[0] || '';
+  const app13Block = cleanV2112.assembledMarkdown.split('## 附件 13：')[1]?.split('## 附件 14：')[0] || '';
+  assert.ok(app9Block.includes('企业所属行业') && !app9Block.includes('校本条件对标表'), 'Appendix 9 must realign to enterprise questionnaire');
+  assert.ok(app12Block.includes('贵校课程学时分配') && !app12Block.includes('企业用工结构变化'), 'Appendix 12 must contain only college interview outline');
+  assert.ok(app13Block.includes('企业用工结构变化') && !app13Block.includes('贵校课程学时分配'), 'Appendix 13 must contain only enterprise interview outline');
+  const cleanV2112Audit = auditSurveyReportMachineGate(cleanV2112.assembledMarkdown);
+  assert.equal(cleanV2112Audit.passed, true, `patched V2112 assembly must pass Layer-1 gate: ${formatMachineAuditMarkdown(cleanV2112Audit)}`);
 });

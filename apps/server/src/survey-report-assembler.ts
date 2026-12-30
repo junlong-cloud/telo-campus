@@ -418,13 +418,14 @@ export function stripInternalVerificationColumns(md: string): string {
         .map((tl) => splitCells(tl)[hdrs.length - 1] || '')
         .filter(Boolean);
       const internalSourceCellCount = dataCellsInLastCol.filter((c) =>
-        /^(?:〔S[^〕]+〕|S-[ABC]\d-\d+|S\d+|A[1-3]\s*表|B[1-3]\s*表|C[1-2]\s*表|本附件表|试算|【待核实】|[\s、，,;；（）()二手的原件待复核已核实算]+)+$/.test(
+        /^(?:〔S[^〕]+〕|S-[ABC]\d-\d+|S\d{1,3}|A[1-3]\s*表|B[1-3]\s*表|C[1-2]\s*表|本附件表|试算|【待核实】|[-—]|[\s、，,;；（）()二手的原件待复核已核实算表述待核原文]+)+$/.test(
           c
-        ) || /(?:〔S[^〕]+〕|S-[ABC]\d-\d+|A[1-3]\s*表\s*\d+)/.test(c)
+        ) || /(?:〔S[^〕]+〕|S-[ABC]\d-\d+|(?<![A-Za-z0-9_^-])S\d{1,3}(?![A-Za-z0-9_-])|A[1-3]\s*表\s*\d+)/.test(c)
       ).length;
+      const isEvidenceCodeCol = /^(?:证据|证据编号|佐证|佐证编号)$/.test(lastHdr);
       const isInternalSourceOnlyCol =
-        hdrs.length >= 4 &&
-        /^(?:来源|信源|数据来源|依据来源)$/.test(lastHdr) &&
+        ((hdrs.length >= 4 && /^(?:来源|信源|数据来源|依据来源)$/.test(lastHdr)) ||
+          (hdrs.length >= 3 && isEvidenceCodeCol)) &&
         (dataCellsInLastCol.length === 0 || internalSourceCellCount / dataCellsInLastCol.length >= 0.5);
       const dropLast =
         (hdrs.length >= 4 && /^(?:核验状态|核实状态|核查情况[:：]?|状态)$/.test(lastHdr)) ||
@@ -801,7 +802,8 @@ function filterMarkdownTableRows(
 function extractFirstMarkdownTableBlock(
   md: string,
   keywordPattern?: RegExp,
-  excludePattern?: RegExp
+  excludePattern?: RegExp,
+  allowFallbackToFirst = true
 ): string | null {
   let blocks = parseAllMarkdownTableBlocks(md);
   if (excludePattern) {
@@ -820,7 +822,10 @@ function extractFirstMarkdownTableBlock(
     keywordPattern.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.headerRow}`)
   );
   const chosen =
-    byHeader || blocks.find((b) => keywordPattern.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.table}`)) || blocks[0]!;
+    byHeader ||
+    blocks.find((b) => keywordPattern.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.table}`)) ||
+    (allowFallbackToFirst ? blocks[0]! : null);
+  if (!chosen) return null;
   return chosen.caption ? `${chosen.caption}\n\n${chosen.table}` : chosen.table;
 }
 
@@ -1188,15 +1193,73 @@ function resolveAppendixSection(
   }
 
   // 2. Explicit "## 附件 N" or "<!-- APPENDIX:N -->" inside any A1-C2 batch file
-  // Guard: for tabular Appendices 1–8, reject empty header-only stubs (0 markdown table rows) so fallback pulls real tables
+  // Guard:
+  // - For tabular Appendices 1–8, reject empty header-only stubs (0 markdown table rows) so fallback pulls real tables.
+  // - For canonical Appendices 9–13 (9=企业问卷, 10=院校问卷, 11=毕业生问卷, 12=院校访谈大纲, 13=企业访谈大纲),
+  //   enforce semantic title alignment so a custom C1 heading like "## 附件 9：校本条件对标表" NEVER shifts questionnaires by +1!
   const hasMarkdownTable = (s: string) => /^\|?\s*:?-{1,}:?\s*\|/m.test(s);
-  for (const content of Object.values(attachmentFiles)) {
-    const extracted = extractExplicitAppendixSection(content, num);
-    if (extracted && (num >= 9 || hasMarkdownTable(extracted))) {
-      return {
-        markdown: num === 8 ? ensureAppendix8CourseRow(extracted, meta) : extracted,
-        fromTemplate: false
-      };
+  const canonical9to13Matchers: Record<number, { accept: RegExp; reject?: RegExp }> = {
+    9: { accept: /(?:行业|企业).*问卷/, reject: /校本条件|办学条件|对标表|院校.*问卷|学校.*问卷|毕业生.*问卷/ },
+    10: { accept: /(?:同类)?(?:院校|学校).*问卷/, reject: /企业.*问卷|毕业生.*问卷/ },
+    11: { accept: /毕业生.*问卷/, reject: /企业.*问卷|院校.*问卷|学校.*问卷/ },
+    12: { accept: /(?:同类)?(?:院校|学校).*访谈/, reject: /^##\s*附件\s*\d+[^\n]*(?:企业|行业)[^\n]*访谈(?!.*(?:院校|学校))/ },
+    13: { accept: /(?:行业|企业).*访谈/, reject: /^##\s*附件\s*\d+[^\n]*(?:院校|学校)[^\n]*访谈(?!.*(?:企业|行业))/ }
+  };
+  const splitCombinedInterviewOutline = (rawSection: string, targetNum: 12 | 13): string | null => {
+    const firstLine = rawSection.split('\n')[0] || '';
+    const isCombined = /(?:企业|行业)/.test(rawSection) && /(?:院校|学校)/.test(rawSection) && /访谈/.test(firstLine);
+    if (!isCombined) return null;
+    const subParts = rawSection.split(/(?=^###\s+)/m).slice(1);
+    const wantedRe = targetNum === 12 ? /(?:院校|学校).*访谈/ : /(?:企业|行业).*访谈/;
+    const matchedSub = subParts.find((p) => wantedRe.test(p.split('\n')[0] || ''));
+    if (!matchedSub) return null;
+    const bodyWithoutSubHdr = matchedSub.replace(/^###\s+[^\n]*\n?/, '').trim();
+    return `## 附件 ${targetNum}：${APPENDIX_TITLES[targetNum]}\n\n${bodyWithoutSubHdr}`;
+  };
+  if (num >= 9 && num <= 13) {
+    const rule = canonical9to13Matchers[num]!;
+    // First try exact slot match if its heading semantically fits canonical slot num
+    for (const content of Object.values(attachmentFiles)) {
+      const extracted = extractExplicitAppendixSection(content, num);
+      if (!extracted) continue;
+      const firstLine = extracted.split('\n')[0] || '';
+      if (num === 12 || num === 13) {
+        const splitOut = splitCombinedInterviewOutline(extracted, num);
+        if (splitOut) return { markdown: splitOut, fromTemplate: false };
+      }
+      if (rule.accept.test(firstLine) && (!rule.reject || !rule.reject.test(firstLine))) {
+        return { markdown: extracted, fromTemplate: false };
+      }
+    }
+    // Second try semantic recovery across shifted "## 附件 9..14" sections (e.g. C1 shifted 9→10, 10→11, 11→12, 12/13→13)
+    for (const content of Object.values(attachmentFiles)) {
+      for (let cand = 9; cand <= 14; cand++) {
+        if (cand === num) continue;
+        const extracted = extractExplicitAppendixSection(content, cand);
+        if (!extracted) continue;
+        const firstLine = extracted.split('\n')[0] || '';
+        if (num === 12 || num === 13) {
+          const splitOut = splitCombinedInterviewOutline(extracted, num);
+          if (splitOut) return { markdown: splitOut, fromTemplate: false };
+        }
+        if (rule.accept.test(firstLine) && (!rule.reject || !rule.reject.test(firstLine))) {
+          const renumbered = extracted.replace(
+            /^##\s*(?:附件|附录)\s*\d+/,
+            `## 附件 ${num}`
+          );
+          return { markdown: renumbered, fromTemplate: false };
+        }
+      }
+    }
+  } else {
+    for (const content of Object.values(attachmentFiles)) {
+      const extracted = extractExplicitAppendixSection(content, num);
+      if (extracted && (num >= 9 || hasMarkdownTable(extracted))) {
+        return {
+          markdown: num === 8 ? ensureAppendix8CourseRow(extracted, meta) : extracted,
+          fromTemplate: false
+        };
+      }
     }
   }
 
@@ -1211,26 +1274,40 @@ function resolveAppendixSection(
   } else if (num === 2) {
     const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
     if (b1) {
-      const rawTbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团/, excludeGapAndSources);
+      const rawTbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团|产教融合共同体/, excludeGapAndSources, false);
       if (rawTbl) {
         // If B1 combined industry orgs & enterprises in one table, slice ONLY org/association/bureau rows for Appendix 2
         const orgOnly = filterMarkdownTableRows(rawTbl, (r) => /行业组织|产业组织|协会|联合会|职教集团|产教联合体|工信局|实训平台|创新中心/.test(r));
-        const hasEnterpriseRows = /龙头|集团|股份|服饰|纺织/.test(rawTbl);
+        const hasEnterpriseRows = /龙头|集团|股份|有限公司|工厂|科技/.test(rawTbl);
         const chosen = orgOnly && hasEnterpriseRows ? orgOnly : rawTbl;
         return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${chosen}`, fromTemplate: false };
       }
     }
+    return {
+      markdown: [
+        `## 附件 2：${APPENDIX_TITLES[2]}`,
+        '',
+        '| 序号 | 行业组织名称 | 行业组织类型 | 行业组织所属范围 |',
+        '| :---: | :--- | :--- | :--- |',
+        `| 1 | 【待学校补充：请补录对接的全国/省/市级${meta.majorName}相关行业协会、产教融合共同体或职教集团名录】 | 行业协会 / 产教联合体 | 全国 / ${meta.serviceProvince || '本省'} / ${meta.serviceCity || '本市'} |`
+      ].join('\n'),
+      fromTemplate: true
+    };
   } else if (num === 3) {
     const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
     if (b1) {
       const rawTbl = extractFirstMarkdownTableBlock(
         b1,
-        /龙头.*企业|代表性.*企业|企业名录|企业名称|行业协会.*龙头企业/,
-        excludeGapAndSources
+        /龙头.*企业|代表性.*企业|重点企业|企业名录|企业名称|行业协会.*龙头企业/,
+        excludeGapAndSources,
+        false
       );
       if (rawTbl) {
-        // If mixed with industry associations, keep ONLY enterprise rows for Appendix 3
-        const entOnly = filterMarkdownTableRows(rawTbl, (r) => !/行业组织|产业组织|联合会|工信局/.test(r) && /龙头|企业|集团|股份|纺织|服饰|纤维|新材|制衣|希努尔|坦博尔|耶莉娅/.test(r));
+        // Only strip org rows when B1 actually mixed industry organizations into the same table; never drop pure enterprise rows!
+        const hasMixedOrgRows = /行业组织|产业组织|行业协会|联合会|职教集团|产教联合体|工信局/.test(rawTbl);
+        const entOnly = hasMixedOrgRows
+          ? filterMarkdownTableRows(rawTbl, (r) => !/行业组织|产业组织|行业协会|联合会|职教集团|产教联合体|工信局/.test(r))
+          : null;
         const chosen = entOnly || rawTbl;
         return { markdown: `## 附件 3：${APPENDIX_TITLES[3]}\n\n${chosen}`, fromTemplate: false };
       }
@@ -1315,6 +1392,197 @@ function resolveAppendixSection(
   return { markdown: buildAppendixPlaceholder(num, meta), fromTemplate: true };
 }
 
+function countMarkdownTableDataRows(tableMd: string): number {
+  const lines = tableMd
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('|'));
+  return Math.max(0, lines.length - 2);
+}
+
+function projectCollegeDirectoryTableTo4Cols(tableMd: string): string {
+  const lines = tableMd
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('|'));
+  if (lines.length < 3) return tableMd;
+  const split = (l: string) =>
+    l
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+  const hdr = split(lines[0]!);
+  const nameIdx = hdr.findIndex((h) => /院校名称|学校名称|高校名称/.test(h));
+  const typeIdx = hdr.findIndex((h) => /学校类型|办学层次|层次.*性质|类别/.test(h));
+  const locIdx = hdr.findIndex((h) => /所在地|地区|省市|城市/.test(h));
+  if (nameIdx < 0 || typeIdx < 0 || locIdx < 0) return tableMd;
+
+  const rows: string[] = [
+    '| 序号 | 学校名称 | 学校类型 | 学校所在地 |',
+    '| :---: | :--- | :--- | :--- |'
+  ];
+  let seq = 0;
+  for (let i = 2; i < lines.length; i++) {
+    const cells = split(lines[i]!);
+    const name = (cells[nameIdx] || '').replace(/\*\*/g, '').trim();
+    if (!name || /^(?:合计|总计|—|-)$/.test(name)) continue;
+    seq += 1;
+    const type = (cells[typeIdx] || '').replace(/\*\*/g, '').trim() || '同类院校';
+    const loc = (cells[locIdx] || '').replace(/\*\*/g, '').trim() || '—';
+    rows.push(`| ${seq} | ${name} | ${type} | ${loc} |`);
+  }
+  return seq >= 6 ? rows.join('\n') : tableMd;
+}
+
+function extractCorePart3TablesFromAttachments(
+  attachmentFiles: Record<string, string>,
+  meta: SurveyReportMeta,
+  sanitizeForPublication: boolean
+): { table321: string | null; table331: string | null; table332: string | null } {
+  const cleanTbl = (raw: string): string => {
+    const { body } = stripExistingFootnoteDefs(raw);
+    return sanitizeForPublication ? sanitizeOfficialProse(body, meta).trim() : body.trim();
+  };
+
+  // 1) 表3-2-1: Full 3-tier job-task-competency matrix from B2 (序号 | 岗位类型 | 岗位名称 | 典型工作任务 | 职业岗位能力)
+  let table321: string | null = null;
+  const b2 = findBatchFileContent(attachmentFiles, /^B2[-_]|岗位.*任务|岗位能力/i);
+  if (b2) {
+    const blocks = parseAllMarkdownTableBlocks(b2).filter(
+      (b) =>
+        !/待补充|待审定|引用来源|缺口/.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}`) &&
+        /典型工作任务/.test(b.headerRow) &&
+        /职业岗位能力|岗位能力|核心能力/.test(b.headerRow)
+    );
+    blocks.sort((a, b) => {
+      const score = (x: typeof a) =>
+        countMarkdownTableDataRows(x.table) * 10 +
+        (/3-2-1|就业岗位典型工作任务|三层|总表|对比表/.test(`${x.sectionHeading} ${x.heading} ${x.caption}`) ? 35 : 0) +
+        (/岗位名称/.test(x.headerRow) ? 20 : 0);
+      return score(b) - score(a);
+    });
+    const best = blocks[0];
+    if (best && countMarkdownTableDataRows(best.table) >= 6) {
+      const tbl = cleanTbl(best.table);
+      const cap = `表3-2-1 ${meta.majorName}相关企业就业岗位典型工作任务分析对比表`;
+      table321 = `${cap}\n\n${tbl}`;
+    }
+  }
+
+  // 2) 表3-3-1 (individual college list) & 表3-3-2 (5-year provincial enrollment table) from A3
+  let table331: string | null = null;
+  let table332: string | null = null;
+  const a3 = findBatchFileContent(attachmentFiles, /^A3[-_]|院校/i);
+  if (a3) {
+    const blocks = parseAllMarkdownTableBlocks(a3).filter(
+      (b) => !/待补充|待审定|引用来源|缺口|线索对账/.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}`)
+    );
+    // 表3-3-1: individual colleges table (NOT multi-year enrollment, NOT 3-tier summary)
+    const dirCandidates = blocks
+      .filter(
+        (b) =>
+          /院校名称|学校名称/.test(b.headerRow) &&
+          !/2022.*2023|2023.*2024|招生计划/.test(b.headerRow) &&
+          countMarkdownTableDataRows(b.table) >= 8
+      )
+      .sort((a, b) => countMarkdownTableDataRows(b.table) - countMarkdownTableDataRows(a.table));
+    if (dirCandidates[0]) {
+      const projected = projectCollegeDirectoryTableTo4Cols(cleanTbl(dirCandidates[0].table));
+      table331 = `表3-3-1 调研院校名单\n\n${projected}`;
+    }
+
+    // 表3-3-2: multi-year provincial undergraduate enrollment plan table
+    const enrollCandidates = blocks
+      .filter((b) => {
+        const yrMatches = b.headerRow.match(/202[1-6]/g) || [];
+        return yrMatches.length >= 3 && /学校|院校/.test(b.headerRow);
+      })
+      .sort((a, b) => countMarkdownTableDataRows(b.table) - countMarkdownTableDataRows(a.table));
+    if (enrollCandidates[0]) {
+      const rawEnroll = cleanTbl(enrollCandidates[0].table);
+      // Drop trailing 数值状态 / 来源 columns if present so the 5-year table stays clean & compact
+      const lines = rawEnroll.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('|'));
+      let compactEnroll = rawEnroll;
+      if (lines.length >= 3) {
+        const split = (l: string) =>
+          l
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split('|')
+            .map((c) => c.trim());
+        const hdr = split(lines[0]!);
+        const keepCols = hdr
+          .map((h, idx) => ({ h, idx }))
+          .filter(({ h }) => !/^(?:数值状态|数据状态|状态|来源|信源|核验状态)$/.test(h.replace(/\*\*/g, '').trim()))
+          .map(({ idx }) => idx);
+        if (keepCols.length >= 5 && keepCols.length < hdr.length) {
+          compactEnroll = lines
+            .map((l) => {
+              const cells = split(l);
+              return `| ${keepCols.map((i) => cells[i] ?? '').join(' | ')} |`;
+            })
+            .join('\n');
+        }
+      }
+      const provShort = (meta.serviceProvince || '本省').replace(/省$/, '');
+      table332 = `表3-3-2 ${provShort}${meta.majorName}相关专业本科院校及专业、人数一览表\n\n${compactEnroll}`;
+    }
+  }
+
+  return { table321, table331, table332 };
+}
+
+function spliceCoreTableIntoMainBody(
+  mainMd: string,
+  opts: {
+    markerRe: RegExp;
+    captionRe: RegExp;
+    replacementBlock: string;
+    shouldUpgradeExisting: (existingTableText: string) => boolean;
+    fallbackInsertBeforeRe: RegExp;
+  }
+): string {
+  // 1) Explicit placeholder marker <!-- TABLE:3-2-1 -->
+  if (opts.markerRe.test(mainMd)) {
+    return mainMd.replace(opts.markerRe, `\n\n${opts.replacementBlock}\n\n`).replace(/\n{3,}/g, '\n\n');
+  }
+
+  // 2) Existing caption + markdown table block (auto-upgrade if shrunken/lazy)
+  const lines = mainMd.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!opts.captionRe.test(trimmed)) continue;
+    let tblStart = i + 1;
+    while (tblStart < lines.length && !lines[tblStart]!.trim()) tblStart++;
+    if (
+      tblStart + 1 < lines.length &&
+      lines[tblStart]!.trim().startsWith('|') &&
+      /^\|?\s*:?-{1,}:?\s*\|/.test(lines[tblStart + 1]!.trim())
+    ) {
+      let tblEnd = tblStart + 2;
+      while (tblEnd < lines.length && lines[tblEnd]!.trim().startsWith('|')) tblEnd++;
+      const existingText = lines.slice(i, tblEnd).join('\n');
+      if (opts.shouldUpgradeExisting(existingText)) {
+        const before = lines.slice(0, i).join('\n').trimEnd();
+        const after = lines.slice(tblEnd).join('\n').trimStart();
+        return `${before}\n\n${opts.replacementBlock}\n\n${after}`.replace(/\n{3,}/g, '\n\n');
+      }
+      return mainMd;
+    }
+  }
+
+  // 3) Completely missing from Part 3 -> insert cleanly before anchor heading
+  const m = opts.fallbackInsertBeforeRe.exec(mainMd);
+  if (m) {
+    const idx = m.index;
+    return `${mainMd.slice(0, idx).trimEnd()}\n\n${opts.replacementBlock}\n\n${mainMd.slice(idx).trimStart()}`;
+  }
+  return mainMd;
+}
+
 export function assembleSurveyReport(input: AssembleSurveyReportInput): AssembleSurveyReportResult {
   const stripBackticks = input.options?.stripBackticks !== false;
   const appendStandardQuestionnaires = input.options?.appendStandardQuestionnaires !== false;
@@ -1337,8 +1605,44 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     cleanMainBody = sanitizeOfficialProse(cleanMainBody, input.meta);
   }
 
-  // Assemble Appendices 1-14 deterministically from approved batch files + V7 templates
+  // Deterministically splice/upgrade the 3 core Part-3 benchmark tables from approved B2 & A3
+  // so doc-writer can NEVER shrink 12-row task matrices or 14-school lists into lazy 3-row stubs.
   const attachmentFiles = input.attachmentFiles || {};
+  const coreTables = extractCorePart3TablesFromAttachments(attachmentFiles, input.meta, sanitizeForPublication);
+  if (coreTables.table321) {
+    cleanMainBody = spliceCoreTableIntoMainBody(cleanMainBody, {
+      markerRe: /<!--\s*TABLE:3-2-1\s*-->/i,
+      captionRe: /^(?:\*\*)?表\s*3-2-1\b/,
+      replacementBlock: coreTables.table321,
+      shouldUpgradeExisting: (existing) =>
+        countMarkdownTableDataRows(existing) < 8 || !/典型工作任务/.test(existing) || !/职业岗位能力|岗位能力/.test(existing),
+      fallbackInsertBeforeRe: /^##\s+三、院校调研分析/m
+    });
+  }
+  if (coreTables.table331) {
+    cleanMainBody = spliceCoreTableIntoMainBody(cleanMainBody, {
+      markerRe: /<!--\s*TABLE:3-3-1\s*-->/i,
+      captionRe: /^(?:\*\*)?表\s*3-3-1\b/,
+      replacementBlock: coreTables.table331,
+      shouldUpgradeExisting: (existing) =>
+        countMarkdownTableDataRows(existing) < 8 || /逐校名单见附件|见附件\s*4/.test(existing),
+      fallbackInsertBeforeRe: /^###\s+（一）.*供给情况/m
+    });
+  }
+  if (coreTables.table332) {
+    cleanMainBody = spliceCoreTableIntoMainBody(cleanMainBody, {
+      markerRe: /<!--\s*TABLE:3-3-2\s*-->/i,
+      captionRe: /^(?:\*\*)?表\s*3-3-2\b/,
+      replacementBlock: coreTables.table332,
+      shouldUpgradeExisting: (existing) => {
+        const yrs = existing.match(/202[1-6]/g) || [];
+        return yrs.length < 3 || /【待学校补充[:：]\s*招生就业处】/.test(existing);
+      },
+      fallbackInsertBeforeRe: /^###\s+（二）.*人才培养目标定位分析/m
+    });
+  }
+
+  // Assemble Appendices 1-14 deterministically from approved batch files + V7 templates
   const appendixSections: string[] = [];
   const appendicesResolved: number[] = [];
   const appendicesFromTemplates: number[] = [];
@@ -2440,6 +2744,43 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
       severity: missingL3.length === 0 ? 'pass' : missingL3.length <= 2 ? 'warn' : 'fatal',
       detail: missingL3.length === 0 ? `${requiredL3.length} 项固定三级标题全部对齐` : `缺失或擅改：${missingL3.join('、')}`
     });
+
+    // 1d. Core 3 Part-3 benchmark tables integrity (表3-2-1 12-row tasks, 表3-3-1 individual schools, 表3-3-2 5-year enrollment)
+    const part3Tables = parseAllMarkdownTableBlocks(part3Body);
+    const t321 = part3Tables.find((b) => /3-2-1/.test(b.caption) || (/典型工作任务/.test(b.headerRow) && /岗位能力/.test(b.headerRow)));
+    const t331 = part3Tables.find((b) => /3-3-1/.test(b.caption) || (/学校名称|院校名称/.test(b.headerRow) && !/202[1-6]/.test(b.headerRow)));
+    const t332 = part3Tables.find((b) => /3-3-2/.test(b.caption) || ((b.headerRow.match(/202[1-6]/g) || []).length >= 3 && /学校|院校/.test(b.headerRow)));
+    const coreTableIssues: string[] = [];
+    if (!t321) {
+      coreTableIssues.push('缺失表3-2-1（就业岗位典型工作任务分析对比表）');
+    } else if (countMarkdownTableDataRows(t321.table) < 8 || !/典型工作任务/.test(t321.headerRow) || !/职业岗位能力|岗位能力/.test(t321.headerRow)) {
+      coreTableIssues.push(`表3-2-1被缩水（当前仅 ${countMarkdownTableDataRows(t321.table)} 行或缺少「典型工作任务/职业岗位能力」列，须保留完整三层次矩阵≥9行）`);
+    }
+    if (!t331) {
+      coreTableIssues.push('缺失表3-3-1（调研院校名单）');
+    } else if (countMarkdownTableDataRows(t331.table) < 8 || /逐校名单见附件|见附件\s*4/.test(t331.table)) {
+      coreTableIssues.push(`表3-3-1被偷懒缩成汇总行（当前 ${countMarkdownTableDataRows(t331.table)} 行或含「见附件4」，须逐校列出≥10所院校）`);
+    }
+    if (!t332) {
+      coreTableIssues.push('缺失表3-3-2（本省相关专业本科院校及近5年招生计划一览表）');
+    } else {
+      const yrs = t332.headerRow.match(/202[1-6]/g) || [];
+      if (yrs.length < 3) {
+        coreTableIssues.push('表3-3-2缺少近3–5年分年招生计划列');
+      }
+      if (/【待学校补充[:：]\s*招生就业处】/.test(t332.table)) {
+        coreTableIssues.push('表3-3-2误将外校公开招生人数甩给本校「招生就业处」，须联网逐校查实或标「待调研组核对省招考院志愿指南」');
+      }
+    }
+    rows.push({
+      category: '结构骨架',
+      item: '第三部分 3 张核心大表齐备无缩水（表3-2-1/表3-3-1/表3-3-2）',
+      severity: coreTableIssues.length === 0 ? 'pass' : 'fatal',
+      detail:
+        coreTableIssues.length === 0
+          ? `表3-2-1（${countMarkdownTableDataRows(t321!.table)}行）、表3-3-1（${countMarkdownTableDataRows(t331!.table)}校）、表3-3-2（${countMarkdownTableDataRows(t332!.table)}行）全部完整达标`
+          : coreTableIssues.join('；')
+    });
   }
 
   // 2. Formatting checks
@@ -2565,8 +2906,9 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   }
   const pendingNetCount = (normalized.match(/【待联网[^】]{0,140}】/g) || []).length;
   const internalCodeLeaks = (
-    normalized.match(/〔S(?:-[A-Za-z0-9-]+|\d+)〕|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+/g) ||
-    []
+    normalized.match(
+      /〔S(?:-[A-Za-z0-9-]+|\d+)〕|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+|\|\s*S\d{1,3}(?:\s*[、,，]\s*S\d{1,3})*(?:\s*（[^）|]{1,12}）)?\s*\|$/gm
+    ) || []
   ).length;
   rows.push({
     category: '净度底线',
@@ -2651,6 +2993,9 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   }
   if (normalized.includes('550108') && normalized.includes('480402')) {
     numericConflicts.push('同时出现旧版高职代码 550108 与 2021 版现行代码 480402，建议统一为 480402');
+  }
+  if (normalized.includes('580410') && (normalized.includes('480402') || normalized.includes('服装设计与工艺'))) {
+    numericConflicts.push('检出误拼高职专科专业代码 580410，现行《职业教育专业目录（2021年）》服装设计与工艺代码应为 480402');
   }
   const wrongCertTermHits = (
     mainBody.match(/(?<!不得写[作为]?[「“]?国家)(?<!不得写[作为]?[「“]?)(?<!非)职业资格证书/g) || []

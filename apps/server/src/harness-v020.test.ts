@@ -24,6 +24,7 @@ import {
   finishAgentRun,
   getHarnessObservabilitySummary,
   getTenantHarnessPolicy,
+  guardBinaryValidatorInput,
   HarnessGuard,
   HarnessHookRegistry,
   injectEphemeralTurnContext,
@@ -266,8 +267,10 @@ test('Pillar 3 — Single-Track Skills (assets/roles retired), Skill Tiering & M
   assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'courseware-design', 'scripts', 'deck_check.py')));
   assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'instructional-design', 'scripts', 'lesson_check.py')));
   assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'material-review', 'scripts', 'review_check.py')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'assets', 'skills', 'microcourse-director', 'scripts', 'validate_storyboard.py')));
 
   assert.equal(resolveBuiltinSkillTier('campus-bk-research'), 'campus-core');
+  assert.equal(resolveBuiltinSkillTier('microcourse-director'), 'campus-core');
   assert.equal(resolveBuiltinSkillTier('talent-plan'), 'campus-core');
   assert.equal(resolveBuiltinSkillTier('docx'), 'office-general');
   assert.equal(resolveBuiltinSkillTier('bid-rfp-breakdown'), 'extended');
@@ -284,6 +287,37 @@ test('Pillar 3 — Single-Track Skills (assets/roles retired), Skill Tiering & M
     assert.equal(skills[0]?.tier, 'campus-core', 'campus-core skills must sort ahead of office/extended skills');
     const badRes = await runRoleValidatorScript(repoRoot, 'check_plan', path.join(tmpDir, 'nonexistent.csv'), []);
     assert.ok(badRes.exitCode !== 0 && !badRes.output.includes('未找到离线校验脚本'), 'validator script must resolve from assets/skills');
+
+    // Verify microcourse-director storyboard_check validator blocks lazy JSON and rejects non-JSON inputs
+    const lazyPath = path.join(tmpDir, 'lazy_storyboard.json');
+    fs.writeFileSync(
+      lazyPath,
+      JSON.stringify({
+        courseMeta: { courseName: '测试课', topic: '测试', mode: 'quick_explainer' },
+        shots: [
+          {
+            shotId: 'S01',
+            stage: '抛题抓错因',
+            durationSec: 20,
+            visualParadigm: 'V1',
+            narration: '今天我们来学习第一章。',
+            screenText: '自由发挥加点动效',
+            motionRecipe: { component: 'Card', enter: 'opacity_fade_basic', transitionOut: 'hard_cut_on_beat' },
+            visualBeats: [],
+            audio: { bgmMood: 'calm_analytical_low', sfx: [] },
+            avatarMode: 'hidden'
+          }
+        ]
+      }),
+      'utf8'
+    );
+    const lazyRes = await runRoleValidatorScript(repoRoot, 'storyboard_check', lazyPath, ['--json']);
+    assert.equal(lazyRes.exitCode, 1, 'storyboard_check must fail on lazy storyboard');
+    assert.ok(lazyRes.output.includes('"passed": false'), 'storyboard_check JSON report must flag passed=false');
+    const mp4Guard = guardBinaryValidatorInput('storyboard_check', path.join(tmpDir, 'demo.mp4'));
+    assert.equal(mp4Guard.ok, false, 'storyboard_check must reject binary mp4 input');
+    const jsonGuard = guardBinaryValidatorInput('storyboard_check', lazyPath);
+    assert.equal(jsonGuard.ok, true, 'storyboard_check must accept json input');
   } finally {
     appDb.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

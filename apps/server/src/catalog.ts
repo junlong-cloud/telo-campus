@@ -40,7 +40,7 @@ interface ExpertMeta {
   steps: ExpertStepDTO[];
   redlines: string[];
   prompt: string;
-  validatorName?: 'check_plan' | 'check_provincial_7tables' | 'deck_check' | 'lesson_check' | 'review_check';
+  validatorName?: 'check_plan' | 'check_provincial_7tables' | 'deck_check' | 'lesson_check' | 'review_check' | 'storyboard_check';
 }
 
 const ROLE_CATALOG: ExpertMeta[] = [
@@ -369,7 +369,8 @@ const SKILL_OVERRIDES: Record<string, SkillMetaOverride> = {
   'trans-glossary': { label: '多语种术语表与风格指南', desc: '查证官方译名建术语表与风格指南，脚本扫描成批译文排查术语漂移并支持平台导出。', version: 'v1.0' },
   'trans-localize': { label: '界面资源文件与字幕本地化', desc: '翻译 JSON/YAML/PO/XLIFF/Android/iOS/SRT 严保键名占位符与时间轴，脚本核检后交付。', version: 'v1.0' },
   'trans-review': { label: '双语译文分级审校与质检', desc: '对照原文八维挑错定严重/一般/轻微三档，开头一句给可用判决并附回译说明与改法。', version: 'v1.0' },
-  'campus-bk-research': { label: '职业本科分步调研与附件生成', desc: '按三批分步产出专业调研材料、每批老师审定把关，自动汇总生成带统计图表的正式 Word 调研报告。', version: 'v1.0' }
+  'campus-bk-research': { label: '职业本科分步调研与附件生成', desc: '按三批分步产出专业调研材料、每批老师审定把关，自动汇总生成带统计图表的正式 Word 调研报告。', version: 'v1.0' },
+  'microcourse-director': { label: '职教微课导演编剧与分镜质检', desc: '按完整微课与错题快讲双模式，通过 20 块基础积木与 108 张镜头配方卡两级路由产出分镜单，并执行 8 项防偷懒硬质检。', version: 'v1.0' }
 };
 
 const UNIVERSAL_SKILL_DOMAINS: Record<string, string> = {
@@ -397,6 +398,7 @@ const UNIVERSAL_SKILL_DOMAINS: Record<string, string> = {
   'course-syllabus-handout': '教学与教研',
   'quiz-grading-review': '教学与教研',
   'campus-bk-research': '教学与教研',
+  'microcourse-director': '教学与教研',
   'sci-literature': '科研与学术',
   'sci-review': '科研与学术',
   'sci-writing': '科研与学术',
@@ -939,6 +941,7 @@ function buildCustomSkillEntry(opts: {
 
 const CAMPUS_CORE_SKILL_SLUGS = new Set([
   'campus-bk-research',
+  'microcourse-director',
   'talent-plan',
   'instructional-design',
   'courseware-design',
@@ -1167,7 +1170,8 @@ function getValidatorScriptPath(repoRoot: string, validator: string): string | n
     ),
     deck_check: path.join(repoRoot, 'assets', 'skills', 'courseware-design', 'scripts', 'deck_check.py'),
     lesson_check: path.join(repoRoot, 'assets', 'skills', 'instructional-design', 'scripts', 'lesson_check.py'),
-    review_check: path.join(repoRoot, 'assets', 'skills', 'material-review', 'scripts', 'review_check.py')
+    review_check: path.join(repoRoot, 'assets', 'skills', 'material-review', 'scripts', 'review_check.py'),
+    storyboard_check: path.join(repoRoot, 'assets', 'skills', 'microcourse-director', 'scripts', 'validate_storyboard.py')
   };
   const target = map[validator];
   if (!target || !fs.existsSync(target)) return null;

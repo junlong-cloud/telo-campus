@@ -304,6 +304,7 @@ export function getSkillCategory(skill: SkillDTO): Exclude<SkillCategoryKey, 'al
       'talent-plan',
       'instructional-design',
       'courseware-design',
+      'microcourse-director',
       'research-grant',
       'learning-coach',
       'career-coach'
@@ -353,6 +354,7 @@ const SKILL_VISUALS: Record<string, SkillVisualMeta> = {
   'meeting-minutes': { glyph: '纪', bg: '#E2E8F0', fg: '#334155' },
   'data-analysis-sop': { glyph: '数', bg: '#FFEDD5', fg: '#C2410C' },
   'courseware-design': { glyph: '课', bg: '#EDE9FE', fg: '#6D28D9' },
+  'microcourse-director': { glyph: '微', bg: '#E0E7FF', fg: '#2553E8' },
   'material-review': { glyph: '审', bg: '#FEF3C7', fg: '#B45309' },
   'talent-plan': { glyph: '培', bg: '#DBEAFE', fg: '#1D4ED8' },
   'instructional-design': { glyph: '教', bg: '#CCFBF1', fg: '#0F766E' },

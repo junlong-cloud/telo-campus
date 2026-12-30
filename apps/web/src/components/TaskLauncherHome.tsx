@@ -166,7 +166,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
     id: 'microcourse',
     label: '动画微课',
     group: 'creation',
-    defaultSkillSlug: 'courseware-design',
+    defaultSkillSlug: 'microcourse-director',
     defaultSkillLabel: '动画微课',
     placeholder: '告诉我要做什么课程的微课、讲哪个知识点，或点下方模板直接开始…',
     creationTemplates: [
@@ -177,7 +177,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
         subtitle: '情景导入 → 排查演示 → 根因动画 → 易错总结',
         tone: 'amber',
         previewKind: 'microcourse',
-        skillSlug: 'courseware-design',
+        skillSlug: 'microcourse-director',
         skillLabel: '动画微课',
         previewHighlights: [
           '00:00–00:50 真实工位故障现象导入',
@@ -186,7 +186,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
           '04:50–06:00 常见误区复盘 + 思考题'
         ],
         deliverables: ['微课分镜脚本', '教师口播稿', '动画演示页'],
-        templatePrompt: '课程名：\n要讲的故障或知识点：\n时长：约 6 分钟'
+        templatePrompt: '课程名：\n要讲的故障或知识点：\n时长：约 6 分钟（完整微课）'
       },
       {
         id: 'mc-safety',
@@ -195,7 +195,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
         subtitle: '风险警示 → 三步标准操作 → 隐患找茬对比',
         tone: 'sky',
         previewKind: 'microcourse',
-        skillSlug: 'instructional-design',
+        skillSlug: 'microcourse-director',
         skillLabel: '动画微课',
         previewHighlights: [
           '3 个高频违规动作与后果对比开场',
@@ -204,7 +204,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
           '附课堂安全准入 3 题速测'
         ],
         deliverables: ['安全微课分镜稿', '对比演示动画', '安全准入速测题'],
-        templatePrompt: '课程名：\n安全操作主题：\n时长：约 5 分钟'
+        templatePrompt: '课程名：\n安全操作主题：\n时长：约 5 分钟（完整微课）'
       },
       {
         id: 'mc-principle',
@@ -213,7 +213,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
         subtitle: '痛点对比 → 原理分步拆解 → 产业应用案例',
         tone: 'emerald',
         previewKind: 'microcourse',
-        skillSlug: 'courseware-design',
+        skillSlug: 'microcourse-director',
         skillLabel: '动画微课',
         previewHighlights: [
           '把抽象原理拆成 4 个可视步骤逐帧演示',
@@ -222,7 +222,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
           '课堂可随时暂停讲解细节'
         ],
         deliverables: ['原理分镜脚本', '逐帧演示动画页', '讲解要点'],
-        templatePrompt: '课程名：\n要拆解的原理或工艺：\n时长：约 7 分钟'
+        templatePrompt: '课程名：\n要拆解的原理或工艺：\n时长：约 7 分钟（完整微课）'
       },
       {
         id: 'mc-quick-clip',
@@ -231,7 +231,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
         subtitle: '1–5 分钟直击易错点：错因还原 → 一句话破题',
         tone: 'violet',
         previewKind: 'microcourse',
-        skillSlug: 'courseware-design',
+        skillSlug: 'microcourse-director',
         skillLabel: '动画微课',
         previewHighlights: [
           '前 15 秒直接抛出高频错题，不兜圈子',
@@ -240,7 +240,7 @@ export const TASK_CATEGORIES: TaskCategorySpec[] = [
           '适合挂在学习通章节给学生课后复习'
         ],
         deliverables: ['3 分钟快讲分镜稿', '动画演示页'],
-        templatePrompt: '课程名：\n易错题或知识点：\n时长：约 3 分钟'
+        templatePrompt: '课程名：\n易错题或知识点：\n时长：约 3 分钟（错题快讲）'
       }
     ]
   },

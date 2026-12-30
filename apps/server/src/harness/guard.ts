@@ -894,6 +894,15 @@ export function guardBinaryValidatorInput(
       message: `校验脚本 check_provincial_7tables.py 仅支持省厅导入表 .xlsx/.csv/.json 或项目目录，不支持二进制 ${ext}。`
     };
   }
+  if (validator === 'storyboard_check') {
+    if (ext === '.json') {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      message: `校验脚本 storyboard_check 仅用于核验结构化微课分镜单（.json），不支持 ${ext || '非 JSON 文件'}。请传入项目内的 storyboard.json。`
+    };
+  }
   if (!ext || !BINARY_VALIDATOR_EXTS.has(ext)) {
     return { ok: true };
   }
@@ -914,6 +923,9 @@ export function shouldAutoRunValidator(validatorName: string | null | undefined,
   if (!validatorName || !fileName) return false;
   if (validatorName === 'check_plan') {
     return /\.csv$/i.test(fileName);
+  }
+  if (validatorName === 'storyboard_check') {
+    return /\.json$/i.test(fileName);
   }
   return /\.(md|csv|txt)$/i.test(fileName);
 }

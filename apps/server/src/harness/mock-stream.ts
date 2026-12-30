@@ -817,17 +817,19 @@ export function createMockPiStreamFn(availableToolNames: Set<string>): StreamFn 
         return;
       }
 
-      if (/校验.*(课程|培养方案|省厅|7表|七表|教案|课件|评审)|check_plan|check_provincial_7tables|lesson_check|deck_check|review_check/i.test(userText)) {
+      if (/校验.*(课程|培养方案|省厅|7表|七表|教案|课件|评审|分镜|微课)|check_plan|check_provincial_7tables|lesson_check|deck_check|review_check|storyboard_check/i.test(userText)) {
         const fileMatch = userText.match(/([\w\u4e00-\u9fa5.-]+\.(?:csv|md|xlsx|json))/i);
         const validator = /check_provincial_7tables|省厅.*(?:7表|七表|导入表)/i.test(userText)
           ? 'check_provincial_7tables'
-          : /deck_check|课件/i.test(userText)
-            ? 'deck_check'
-            : /lesson_check|教案/i.test(userText)
-              ? 'lesson_check'
-              : /review_check|评审/i.test(userText)
-                ? 'review_check'
-                : 'check_plan';
+          : /storyboard_check|微课分镜|分镜单/i.test(userText)
+            ? 'storyboard_check'
+            : /deck_check|课件/i.test(userText)
+              ? 'deck_check'
+              : /lesson_check|教案/i.test(userText)
+                ? 'lesson_check'
+                : /review_check|评审/i.test(userText)
+                  ? 'review_check'
+                  : 'check_plan';
         const extraArgs: string[] = [];
         if (validator === 'check_plan' && /vocational-bachelor|职业本科|职本/i.test(userText)) {
           extraArgs.push('--profile', 'vocational-bachelor');
