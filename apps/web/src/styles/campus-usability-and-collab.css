@@ -1328,106 +1328,330 @@ html[data-theme="dark"] .telo-ext-pair-code strong {
   background: rgba(250, 248, 244, 0.72);
 }
 
-/* 2. Multi-Bot / Phased Progress Strip */
-.telo-collab-top-progress {
-  position: sticky;
-  top: 0;
-  z-index: 12;
-  padding: 6px 14px 5px;
-  background: rgba(252, 251, 248, 0.94);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--ds-border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+/* 2. Composer-Docked Live Progress Bar & Upward Checklist Popover (Mira-inspired) */
+@keyframes telo-popover-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
-.telo-working-steps-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-top: 5px;
-  border-top: 0.5px solid var(--ds-border-subtle);
+
+.telo-working-dock {
+  position: relative;
+  width: 100%;
+  margin-bottom: 6px;
+  z-index: 26;
 }
-.telo-collab-progress-row {
+.telo-working-dock.is-compact {
+  margin-bottom: 7px;
+}
+
+.telo-working-dock-line {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.telo-collab-progress-summary {
-  font-size: 11.4px;
-  font-weight: 600;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 4px;
+  border-radius: 10px;
+  font-size: 12.6px;
+  line-height: 1.4;
   color: var(--ds-text-muted);
+  min-width: 0;
+  max-width: 100%;
+  transition: background var(--dur-fast, 140ms) ease;
+}
+.telo-working-dock.is-paused .telo-working-dock-line {
+  padding: 5px 10px;
+  background: var(--brand-soft, rgba(242, 194, 56, 0.14));
+  border: 0.5px solid var(--brand-border, rgba(217, 159, 10, 0.34));
+  color: var(--ds-text-primary);
+}
+
+.telo-working-dock-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1.2 auto;
+  overflow: hidden;
+}
+.telo-working-dock:not(.has-steps) .telo-working-dock-activity {
+  flex: 1 1 auto;
+}
+.telo-working-dock-text {
+  color: var(--ds-text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 240px;
+  animation: teloWorkingFadeIn 220ms ease-out;
+}
+.telo-working-dock:not(.has-steps) .telo-working-dock-text {
+  max-width: none;
+}
+.telo-working-dock.is-paused .telo-working-dock-text {
+  color: var(--ds-text-primary);
+}
+.telo-working-dock-timer {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ds-text-faint);
   white-space: nowrap;
   flex-shrink: 0;
 }
-.telo-collab-steps-track {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+.telo-working-dock.is-paused .telo-working-dock-timer {
+  color: #92400e;
 }
-.telo-collab-steps-track::-webkit-scrollbar {
-  display: none;
+.telo-working-dock-sep {
+  color: var(--ds-text-faint);
+  opacity: 0.6;
+  user-select: none;
+  flex-shrink: 0;
 }
-.telo-collab-step-pill {
+
+/* Clickable circular-ring progress trigger */
+.telo-working-progress-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.4px;
-  font-weight: 540;
+  gap: 5px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  padding: 3px 8px 3px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ds-text-primary);
+  font-size: 12.6px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast, 140ms) ease, border-color var(--dur-fast, 140ms) ease;
+}
+.telo-working-progress-trigger:hover,
+.telo-working-progress-trigger.is-open {
+  background: rgba(26, 28, 31, 0.05);
+  border-color: rgba(26, 28, 31, 0.08);
+}
+.telo-working-progress-frac {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.3px;
+  font-weight: 600;
+  color: var(--ds-text-primary);
   white-space: nowrap;
-  border: 0.5px solid var(--ds-border-default);
-  background: var(--ds-raised, #ffffff);
+  flex-shrink: 0;
+}
+.telo-working-progress-dot {
+  color: var(--ds-text-faint);
+  flex-shrink: 0;
+}
+.telo-working-progress-focus {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--ds-text-secondary);
 }
-.telo-collab-step-pill.is-done {
-  border-color: rgba(16, 185, 129, 0.3);
-  background: rgba(16, 185, 129, 0.07);
-  color: #047857;
+.telo-working-progress-more {
+  color: var(--ds-text-faint);
+  flex-shrink: 0;
+  margin-left: 1px;
+  transition: color var(--dur-fast, 140ms) ease;
 }
-.telo-collab-step-pill.is-running {
-  border-color: rgba(217, 159, 10, 0.45);
-  background: var(--brand-soft, #fef4d1);
-  color: var(--brand-text, #8c6106);
+.telo-working-progress-trigger:hover .telo-working-progress-more,
+.telo-working-progress-trigger.is-open .telo-working-progress-more {
+  color: var(--ds-text-primary);
 }
-.telo-collab-step-pill.is-failed {
-  border-color: rgba(220, 38, 38, 0.35);
-  background: rgba(220, 38, 38, 0.08);
+
+/* Circular SVG Progress Ring */
+.telo-progress-ring {
+  flex-shrink: 0;
+}
+.telo-progress-ring-track {
+  stroke: rgba(26, 28, 31, 0.14);
+}
+.telo-progress-ring.is-active .telo-progress-ring-arc {
+  stroke: #2e8540;
+  transition: stroke-dashoffset 280ms var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.telo-progress-ring.is-paused .telo-progress-ring-arc {
+  stroke: #d97706;
+}
+.telo-progress-ring.is-failed .telo-progress-ring-arc {
+  stroke: #dc2626;
+}
+
+/* Floating Upward Checklist Popover */
+.telo-working-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: min(420px, 100%);
+  max-width: 100%;
+  border-radius: 14px;
+  background: var(--ds-bg-primary, #fcfbf7);
+  border: 1px solid var(--ds-border-default, rgba(26, 28, 31, 0.1));
+  box-shadow: 0 12px 34px rgba(18, 16, 13, 0.12), 0 2px 8px rgba(18, 16, 13, 0.05);
+  overflow: hidden;
+  z-index: 42;
+  transform-origin: left bottom;
+  animation: telo-popover-up 200ms var(--ease-silk, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.telo-working-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--ds-border-subtle, rgba(26, 28, 31, 0.07));
+}
+.telo-working-popover-title {
+  font-size: 13.4px;
+  font-weight: 650;
+  color: var(--ds-text-primary);
+}
+.telo-working-popover-badge {
+  font-size: 11.4px;
+  font-weight: 560;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ds-border-default, rgba(26, 28, 31, 0.12));
+  background: var(--ds-bg-secondary, #f5f2ea);
+  color: var(--ds-text-secondary);
+  white-space: nowrap;
+}
+.telo-working-popover-badge.is-running {
+  background: rgba(46, 133, 64, 0.08);
+  border-color: rgba(46, 133, 64, 0.24);
+  color: #216b31;
+}
+.telo-working-popover-badge.is-paused {
+  background: var(--brand-soft, rgba(242, 194, 56, 0.16));
+  border-color: var(--brand-border, rgba(217, 159, 10, 0.36));
+  color: #92400e;
+}
+.telo-working-popover-badge.is-failed {
+  background: rgba(220, 38, 38, 0.09);
+  border-color: rgba(220, 38, 38, 0.28);
   color: #b91c1c;
 }
-.telo-collab-step-pill.is-pending {
-  opacity: 0.72;
+.telo-working-popover-badge.is-done {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.28);
+  color: #047857;
 }
-.telo-collab-step-label {
-  max-width: 120px;
+.telo-working-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: min(320px, 46vh);
+  overflow-y: auto;
+}
+.telo-working-popover-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ds-text-primary);
+  transition: background var(--dur-fast, 140ms) ease;
+}
+.telo-working-popover-item.is-done {
+  color: var(--ds-text-muted);
+}
+.telo-working-popover-item.is-done .telo-working-popover-label {
+  text-decoration: line-through;
+  text-decoration-color: rgba(26, 28, 31, 0.34);
+}
+.telo-working-popover-item.is-running {
+  background: rgba(46, 133, 64, 0.1);
+  color: var(--ds-text-primary);
+  font-weight: 560;
+}
+.telo-working-popover-item.is-failed {
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+}
+.telo-working-popover-item.is-pending {
+  color: var(--ds-text-secondary);
+}
+.telo-working-popover-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 19px;
+  flex-shrink: 0;
+  color: var(--ds-text-faint);
+}
+.telo-working-popover-item.is-done .telo-working-popover-mark {
+  color: #2e8540;
+  opacity: 0.78;
+}
+.telo-working-popover-item.is-failed .telo-working-popover-mark {
+  color: #dc2626;
+}
+.telo-working-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2e8540;
+  box-shadow: 0 0 0 3px rgba(46, 133, 64, 0.18);
+}
+.telo-working-popover-body {
+  min-width: 0;
+  flex: 1;
+}
+.telo-working-popover-label {
+  word-break: break-word;
+}
+.telo-working-popover-detail {
+  margin-top: 2px;
+  font-size: 11.6px;
+  font-weight: 400;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.telo-step-ico.is-done { color: #059669; }
-.telo-step-ico.is-running { color: #b45309; }
-.telo-step-ico.is-failed { color: #dc2626; }
-.telo-step-ico.is-pending { color: var(--ds-text-faint); }
-.telo-collab-progress-rail {
-  width: 100%;
-  height: 2px;
-  border-radius: 999px;
-  background: rgba(26, 28, 31, 0.08);
-  overflow: hidden;
+.telo-working-popover-dur {
+  font-family: var(--font-mono);
+  font-size: 11.2px;
+  color: var(--ds-text-faint);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 2px;
 }
-.telo-collab-progress-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--telo-banana, #e5b220);
-  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+
+@media (max-width: 680px) {
+  .telo-working-dock-text {
+    max-width: 190px;
+  }
+  .telo-working-progress-focus {
+    max-width: 170px;
+  }
 }
-.telo-collab-progress-fill.has-error {
-  background: #dc2626;
+@media (prefers-reduced-motion: reduce) {
+  .telo-working-popover {
+    animation: none;
+  }
 }
 
 /* Deliverable / Draft Auto-Tiering in DeliverableFilesCard & FileManagerPanel */
@@ -1774,31 +1998,65 @@ html[data-theme="dark"] .telo-phased-review-foot {
   background: rgba(255, 255, 255, 0.025);
   border-top-color: rgba(255, 255, 255, 0.08);
 }
-html[data-theme="dark"] .telo-collab-top-progress {
-  background: rgba(20, 18, 16, 0.92);
-  border-bottom-color: rgba(255, 255, 255, 0.08);
+html[data-theme="dark"] .telo-working-dock.is-paused .telo-working-dock-line {
+  background: rgba(242, 194, 56, 0.12);
+  border-color: rgba(242, 194, 56, 0.32);
 }
-html[data-theme="dark"] .telo-collab-step-pill {
-  background: rgba(255, 255, 255, 0.05);
+html[data-theme="dark"] .telo-working-dock.is-paused .telo-working-dock-timer {
+  color: #fde68a;
+}
+html[data-theme="dark"] .telo-working-progress-trigger:hover,
+html[data-theme="dark"] .telo-working-progress-trigger.is-open {
+  background: rgba(255, 255, 255, 0.07);
   border-color: rgba(255, 255, 255, 0.12);
 }
-html[data-theme="dark"] .telo-collab-step-pill.is-done {
-  background: rgba(16, 185, 129, 0.14);
+html[data-theme="dark"] .telo-progress-ring-track {
+  stroke: rgba(255, 255, 255, 0.16);
+}
+html[data-theme="dark"] .telo-progress-ring.is-active .telo-progress-ring-arc {
+  stroke: #4ade80;
+}
+html[data-theme="dark"] .telo-working-popover {
+  background: #23201b;
+  border-color: rgba(255, 248, 235, 0.13);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+}
+html[data-theme="dark"] .telo-working-popover-head {
+  border-bottom-color: rgba(255, 248, 235, 0.09);
+}
+html[data-theme="dark"] .telo-working-popover-badge.is-running {
+  background: rgba(74, 222, 128, 0.14);
+  border-color: rgba(74, 222, 128, 0.3);
+  color: #86efac;
+}
+html[data-theme="dark"] .telo-working-popover-badge.is-paused {
+  background: rgba(245, 199, 66, 0.16);
+  border-color: rgba(245, 199, 66, 0.35);
+  color: #fde68a;
+}
+html[data-theme="dark"] .telo-working-popover-badge.is-failed {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+html[data-theme="dark"] .telo-working-popover-badge.is-done {
+  background: rgba(16, 185, 129, 0.16);
   border-color: rgba(16, 185, 129, 0.32);
   color: #6ee7b7;
 }
-html[data-theme="dark"] .telo-collab-step-pill.is-running {
-  background: rgba(245, 199, 66, 0.16);
-  border-color: rgba(245, 199, 66, 0.4);
-  color: #fad566;
+html[data-theme="dark"] .telo-working-popover-item.is-done .telo-working-popover-label {
+  text-decoration-color: rgba(255, 255, 255, 0.35);
 }
-html[data-theme="dark"] .telo-collab-step-pill.is-failed {
-  background: rgba(239, 68, 68, 0.16);
-  border-color: rgba(239, 68, 68, 0.4);
+html[data-theme="dark"] .telo-working-popover-item.is-running {
+  background: rgba(74, 222, 128, 0.13);
+}
+html[data-theme="dark"] .telo-working-popover-item.is-failed {
+  background: rgba(239, 68, 68, 0.14);
   color: #fca5a5;
 }
-html[data-theme="dark"] .telo-collab-progress-rail {
-  background: rgba(255, 255, 255, 0.1);
+html[data-theme="dark"] .telo-working-live-dot {
+  background: #4ade80;
+  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.22);
 }
 html[data-theme="dark"] .telo-deliverables-drafts-wrap {
   border-top-color: rgba(255, 255, 255, 0.1);

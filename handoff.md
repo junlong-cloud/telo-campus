@@ -6,7 +6,7 @@
 
 1. **Bot 协作 100x 工作台体验与双端通用底座（Track A + v0.19 底座）**：
    - `HarnessGuard` 支持最大 48 步及人工确认节点自动重置阶段步数与时钟（`resetPhaseBudget`）；`delegate_to_bot` 支持并行扇出、`compactReturn` 关键事实保真瘦身与 `modelTier`（`fast / default / strong`）分级选模；
-   - 工作台落地五大协作体验升级：分阶段审定卡片（`PhasedReviewCard` 一键继续下一批 / 回填微调）、顶部协作进度条与耗时状态栏（`WorkingStatusBar`）、交付成品与过程草稿自动分层（`DeliverableFilesCard` / `FileManagerPanel`）、委派步骤落库与失败单步原地重试（`delegation_steps`）、交付偏好学习闭环（`PreferenceLearningBar` 一键写入个人私有记忆）；
+   - 工作台落地五大协作体验升级：分阶段审定卡片（`PhasedReviewCard` 一键继续下一批 / 回填微调）、输入框上方单行协作进度栏与上浮清单（`WorkingStatusBar`）、交付成品与过程草稿自动分层（`DeliverableFilesCard` / `FileManagerPanel`）、委派步骤落库与失败单步原地重试（`delegation_steps`）、交付偏好学习闭环（`PreferenceLearningBar` 一键写入个人私有记忆）；
    - `Telo Bot` 与 `teaching-expert` 内置高校分步调研编排规范，首推「职业本科专业调研与人培编审团（`renpei-research-team`）」；新建/编辑项目与连接器支持四档高校可见性（私有 / 本专业教研室共享 / 本院系共享 / 全校共享），后台「资产统一分发」已在技能/助手运行时按全校/院系/专业真生效。
 2. **职业本科调研报告 Bot 模式 + Skill 盲测飞轮（Track B）**：
    - `buildCompactDelegationDigest` 升级为 55% 瘦身同时 100% 保留文号/OSTA 编码/量化红线/待补缺口；修复总管 `ask_clarification` 确认节点重置阶段预算与同轮顺派 `.md` 误拦截；`assessDelegationQuality` 覆盖 `.md` / `.json` 缺件门禁；

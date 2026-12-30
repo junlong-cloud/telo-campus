@@ -8,7 +8,7 @@ Telo-Campus 是从 Telo 个人桌面版演进而来的**高校校级垂域智能
 
 1. **Pi 智能体内核与 Bot 协作 100x 体验**：
    - 总管 Bot + 专职子助手并发扇出委派（`parallel: true`）、关键事实保真摘要瘦身（`compactReturn`）、按复杂度分级选模（`modelTier: fast | default | strong`）、人工确认节点自动重置阶段步数与时钟（`resetPhaseBudget`）。
-   - 前端工作台内置**分阶段审定卡片**（`PhasedReviewCard` 一键推进下一批/回填微调）、**顶部协作进度条与流式耗时栏**（`WorkingStatusBar`）、**交付成品与过程草稿自动分层**（`DeliverableFilesCard` / `FileManagerPanel`）、**委派步骤持久化与失败单步原地重试**（`delegation_steps`），以及**交付偏好学习闭环**（`PreferenceLearningBar` 一键写入个人私有记忆）。
+   - 前端工作台内置**分阶段审定卡片**（`PhasedReviewCard` 一键推进下一批/回填微调）、**输入框上方单行协作进度栏与上浮清单**（`WorkingStatusBar`）、**交付成品与过程草稿自动分层**（`DeliverableFilesCard` / `FileManagerPanel`）、**委派步骤持久化与失败单步原地重试**（`delegation_steps`），以及**交付偏好学习闭环**（`PreferenceLearningBar` 一键写入个人私有记忆）。
    - 内置 `campus-bk-research`（职业本科分步调研与三批 Markdown 附件/调研报告成稿规程）等垂域技能，通过 `npm run eval:survey-bot` 双路径跨专业全链路编排与排版评测（V1 `63.5` → V3 `95.5` → V4 跨专业 `96.5`，16/16）。
 2. **MySQL 8.0 / 达梦兼容生产库与全异步仓储**：
    - `apps/server/src/db/schema.mysql.sql` 覆盖全库 **39 张表**（含 `tenants`、`token_quota_reservations`、`delegation_steps`、`sso_consumed_tokens` 等核心表与校级治理表），实测 MySQL 8.0 两轮幂等建表 **0 告警**（`npm run db:init-mysql -- --verify-idempotent`）。

@@ -237,7 +237,7 @@ curl -X POST http://127.0.0.1:3100/api/v1/tasks \
 ## 四、Bot 协作 100x 与 Office 双层视觉质检能力
 
 1. **工作台协作主界面（Track A）**：
-   - 支持分阶段审定卡片（`PhasedReviewCard` 一键推进下一批 / 一键微调）、顶部协作进度条（`WorkingStatusBar`）、交付成品与过程草稿自动分层（`DeliverableFilesCard` / `FileManagerPanel`）、委派步骤落库与单步原地重试（`delegation_steps`）、交付偏好学习闭环（`PreferenceLearningBar` 严格写入个人私有记忆）。
+   - 支持分阶段审定卡片（`PhasedReviewCard` 一键推进下一批 / 一键微调）、输入框上方单行协作进度栏与上浮清单（`WorkingStatusBar`）、交付成品与过程草稿自动分层（`DeliverableFilesCard` / `FileManagerPanel`）、委派步骤落库与单步原地重试（`delegation_steps`）、交付偏好学习闭环（`PreferenceLearningBar` 严格写入个人私有记忆）。
 2. **Office 双层视觉/结构质检与自修（Track C2）**：
    - `export_office_document`、`create_pptx_deck`、`edit_pptx_deck`、`patch_docx_section` 均自动执行 `deliverable-visual-qa.ts` 质检与安全确定性自修（移除空白尾页、压缩超宽表格、回拉越界形状、补齐中文字体 `eastAsia`/`<a:ea>`、清洗残留 Markdown 符号，并巡检图片断链/占位符/截断）；
    - 智能体与运维也可直接调用工具 `inspect_office_deliverable` 对项目内 `.docx` / `.pptx` 执行 Layer A（零依赖 OOXML 质检）+ Layer B（可选 `TELO_OFFICE_RENDERER_BIN` LibreOffice/WPS 栅格查白页）并选择自动写回修复。

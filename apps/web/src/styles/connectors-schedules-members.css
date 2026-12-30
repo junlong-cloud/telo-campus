@@ -1735,7 +1735,7 @@ html[data-theme="dark"] .telo-cal-day.range-end {
   color: var(--ds-text-muted);
 }
 
-/* v0.12.3: WorkBuddy-style Live Working Status Bar & Collapsible Execution Steps */
+/* Live Working Status Icons & Animation (docked layout styles live in campus-usability-and-collab.css) */
 @keyframes teloWorkingFadeIn {
   from {
     opacity: 0.32;
@@ -1747,56 +1747,6 @@ html[data-theme="dark"] .telo-cal-day.range-end {
   }
 }
 
-.telo-working-bar {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  margin-top: 10px;
-  padding: 7px 11px;
-  border-radius: 10px;
-  background: var(--ds-bg-secondary);
-  border: 0.5px solid var(--ds-border-default);
-  font-size: 12.4px;
-  line-height: 1.4;
-  color: var(--ds-text-secondary);
-}
-.telo-working-main-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-}
-.telo-working-bar.is-compact {
-  margin-top: 8px;
-  padding: 6px 10px;
-  font-size: 12.1px;
-}
-.telo-working-bar:first-child {
-  margin-top: 0;
-}
-.telo-working-bar.is-paused {
-  background: var(--brand-soft, rgba(242, 194, 56, 0.12));
-  border-color: var(--brand-border, rgba(242, 194, 56, 0.34));
-  color: var(--ds-text-primary);
-}
-html[data-theme="dark"] .telo-working-bar {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: var(--ds-border-default);
-}
-html[data-theme="dark"] .telo-working-bar.is-paused {
-  background: rgba(242, 194, 56, 0.1);
-  border-color: rgba(242, 194, 56, 0.32);
-}
-
-.telo-working-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1;
-}
 .telo-working-spin {
   color: #b45309;
   flex-shrink: 0;
@@ -1810,48 +1760,6 @@ html[data-theme="dark"] .telo-working-spin {
 }
 html[data-theme="dark"] .telo-working-pause-ico {
   color: #fbbf24;
-}
-.telo-working-phrase {
-  color: var(--ds-text-primary);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  animation: teloWorkingFadeIn 220ms ease-out;
-}
-.telo-working-action {
-  color: var(--ds-text-muted);
-  font-size: 11.8px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex-shrink: 1;
-}
-.telo-working-timer {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--ds-text-muted);
-  background: var(--ds-bg-primary);
-  border: 0.5px solid var(--ds-border-subtle);
-  padding: 2px 7px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.telo-working-bar.is-paused .telo-working-timer {
-  color: #92400e;
-  border-color: rgba(180, 83, 9, 0.25);
-}
-html[data-theme="dark"] .telo-working-timer {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: var(--ds-border-default);
-}
-html[data-theme="dark"] .telo-working-bar.is-paused .telo-working-timer {
-  color: #fde68a;
-  border-color: rgba(251, 191, 36, 0.3);
 }
 
 .telo-steps-fold-bar {

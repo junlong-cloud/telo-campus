@@ -855,11 +855,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       topSlot={(() => {
         const pendingApprovals = approvals.filter((a) => a.status === 'pending');
         const pendingClarities = clarities.filter((c) => c.status === 'pending');
+        const showWorkingDock = !centered && isStreaming;
         if (
           pendingApprovals.length === 0 &&
           pendingClarities.length === 0 &&
           queuedPrompts.length === 0 &&
-          !btwState
+          !btwState &&
+          !showWorkingDock
         ) {
           return null;
         }
@@ -896,6 +898,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               />
             )}
             {btwState ? <BtwSideCard state={btwState} onClose={() => setBtwState(null)} /> : null}
+            {showWorkingDock && (
+              <WorkingStatusBar
+                active={isStreaming}
+                paused={pendingApprovals.length > 0 || pendingClarities.length > 0}
+                pausedReason={
+                  pendingApprovals.length > 0
+                    ? 'approval'
+                    : pendingClarities.length > 0
+                      ? 'clarity'
+                      : null
+                }
+                activeActionLabel={
+                  streamingDraft
+                    ? getActiveWorkingActionLabel(
+                        streamingDraft.toolEvents,
+                        streamingDraft.delegateTraces
+                      )
+                    : null
+                }
+                startedAt={streamingStartedAt}
+                steps={liveCollabSteps}
+              />
+            )}
           </>
         );
       })()}
@@ -1068,14 +1093,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {/* Center Conversation Stream */}
       <div className={`chat-surface ${btwState ? 'has-btw' : ''}`}>
-        {isStreaming && liveCollabSteps.length > 0 && (
-          <WorkingStatusBar
-            active={isStreaming}
-            placement="top"
-            startedAt={streamingStartedAt}
-            steps={liveCollabSteps}
-          />
-        )}
         {!hasConfiguredProvider && !onboardingDismissed && (
           <div className="telo-onboarding-banner" role="status">
             <div className="telo-onboarding-left">
@@ -1574,23 +1591,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     );
                   })()}
                   <KbSourcesBar toolEvents={streamingDraft.toolEvents} onClickSource={onClickCitation} />
-                  {(() => {
-                    const hasPendingApproval = approvals.some((a) => a.status === 'pending');
-                    const hasPendingClarity = clarities.some((c) => c.status === 'pending');
-                    return (
-                      <WorkingStatusBar
-                        active={isStreaming}
-                        paused={hasPendingApproval || hasPendingClarity}
-                        pausedReason={hasPendingApproval ? 'approval' : hasPendingClarity ? 'clarity' : null}
-                        activeActionLabel={getActiveWorkingActionLabel(
-                          streamingDraft.toolEvents,
-                          streamingDraft.delegateTraces
-                        )}
-                        startedAt={streamingStartedAt}
-                        steps={liveCollabSteps}
-                      />
-                    );
-                  })()}
                 </div>
               )}
 

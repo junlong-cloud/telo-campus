@@ -2190,14 +2190,6 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
             <div className="telo-msg-body-split">
               <div className="telo-msg-column">
-                {isStreaming && liveCollabSteps.length > 0 && (
-                  <WorkingStatusBar
-                    active={isStreaming}
-                    placement="top"
-                    startedAt={activeRunsByChannel[activeChannel.id]?.startedAt}
-                    steps={liveCollabSteps}
-                  />
-                )}
                 {!hasConfiguredProvider && !onboardingDismissed && (
                   <div className="telo-onboarding-banner" role="status">
                     <div className="telo-onboarding-left">
@@ -2849,21 +2841,6 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                             );
                           })()}
                           <KbSourcesBar toolEvents={streamingTools} onClickSource={onClickCitation} />
-                          {(() => {
-                            const hasPendingApproval = streamingApprovals.some((a) => a.status === 'pending');
-                            const hasPendingClarity = streamingClarities.some((c) => c.status === 'pending');
-                            return (
-                              <WorkingStatusBar
-                                compact
-                                active={isStreaming}
-                                paused={hasPendingApproval || hasPendingClarity}
-                                pausedReason={hasPendingApproval ? 'approval' : hasPendingClarity ? 'clarity' : null}
-                                activeActionLabel={getActiveWorkingActionLabel(streamingTools, streamingDelegates)}
-                                startedAt={activeRunsByChannel[activeChannel.id]?.startedAt}
-                                steps={liveCollabSteps}
-                              />
-                            );
-                          })()}
                         </div>
                       </div>
                     </div>
@@ -3018,6 +2995,22 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                       </button>
                     </div>
                   )}
+
+                  {isStreaming && (() => {
+                    const hasPendingApproval = streamingApprovals.some((a) => a.status === 'pending');
+                    const hasPendingClarity = streamingClarities.some((c) => c.status === 'pending');
+                    return (
+                      <WorkingStatusBar
+                        compact
+                        active={isStreaming}
+                        paused={hasPendingApproval || hasPendingClarity}
+                        pausedReason={hasPendingApproval ? 'approval' : hasPendingClarity ? 'clarity' : null}
+                        activeActionLabel={getActiveWorkingActionLabel(streamingTools, streamingDelegates)}
+                        startedAt={activeRunsByChannel[activeChannel.id]?.startedAt}
+                        steps={liveCollabSteps}
+                      />
+                    );
+                  })()}
 
                   {slashMenuItems.length > 0 && (
                     <div className="telo-mention-menu telo-btw-slash-menu" role="listbox" aria-label="快捷命令与技能">
