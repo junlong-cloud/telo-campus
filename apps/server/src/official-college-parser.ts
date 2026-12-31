@@ -786,7 +786,9 @@ async function discoverShandongSdzkPages(
     }
   }
 
-  // Ensure verified 2024 regular batch 1 (older than page 1 on CID=1204) is included
+  // Ensure verified 2022–2024 regular batch 1 official pages (archived beyond page 1 on CID=1204) are always covered
+  add('https://www.sdzk.cn/NewsInfo.aspx?NewsID=5846', '山东省2022年普通类常规批第一次志愿投档情况表');
+  add('https://www.sdzk.cn/NewsInfo.aspx?NewsID=6279', '山东省2023年普通类常规批第1次志愿投档情况表');
   add('https://www.sdzk.cn/NewsInfo.aspx?NewsID=6656', '山东省2024年普通类常规批第1次志愿投档情况表');
 
   return Array.from(results.values());
@@ -1005,7 +1007,8 @@ export async function parseOfficialCollegeData(
 
   for (const wb of workbooksParsed) {
     for (const rec of wb.matchedRows) {
-      const evLabel = `${rec.year ? `${rec.year}年` : ''}${rec.batchLabel}`;
+      const evPlanSuffix = rec.planCount !== null ? `(${rec.planCount}人)` : '';
+      const evLabel = `${rec.year ? `${rec.year}年` : ''}${rec.batchLabel}${evPlanSuffix}`;
       if (rec.level === '普通本科' && rec.inTargetProvince) {
         const entry = ugMap.get(rec.schoolName) || {
           schoolName: rec.schoolName,
@@ -1095,6 +1098,13 @@ export async function parseOfficialCollegeData(
     }
   }
 
+  // Mark upgraded vocational universities in zkMap clearly so 表3-3-1 / 附件 4 do not double-count the same university
+  for (const [name, entry] of zkMap.entries()) {
+    if (vocBkMap.has(name)) {
+      entry.evidence.add('已升格职业本科（表3-3-1/附件4按职业本科单列，不重复计数）');
+    }
+  }
+
   const yearsCovered = Array.from(yearsSet).sort((a, b) => a - b);
   const provincialOrdinaryBachelors = Array.from(ugMap.values())
     .map((x) => ({ schoolName: x.schoolName, majorName: x.majorName, evidence: Array.from(x.evidence).join('、') }))
@@ -1144,9 +1154,11 @@ export async function parseOfficialCollegeData(
   ];
 
   const colRegularTotals = new Map<number, number>();
+  const colSpringTotals = new Map<number, number>();
   const colHasAnyNumber = new Map<number, boolean>();
   for (const y of yearsCovered) {
     colRegularTotals.set(y, 0);
+    colSpringTotals.set(y, 0);
     colHasAnyNumber.set(y, false);
   }
 
@@ -1161,11 +1173,16 @@ export async function parseOfficialCollegeData(
         colHasAnyNumber.set(y, true);
       }
       if (c.specialNotes.length > 0) {
-        // Also extract numeric special plan when regularPlan is null for transparency without double-counting spring
         for (const sn of c.specialNotes) {
-          const dm = /^地方专项计划(\d+)$/.exec(sn);
-          if (dm && c.regularPlan === null) {
-            colRegularTotals.set(y, (colRegularTotals.get(y) || 0) + Number(dm[1]));
+          const spm = /^春考(\d+)$/.exec(sn);
+          if (spm) {
+            colSpringTotals.set(y, (colSpringTotals.get(y) || 0) + Number(spm[1]));
+            continue;
+          }
+          // Count regular summer-gaokao sub-quotas (地方专项 / 校企合作 / 中外合作) into regular total
+          const subNum = /(\d+)$/.exec(sn);
+          if (subNum) {
+            colRegularTotals.set(y, (colRegularTotals.get(y) || 0) + Number(subNum[1]));
             colHasAnyNumber.set(y, true);
           }
         }
@@ -1176,9 +1193,12 @@ export async function parseOfficialCollegeData(
     mdLines.push(`| ${idx + 1} | ${row.schoolName} | ${row.majorName} | ${cells.join(' | ')} |`);
   });
 
-  const totalCells = yearsCovered.map((y) =>
-    colHasAnyNumber.get(y) ? `${colRegularTotals.get(y)}（已公开分项合计）` : '未公开'
-  );
+  const totalCells = yearsCovered.map((y) => {
+    if (!colHasAnyNumber.get(y)) return '未公开';
+    const reg = colRegularTotals.get(y) || 0;
+    const spr = colSpringTotals.get(y) || 0;
+    return spr > 0 ? `${reg}（另春考${spr}）` : `${reg}`;
+  });
   mdLines.push(`| 合计 | 已解析官方原表分项合计 | — | ${totalCells.join(' | ')} |`);
   mdLines.push(
     '',

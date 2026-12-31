@@ -1416,7 +1416,7 @@ function projectCollegeDirectoryTableTo4Cols(tableMd: string): string {
       .map((c) => c.trim());
   const hdr = split(lines[0]!);
   const nameIdx = hdr.findIndex((h) => /院校全称|院校名称|学校名称|高校名称/.test(h));
-  const typeIdx = hdr.findIndex((h) => /学校类型|办学类型|办学层次|层次.*性质|类别/.test(h));
+  const typeIdx = hdr.findIndex((h) => /学校类型|办学类型|院校层次|办学层次|层次.*性质|层次类别|类别/.test(h));
   const locIdx = hdr.findIndex((h) => /所在地|地区|省市|城市/.test(h));
   if (nameIdx < 0 || typeIdx < 0 || locIdx < 0) return tableMd;
 
@@ -1424,17 +1424,83 @@ function projectCollegeDirectoryTableTo4Cols(tableMd: string): string {
     '| 序号 | 学校名称 | 学校类型 | 学校所在地 |',
     '| :---: | :--- | :--- | :--- |'
   ];
+  const seenNames = new Set<string>();
   let seq = 0;
   for (let i = 2; i < lines.length; i++) {
     const cells = split(lines[i]!);
     const name = (cells[nameIdx] || '').replace(/\*\*/g, '').trim();
     if (!name || /^(?:合计|总计|—|-)$/.test(name)) continue;
+    // Avoid listing the same university twice (e.g. upgraded vocational university appearing under both 职业本科 & 高职专科)
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
     seq += 1;
     const type = (cells[typeIdx] || '').replace(/\*\*/g, '').trim() || '同类院校';
     const loc = (cells[locIdx] || '').replace(/\*\*/g, '').trim() || '—';
     rows.push(`| ${seq} | ${name} | ${type} | ${loc} |`);
   }
   return seq >= 6 ? rows.join('\n') : tableMd;
+}
+
+function pivotLongEnrollmentTableToWide(tableMd: string): string | null {
+  const lines = tableMd
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('|'));
+  if (lines.length < 5) return null;
+  const split = (l: string) =>
+    l
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+  const hdr = split(lines[0]!);
+  const schIdx = hdr.findIndex((h) => /学校|院校/.test(h));
+  const majIdx = hdr.findIndex((h) => /专业/.test(h));
+  const yrIdx = hdr.findIndex((h) => /年度|年份/.test(h));
+  const planIdx = hdr.findIndex((h) => /招生计划|计划数|人数/.test(h));
+  if (schIdx < 0 || yrIdx < 0 || planIdx < 0) return null;
+
+  const yearsSet = new Set<string>();
+  const rowOrder: string[] = [];
+  const bySchool = new Map<string, { major: string; byYear: Record<string, string> }>();
+  const totalsByYear: Record<string, string> = {};
+
+  for (let i = 2; i < lines.length; i++) {
+    const cells = split(lines[i]!);
+    const sch = (cells[schIdx] || '').replace(/\*\*/g, '').trim();
+    const yrM = /(202[1-6])/.exec(cells[yrIdx] || '');
+    if (!sch || !yrM) continue;
+    const yr = yrM[1]!;
+    if (Number(yr) < 2022) continue; // Keep standard 2022–2026 5-year window
+    yearsSet.add(yr);
+    const val = (cells[planIdx] || '').trim() || '未公开';
+    if (/^合计/.test(sch)) {
+      totalsByYear[yr] = val.replace(/（已公开分项合计[^）]*）/g, '').trim();
+      continue;
+    }
+    const maj = majIdx >= 0 ? (cells[majIdx] || '').trim() : '相关本科专业';
+    if (!bySchool.has(sch)) {
+      rowOrder.push(sch);
+      bySchool.set(sch, { major: maj, byYear: {} });
+    }
+    bySchool.get(sch)!.byYear[yr] = val;
+  }
+
+  const years = Array.from(yearsSet).sort();
+  if (years.length < 3 || rowOrder.length < 2) return null;
+  const out: string[] = [
+    `| 序号 | 学校名称 | 专业名称 | ${years.map((y) => `${y}年招生计划`).join(' | ')} |`,
+    `| :---: | :--- | :--- | ${years.map(() => ':---:').join(' | ')} |`
+  ];
+  rowOrder.forEach((sch, idx) => {
+    const rec = bySchool.get(sch)!;
+    out.push(`| ${idx + 1} | ${sch} | ${rec.major} | ${years.map((y) => rec.byYear[y] || '未公开').join(' | ')} |`);
+  });
+  if (Object.keys(totalsByYear).length > 0) {
+    out.push(`| 合计 | 已公开分项合计 | — | ${years.map((y) => totalsByYear[y] || '未公开').join(' | ')} |`);
+  }
+  return out.join('\n');
 }
 
 function extractCorePart3TablesFromAttachments(
@@ -1494,41 +1560,54 @@ function extractCorePart3TablesFromAttachments(
       table331 = `表3-3-1 调研院校名单\n\n${projected}`;
     }
 
-    // 表3-3-2: multi-year provincial undergraduate enrollment plan table
+    // 表3-3-2: multi-year provincial undergraduate enrollment plan table (supports both wide 5-yr table AND vertical long table auto-pivot!)
     const enrollCandidates = blocks
       .filter((b) => {
         const yrMatches = b.headerRow.match(/202[1-6]/g) || [];
         return yrMatches.length >= 3 && /学校|院校/.test(b.headerRow);
       })
       .sort((a, b) => countMarkdownTableDataRows(b.table) - countMarkdownTableDataRows(a.table));
-    if (enrollCandidates[0]) {
-      const rawEnroll = cleanTbl(enrollCandidates[0].table);
-      // Drop trailing 数值状态 / 来源 columns if present so the 5-year table stays clean & compact
-      const lines = rawEnroll.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('|'));
-      let compactEnroll = rawEnroll;
-      if (lines.length >= 3) {
-        const split = (l: string) =>
-          l
-            .replace(/^\|/, '')
-            .replace(/\|$/, '')
-            .split('|')
-            .map((c) => c.trim());
-        const hdr = split(lines[0]!);
-        const keepCols = hdr
-          .map((h, idx) => ({ h, idx }))
-          .filter(({ h }) => !/^(?:数值状态|数据状态|状态|来源|信源|核验状态)$/.test(h.replace(/\*\*/g, '').trim()))
-          .map(({ idx }) => idx);
-        if (keepCols.length >= 5 && keepCols.length < hdr.length) {
-          compactEnroll = lines
-            .map((l) => {
-              const cells = split(l);
-              return `| ${keepCols.map((i) => cells[i] ?? '').join(' | ')} |`;
-            })
-            .join('\n');
+    const longEnrollCandidate =
+      !enrollCandidates[0]
+        ? blocks.find(
+            (b) =>
+              /学校|院校/.test(b.headerRow) &&
+              /年度|年份/.test(b.headerRow) &&
+              /招生计划|计划数/.test(b.headerRow)
+          )
+        : null;
+    if (enrollCandidates[0] || longEnrollCandidate) {
+      const rawEnroll = enrollCandidates[0]
+        ? cleanTbl(enrollCandidates[0].table)
+        : pivotLongEnrollmentTableToWide(cleanTbl(longEnrollCandidate!.table)) || '';
+      if (rawEnroll) {
+        // Drop trailing 数值状态 / 来源 columns if present so the 5-year table stays clean & compact
+        const lines = rawEnroll.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('|'));
+        let compactEnroll = rawEnroll;
+        if (lines.length >= 3) {
+          const split = (l: string) =>
+            l
+              .replace(/^\|/, '')
+              .replace(/\|$/, '')
+              .split('|')
+              .map((c) => c.trim());
+          const hdr = split(lines[0]!);
+          const keepCols = hdr
+            .map((h, idx) => ({ h, idx }))
+            .filter(({ h }) => !/^(?:数值状态|数据状态|状态|来源|信源|核验状态)$/.test(h.replace(/\*\*/g, '').trim()))
+            .map(({ idx }) => idx);
+          if (keepCols.length >= 5 && keepCols.length < hdr.length) {
+            compactEnroll = lines
+              .map((l) => {
+                const cells = split(l);
+                return `| ${keepCols.map((i) => cells[i] ?? '').join(' | ')} |`;
+              })
+              .join('\n');
+          }
         }
+        const provShort = (meta.serviceProvince || '本省').replace(/省$/, '');
+        table332 = `表3-3-2 ${provShort}${meta.majorName}相关专业本科院校及专业、人数一览表\n\n${compactEnroll}`;
       }
-      const provShort = (meta.serviceProvince || '本省').replace(/省$/, '');
-      table332 = `表3-3-2 ${provShort}${meta.majorName}相关专业本科院校及专业、人数一览表\n\n${compactEnroll}`;
     }
   }
 
