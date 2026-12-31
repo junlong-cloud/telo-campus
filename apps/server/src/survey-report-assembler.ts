@@ -419,11 +419,11 @@ export function stripInternalVerificationColumns(md: string): string {
         .map((tl) => splitCells(tl)[hdrs.length - 1] || '')
         .filter(Boolean);
       const internalSourceCellCount = dataCellsInLastCol.filter((c) =>
-        /^(?:〔S[^〕]+〕|S-[ABC]\d-\d+|S\d{1,3}|A[1-3]\s*表|B[1-3]\s*表|C[1-2]\s*表|本附件表|试算|【待核实】|[-—]|[\s、，,;；（）()二手的原件待复核已核实算表述待核原文]+)+$/.test(
+        /^(?:〔S[^〕]+〕|S-[ABC]\d-\d+|S\d{1,3}|[ABC][1-3]-\d{1,3}|A[1-3]\s*表|B[1-3]\s*表|C[1-2]\s*表|本附件表|试算|【待核实】|[-—~～]|[\s、，,;；（）()二手的原件待复核已核实算表述待核原文]+)+$/.test(
           c
-        ) || /(?:〔S[^〕]+〕|S-[ABC]\d-\d+|(?<![A-Za-z0-9_^-])S\d{1,3}(?![A-Za-z0-9_-])|A[1-3]\s*表\s*\d+)/.test(c)
+        ) || /(?:〔S[^〕]+〕|S-[ABC]\d-\d+|(?<![A-Za-z0-9_^-])(?:S\d{1,3}|[ABC][1-3]-\d{1,3})(?![A-Za-z0-9_-])|A[1-3]\s*表\s*\d+)/.test(c)
       ).length;
-      const isEvidenceCodeCol = /^(?:证据|证据编号|佐证|佐证编号)$/.test(lastHdr);
+      const isEvidenceCodeCol = /^(?:证据|证据编号|佐证|佐证编号|编号)$/.test(lastHdr);
       const isInternalSourceOnlyCol =
         ((hdrs.length >= 4 && /^(?:来源|信源|数据来源|依据来源)$/.test(lastHdr)) ||
           (hdrs.length >= 3 && isEvidenceCodeCol)) &&
@@ -763,7 +763,12 @@ function parseAllMarkdownTableBlocks(
     if (trimmed.includes('|') && i + 1 < lines.length && /^\|?\s*:?-{1,}:?\s*\|/.test(lines[i + 1]!.trim())) {
       const prevLine = i > 0 ? lines[i - 1]!.trim() : '';
       const prev2Line = i > 1 && !prevLine ? lines[i - 2]!.trim() : '';
-      const caption = /^表\s*\S+/.test(prevLine) ? prevLine : /^表\s*\S+/.test(prev2Line) ? prev2Line : '';
+      const cleanCap = (s: string) => s.replace(/^\*\*|\*\*$/g, '').trim();
+      const caption = /^\*{0,2}表\s*\S+/.test(prevLine)
+        ? cleanCap(prevLine)
+        : /^\*{0,2}表\s*\S+/.test(prev2Line)
+          ? cleanCap(prev2Line)
+          : '';
       const tblLines = [lines[i]!, lines[i + 1]!];
       let j = i + 2;
       while (j < lines.length && lines[j]!.trim().includes('|')) {
@@ -843,7 +848,12 @@ function extractAppendix8ThreeTierTable(md: string): string | null {
     if (trimmed.includes('|') && i + 1 < lines.length && /^\|?\s*:?-{1,}:?\s*\|/.test(lines[i + 1]!.trim())) {
       const prevLine = i > 0 ? lines[i - 1]!.trim() : '';
       const prev2Line = i > 1 && !prevLine ? lines[i - 2]!.trim() : '';
-      const caption = /^表\s*\S+/.test(prevLine) ? prevLine : /^表\s*\S+/.test(prev2Line) ? prev2Line : '';
+      const cleanCap = (s: string) => s.replace(/^\*\*|\*\*$/g, '').trim();
+      const caption = /^\*{0,2}表\s*\S+/.test(prevLine)
+        ? cleanCap(prevLine)
+        : /^\*{0,2}表\s*\S+/.test(prev2Line)
+          ? cleanCap(prev2Line)
+          : '';
       const tblLines = [lines[i]!, lines[i + 1]!];
       let j = i + 2;
       while (j < lines.length && lines[j]!.trim().includes('|')) {
@@ -902,8 +912,17 @@ export function reconcileMarkdownChartReferences(markdown: string, availablePngF
 }
 
 function findBatchFileContent(files: Record<string, string>, pattern: RegExp): string | null {
-  for (const [name, content] of Object.entries(files)) {
-    if (pattern.test(name) && content && content.trim()) {
+  const entries = Object.entries(files).filter(([name, content]) => content && content.trim() && !/_bak_/i.test(name));
+  // Prefer exact batch-code file match (e.g. A2 / 附件A2 / B1 / 附件B1) over generic keyword fallback so "附件A2_政策依据与产业需求分析" never shadows "附件B1_产业需求..."
+  const codeMatch = /\b([ABC][1-3])\b/.exec(pattern.source);
+  if (codeMatch) {
+    const exactCodeRe = new RegExp(`^(?:附件\\s*)?${codeMatch[1]}[-_\\s]`, 'i');
+    for (const [name, content] of entries) {
+      if (exactCodeRe.test(name)) return content;
+    }
+  }
+  for (const [name, content] of entries) {
+    if (pattern.test(name)) {
       return content;
     }
   }
@@ -1186,7 +1205,9 @@ function resolveAppendixSection(
   );
   if (directFile) {
     let md = directFile.trim();
-    if (!/^#{1,2}\s*(?:附件|附录)\s*\d+/.test(md)) {
+    if (/^#\s+(?:附件|附录)\s*\d+/.test(md)) {
+      md = md.replace(/^#\s+/, '## ');
+    } else if (!/^##\s*(?:附件|附录)\s*\d+/.test(md)) {
       md = `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${md}`;
     }
     if (num === 8) md = ensureAppendix8CourseRow(md, meta);
@@ -1267,18 +1288,18 @@ function resolveAppendixSection(
   // 3. Smart fallback extraction from standard A1-C2 files for Appendices 1–8
   const excludeGapAndSources = /待补充|待审定|引用来源清单|缺口|责任部门|风险提示/;
   if (num === 1) {
-    const a2 = findBatchFileContent(attachmentFiles, /^A2[-_]|政策清单/i);
+    const a2 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?A2[-_\s]|政策清单|政策依据/i);
     if (a2) {
-      const tbl = extractFirstMarkdownTableBlock(a2, /政策文件|文件名称|文号/, excludeGapAndSources);
+      const tbl = extractFirstMarkdownTableBlock(a2, /政策文件|文件名称|文号|国家政策/, excludeGapAndSources);
       if (tbl) return { markdown: `## 附件 1：${APPENDIX_TITLES[1]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 2) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?B1[-_\s]|产业发展|产业实数|产业需求/i);
     if (b1) {
-      const rawTbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团|产教融合共同体/, excludeGapAndSources, false);
+      const rawTbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团|产教融合共同体|组织全称|组织明细/, excludeGapAndSources, false);
       if (rawTbl) {
         // If B1 combined industry orgs & enterprises in one table, slice ONLY org/association/bureau rows for Appendix 2
-        const orgOnly = filterMarkdownTableRows(rawTbl, (r) => /行业组织|产业组织|协会|联合会|职教集团|产教联合体|工信局|实训平台|创新中心/.test(r));
+        const orgOnly = filterMarkdownTableRows(rawTbl, (r) => /行业组织|产业组织|协会|联合会|产业联盟|学会|职教集团|产教联合体|工信局|实训平台|创新中心/.test(r));
         const hasEnterpriseRows = /龙头|集团|股份|有限公司|工厂|科技/.test(rawTbl);
         const chosen = orgOnly && hasEnterpriseRows ? orgOnly : rawTbl;
         return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${chosen}`, fromTemplate: false };
@@ -1295,7 +1316,7 @@ function resolveAppendixSection(
       fromTemplate: true
     };
   } else if (num === 3) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?B1[-_\s]|产业发展|产业实数|产业需求/i);
     if (b1) {
       const rawTbl = extractFirstMarkdownTableBlock(
         b1,
@@ -1314,13 +1335,13 @@ function resolveAppendixSection(
       }
     }
   } else if (num === 4) {
-    const a3 = findBatchFileContent(attachmentFiles, /^A3[-_]|院校/i);
+    const a3 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?A3[-_\s]|院校/i);
     if (a3) {
       const tbl = extractFirstMarkdownTableBlock(a3, /同类调研院校明细|院校名称|学校名称/, excludeGapAndSources);
       if (tbl) return { markdown: `## 附件 4：${APPENDIX_TITLES[4]}\n\n${tbl}`, fromTemplate: false };
     }
   } else if (num === 5 || num === 6 || num === 7) {
-    const b1 = findBatchFileContent(attachmentFiles, /^B1[-_]|产业发展|产业实数|产业需求/i);
+    const b1 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?B1[-_\s]|产业发展|产业实数|产业需求/i);
     if (b1) {
       // Exclude cross-tier comparison tables whose header contains 全国 + 省 + 市 together, and gap/source tables
       const tierExcl = /待补充|待审定|引用来源清单|缺口|责任部门|关键结构指标对比/;
@@ -1332,10 +1353,10 @@ function resolveAppendixSection(
       const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const dedicatedKw =
         num === 5
-          ? /全国各地|全国龙头|国家级.*集群/
+          ? /全国各地|全国龙头|国家级.*集群|全国层面|全国.*企业/
           : num === 6
-            ? new RegExp(`省级口径|本省重点|${escRe(provBase)}省?（省级|全省龙头`)
-            : new RegExp(`地市级|县市区|本市特色|${escRe(cityBase)}市?（地市`);
+            ? new RegExp(`省级口径|本省重点|${escRe(provBase)}省?（省级|${escRe(provBase)}省?层面|全省龙头|省内.*企业`)
+            : new RegExp(`地市级|县市区|本市特色|${escRe(cityBase)}市?（地市|${escRe(cityBase)}市?层面|本市.*企业`);
       const dedicated = blocks.find(
         (b) =>
           dedicatedKw.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}`) &&
@@ -1373,7 +1394,7 @@ function resolveAppendixSection(
       }
     }
   } else if (num === 8) {
-    const c2 = findBatchFileContent(attachmentFiles, /^C2[-_]|能力项|课程建议|五维转化|三维层次/i);
+    const c2 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?C2[-_\s]|能力项|课程建议|五维转化|三维层次/i);
     if (c2) {
       const tbl =
         extractAppendix8ThreeTierTable(c2) ||
@@ -1559,7 +1580,7 @@ function normalizeProvincialEnrollmentTable(tableMd: string, serviceProvince?: s
     const sch = (cells[schCol] || '').replace(/\*\*/g, '').trim();
     const first = (cells[0] || '').replace(/\*\*/g, '').trim();
     if (!sch && !first) continue;
-    if (/^合计|^总计/.test(first) || /^合计|^总计/.test(sch)) continue;
+    if (/(?:合计|总计|小计)/.test(first) || /(?:合计|总计|小计)/.test(sch)) continue;
     // Drop out-of-province schools when serviceProvince is known (表3-3-2 only covers provincial schools)
     if (serviceProvince && sch && !isSchoolInProvince(sch, serviceProvince)) {
       // Only filter if at least 2 other provincial rows exist (checked after loop)
@@ -1578,7 +1599,7 @@ function normalizeProvincialEnrollmentTable(tableMd: string, serviceProvince?: s
       const cells = keepCols.map((idx) => rawCells[idx] ?? '');
       const first = (cells[0] || '').replace(/\*\*/g, '').trim();
       const sch = (cells[schCol] || '').replace(/\*\*/g, '').trim();
-      if (/^合计|^总计/.test(first) || /^合计|^总计/.test(sch)) continue;
+      if (/(?:合计|总计|小计)/.test(first) || /(?:合计|总计|小计)/.test(sch)) continue;
       for (const yi of yearColIdxs) {
         cells[yi] = simplifyEnrollmentCellToTotal(cells[yi] || '');
       }
@@ -1626,7 +1647,7 @@ function extractCorePart3TablesFromAttachments(
 
   // 1) 表3-2-1: Full 3-tier job-task-competency matrix from B2 (序号 | 岗位类型 | 岗位名称 | 典型工作任务 | 职业岗位能力)
   let table321: string | null = null;
-  const b2 = findBatchFileContent(attachmentFiles, /^B2[-_]|岗位.*任务|岗位能力/i);
+  const b2 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?B2[-_\s]|岗位.*任务|岗位能力/i);
   if (b2) {
     const blocks = parseAllMarkdownTableBlocks(b2).filter(
       (b) =>
@@ -1652,20 +1673,30 @@ function extractCorePart3TablesFromAttachments(
   // 2) 表3-3-1 (individual college list) & 表3-3-2 (5-year provincial enrollment table) from A3
   let table331: string | null = null;
   let table332: string | null = null;
-  const a3 = findBatchFileContent(attachmentFiles, /^A3[-_]|院校/i);
+  const a3 = findBatchFileContent(attachmentFiles, /^(?:附件\s*)?A3[-_\s]|院校/i);
   if (a3) {
     const blocks = parseAllMarkdownTableBlocks(a3).filter(
       (b) => !/待补充|待审定|引用来源|缺口|线索对账/.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}`)
     );
-    // 表3-3-1: individual colleges table (NOT multi-year enrollment, NOT 3-tier summary)
+    // 表3-3-1: individual colleges table (NOT multi-year enrollment with >=3 separate year columns, NOT 3-tier summary)
+    const countSeparateYearCols = (hdrRow: string) =>
+      hdrRow
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .filter((c) => /^\s*202[1-6](?:\s*年|\s*招生|\s*$)/.test(c.trim())).length;
     const dirCandidates = blocks
       .filter(
         (b) =>
           /院校名称|学校名称/.test(b.headerRow) &&
-          !/2022.*2023|2023.*2024|招生计划/.test(b.headerRow) &&
+          countSeparateYearCols(b.headerRow) < 3 &&
           countMarkdownTableDataRows(b.table) >= 8
       )
-      .sort((a, b) => countMarkdownTableDataRows(b.table) - countMarkdownTableDataRows(a.table));
+      .sort((a, b) => {
+        const score = (x: typeof a) =>
+          (/3-3-1|调研院校名单/.test(`${x.heading} ${x.caption}`) ? 500 : 0) + countMarkdownTableDataRows(x.table);
+        return score(b) - score(a);
+      });
     if (dirCandidates[0]) {
       const projected = projectCollegeDirectoryTableTo4Cols(cleanTbl(dirCandidates[0].table));
       table331 = `表3-3-1 调研院校名单\n\n${projected}`;
