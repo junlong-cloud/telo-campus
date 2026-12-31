@@ -890,7 +890,11 @@ function filterMarkdownTableRows(
   const bodyRows = lines.slice(tblStart + 2).filter((l) => l.trim().includes('|'));
   const kept = bodyRows.filter(predicate);
   if (kept.length < minMatchedRows) return null;
-  return [...prefix, hdr, sep, ...kept].join('\n').trim();
+  const firstHdrCell = hdr.trim().replace(/^\|/, '').replace(/\|$/, '').split('|')[0]?.replace(/\*\*/g, '').trim() || '';
+  const renumbered = /^序号$/.test(firstHdrCell)
+    ? kept.map((row, idx) => row.replace(/^(\s*\|\s*)\d+(\s*\|)/, `$1${idx + 1}$2`))
+    : kept;
+  return [...prefix, hdr, sep, ...renumbered].join('\n').trim();
 }
 
 function extractFirstMarkdownTableBlock(
@@ -1389,8 +1393,14 @@ function resolveAppendixSection(
     if (b1) {
       const rawTbl = extractFirstMarkdownTableBlock(b1, /行业协会|行业组织|职教集团|产教融合共同体|组织全称|组织明细/, excludeGapAndSources, false);
       if (rawTbl) {
+        // Pure organization tables (header explicitly names 组织全称 / 行业组织 / 组织名称) must NEVER have rows stripped
+        const hdrLine = rawTbl.split('\n').find((l) => l.trim().startsWith('|')) || '';
+        const isPureOrgTable = /组织全称|行业组织名称|组织名称/.test(hdrLine) && !/企业名称|龙头企业/.test(hdrLine);
+        if (isPureOrgTable) {
+          return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${rawTbl}`, fromTemplate: false };
+        }
         // If B1 combined industry orgs & enterprises in one table, slice ONLY org/association/bureau rows for Appendix 2
-        const orgOnly = filterMarkdownTableRows(rawTbl, (r) => /行业组织|产业组织|协会|联合会|产业联盟|学会|职教集团|产教联合体|工信局|实训平台|创新中心/.test(r));
+        const orgOnly = filterMarkdownTableRows(rawTbl, (r) => /行业组织|产业组织|协会|联合会|联盟|学会|研究会|标准化技术委员会|标委会|职教集团|产教联合体|工信局|实训平台|创新中心/.test(r));
         const hasEnterpriseRows = /龙头|集团|股份|有限公司|工厂|科技/.test(rawTbl);
         const chosen = orgOnly && hasEnterpriseRows ? orgOnly : rawTbl;
         return { markdown: `## 附件 2：${APPENDIX_TITLES[2]}\n\n${chosen}`, fromTemplate: false };
