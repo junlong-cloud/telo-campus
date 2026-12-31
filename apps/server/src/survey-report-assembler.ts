@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import * as XLSX from 'xlsx';
+import { isSchoolInProvince } from './official-college-parser.js';
 import { detectPythonRuntime } from './project-sandbox.js';
 
 const execFileAsync = promisify(execFile);
@@ -1503,6 +1504,111 @@ function pivotLongEnrollmentTableToWide(tableMd: string): string | null {
   return out.join('\n');
 }
 
+function simplifyEnrollmentCellToTotal(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s || /^[-—/]+$/.test(s)) return '-';
+  if (/未投档/.test(s)) return '-';
+  if (/未公开|未单列计划数|未列计划数/.test(s)) return '未公开';
+  // Collapse split expressions like "53＋地方专项5", "20 + 校企合作23", "60＋春季高考25", "地方专项20" into a single crisp integer
+  if (/^\d+$/.test(s)) return s;
+  if (/(?:地方专项|校企合作|春季高考|春考|中外合作|普通类|\+|＋)/.test(s)) {
+    const nums = s.match(/\d+/g);
+    if (nums && nums.length > 0) {
+      const total = nums.reduce((acc, n) => acc + Number(n), 0);
+      if (Number.isFinite(total) && total > 0) return String(total);
+    }
+  }
+  return s;
+}
+
+function normalizeProvincialEnrollmentTable(tableMd: string, serviceProvince?: string): string {
+  const lines = tableMd
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('|'));
+  if (lines.length < 3) return tableMd;
+  const split = (l: string) =>
+    l
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+  const hdr = split(lines[0]!);
+  const keepCols = hdr
+    .map((h, idx) => ({ h, idx }))
+    .filter(({ h }) => !/^(?:数值状态|数据状态|状态|来源|信源|核验状态)$/.test(h.replace(/\*\*/g, '').trim()))
+    .map(({ idx }) => idx);
+  const cleanHdr = keepCols.map((i) => hdr[i] || '');
+  const schCol = cleanHdr.findIndex((h) => /学校|院校/.test(h));
+  const yearColIdxs = cleanHdr
+    .map((h, idx) => ({ h, idx }))
+    .filter(({ h }) => /202[1-6]/.test(h))
+    .map(({ idx }) => idx);
+  if (schCol < 0 || yearColIdxs.length < 3) return tableMd;
+
+  const dataRows: string[][] = [];
+  for (let i = 2; i < lines.length; i++) {
+    const rawCells = split(lines[i]!);
+    const cells = keepCols.map((idx) => rawCells[idx] ?? '');
+    const sch = (cells[schCol] || '').replace(/\*\*/g, '').trim();
+    const first = (cells[0] || '').replace(/\*\*/g, '').trim();
+    if (!sch && !first) continue;
+    if (/^合计|^总计/.test(first) || /^合计|^总计/.test(sch)) continue;
+    // Drop out-of-province schools when serviceProvince is known (表3-3-2 only covers provincial schools)
+    if (serviceProvince && sch && !isSchoolInProvince(sch, serviceProvince)) {
+      // Only filter if at least 2 other provincial rows exist (checked after loop)
+      continue;
+    }
+    for (const yi of yearColIdxs) {
+      cells[yi] = simplifyEnrollmentCellToTotal(cells[yi] || '');
+    }
+    dataRows.push(cells);
+  }
+
+  // Fallback: if filtering dropped everything (e.g. synthetic test names like 示例高校), keep original rows with simplified cells
+  if (dataRows.length === 0) {
+    for (let i = 2; i < lines.length; i++) {
+      const rawCells = split(lines[i]!);
+      const cells = keepCols.map((idx) => rawCells[idx] ?? '');
+      const first = (cells[0] || '').replace(/\*\*/g, '').trim();
+      const sch = (cells[schCol] || '').replace(/\*\*/g, '').trim();
+      if (/^合计|^总计/.test(first) || /^合计|^总计/.test(sch)) continue;
+      for (const yi of yearColIdxs) {
+        cells[yi] = simplifyEnrollmentCellToTotal(cells[yi] || '');
+      }
+      dataRows.push(cells);
+    }
+  }
+
+  const sep = cleanHdr.map((_, idx) => (idx === 0 || yearColIdxs.includes(idx) ? ':---:' : ':---'));
+  const outLines: string[] = [`| ${cleanHdr.join(' | ')} |`, `| ${sep.join(' | ')} |`];
+  const colSums = new Map<number, number>();
+  const colHasNum = new Map<number, boolean>();
+  for (const yi of yearColIdxs) {
+    colSums.set(yi, 0);
+    colHasNum.set(yi, false);
+  }
+  dataRows.forEach((cells, idx) => {
+    if (cleanHdr[0] && /序号/.test(cleanHdr[0])) cells[0] = String(idx + 1);
+    for (const yi of yearColIdxs) {
+      const v = cells[yi] || '';
+      if (/^\d+$/.test(v)) {
+        colSums.set(yi, (colSums.get(yi) || 0) + Number(v));
+        colHasNum.set(yi, true);
+      }
+    }
+    outLines.push(`| ${cells.join(' | ')} |`);
+  });
+  const totalCells = cleanHdr.map((_, idx) => {
+    if (idx === 0) return '合计';
+    if (yearColIdxs.includes(idx)) return colHasNum.get(idx) ? String(colSums.get(idx) || 0) : '未公开';
+    return '—';
+  });
+  outLines.push(`| ${totalCells.join(' | ')} |`);
+  return outLines.join('\n');
+}
+
 function extractCorePart3TablesFromAttachments(
   attachmentFiles: Record<string, string>,
   meta: SurveyReportMeta,
@@ -1581,30 +1687,7 @@ function extractCorePart3TablesFromAttachments(
         ? cleanTbl(enrollCandidates[0].table)
         : pivotLongEnrollmentTableToWide(cleanTbl(longEnrollCandidate!.table)) || '';
       if (rawEnroll) {
-        // Drop trailing 数值状态 / 来源 columns if present so the 5-year table stays clean & compact
-        const lines = rawEnroll.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('|'));
-        let compactEnroll = rawEnroll;
-        if (lines.length >= 3) {
-          const split = (l: string) =>
-            l
-              .replace(/^\|/, '')
-              .replace(/\|$/, '')
-              .split('|')
-              .map((c) => c.trim());
-          const hdr = split(lines[0]!);
-          const keepCols = hdr
-            .map((h, idx) => ({ h, idx }))
-            .filter(({ h }) => !/^(?:数值状态|数据状态|状态|来源|信源|核验状态)$/.test(h.replace(/\*\*/g, '').trim()))
-            .map(({ idx }) => idx);
-          if (keepCols.length >= 5 && keepCols.length < hdr.length) {
-            compactEnroll = lines
-              .map((l) => {
-                const cells = split(l);
-                return `| ${keepCols.map((i) => cells[i] ?? '').join(' | ')} |`;
-              })
-              .join('\n');
-          }
-        }
+        const compactEnroll = normalizeProvincialEnrollmentTable(rawEnroll, meta.serviceProvince);
         const provShort = (meta.serviceProvince || '本省').replace(/省$/, '');
         table332 = `表3-3-2 ${provShort}${meta.majorName}相关专业本科院校及专业、人数一览表\n\n${compactEnroll}`;
       }

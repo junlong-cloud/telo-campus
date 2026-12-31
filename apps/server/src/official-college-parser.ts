@@ -1153,56 +1153,45 @@ export async function parseOfficialCollegeData(
     `| :---: | :--- | :--- | ${yearsCovered.map(() => ':---:').join(' | ')} |`
   ];
 
-  const colRegularTotals = new Map<number, number>();
-  const colSpringTotals = new Map<number, number>();
+  const colTotals = new Map<number, number>();
   const colHasAnyNumber = new Map<number, boolean>();
   for (const y of yearsCovered) {
-    colRegularTotals.set(y, 0);
-    colSpringTotals.set(y, 0);
+    colTotals.set(y, 0);
     colHasAnyNumber.set(y, false);
   }
 
   enrollmentMatrix.forEach((row, idx) => {
     const cells = yearsCovered.map((y) => {
       const c = row.years[y];
-      if (!c) return '未公开';
-      const parts: string[] = [];
+      if (!c) return '-';
+      let sum = 0;
+      let hasNum = false;
       if (c.regularPlan !== null) {
-        parts.push(String(c.regularPlan));
-        colRegularTotals.set(y, (colRegularTotals.get(y) || 0) + c.regularPlan);
-        colHasAnyNumber.set(y, true);
+        sum += c.regularPlan;
+        hasNum = true;
       }
-      if (c.specialNotes.length > 0) {
-        for (const sn of c.specialNotes) {
-          const spm = /^春考(\d+)$/.exec(sn);
-          if (spm) {
-            colSpringTotals.set(y, (colSpringTotals.get(y) || 0) + Number(spm[1]));
-            continue;
-          }
-          // Count regular summer-gaokao sub-quotas (地方专项 / 校企合作 / 中外合作) into regular total
-          const subNum = /(\d+)$/.exec(sn);
-          if (subNum) {
-            colRegularTotals.set(y, (colRegularTotals.get(y) || 0) + Number(subNum[1]));
-            colHasAnyNumber.set(y, true);
-          }
+      for (const sn of c.specialNotes) {
+        const nm = /(\d+)$/.exec(sn);
+        if (nm) {
+          sum += Number(nm[1]);
+          hasNum = true;
         }
-        parts.push(c.specialNotes.join('；'));
       }
-      return parts.length > 0 ? parts.join(' + ') : c.appeared ? '已招生(原表未列计划数)' : '未公开';
+      if (hasNum) {
+        colTotals.set(y, (colTotals.get(y) || 0) + sum);
+        colHasAnyNumber.set(y, true);
+        return String(sum);
+      }
+      return c.appeared ? '未公开' : '-';
     });
     mdLines.push(`| ${idx + 1} | ${row.schoolName} | ${row.majorName} | ${cells.join(' | ')} |`);
   });
 
-  const totalCells = yearsCovered.map((y) => {
-    if (!colHasAnyNumber.get(y)) return '未公开';
-    const reg = colRegularTotals.get(y) || 0;
-    const spr = colSpringTotals.get(y) || 0;
-    return spr > 0 ? `${reg}（另春考${spr}）` : `${reg}`;
-  });
-  mdLines.push(`| 合计 | 已解析官方原表分项合计 | — | ${totalCells.join(' | ')} |`);
+  const totalCells = yearsCovered.map((y) => (colHasAnyNumber.get(y) ? String(colTotals.get(y) || 0) : '未公开'));
+  mdLines.push(`| 合计 | — | — | ${totalCells.join(' | ')} |`);
   mdLines.push(
     '',
-    '> 口径说明：上述数值全部由程序从省教育招生考试院官方 `.xls/.xlsx` 原表直接解析生成，**不估算、不推补、不将外校数据甩给本校招生就业处**；若某年份官方原表未列计划数列（如 2026 年投档表仅列选考科目与位次）或未公开早期年份表，老师可将《普通高校招生填报志愿指南》/历年招生计划 Excel 直接上传项目目录后重跑本工具一键补全。',
+    `> 口径说明：本表仅统计${province}内本科院校（不列外省院校招生数），每个单元格为该校在${province}普通类常规批（含地方专项、校企合作）与春季高考本科批公开招生计划合计数，全部由省教育招生考试院官方 \`.xls/.xlsx\` 原表直接解析生成，**不估算、不推补、不将外校数据甩给本校招生就业处**；表内「-」表示当年投档表无该校该专业记录，「未公开」表示当年官方投档表未列计划数列（可上传《志愿指南》或历年计划 Excel 至项目目录一键补齐）。`,
     '',
     `## 三、权威分层次院校全集（供表3-3-1 与 附件 4 直接引用）`,
     '',

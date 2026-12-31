@@ -131,8 +131,13 @@ test('parseOfficialCollegeData aggregates local multi-year + single-year sheets 
   assert.equal(out.provincialOrdinaryBachelors.length, 3);
   assert.ok(out.discoveredVocationalBachelors.some((x) => x.schoolName === '河北科技工程职业技术大学' && !x.inTargetProvince));
   assert.ok(out.discoveredVocationalBachelors.some((x) => x.schoolName === '山东科技职业大学' && x.inTargetProvince));
-  assert.ok(out.markdownReport.includes('| 德州学院 | 服装设计与工程 | 未公开 | 未公开 | 40 |'));
-  assert.ok(out.markdownReport.includes('春考25'));
+  assert.ok(out.markdownReport.includes('| 德州学院 | 服装设计与工程 | - | - | 40 | - | - |'));
+  assert.ok(out.markdownReport.includes('| 山东工艺美术学院 | 服装设计与工程 | - | - | 30 | 25 | - |'));
+  assert.ok(out.markdownReport.includes('| 合计 | — | — | 未公开 | 未公开 | 70 | 68 | 未公开 |'));
+  assert.ok(!out.markdownReport.includes('+ 地方专项') && !out.markdownReport.includes('+ 校企') && !out.markdownReport.includes('春考25'));
+  // 表3-3-2 section must strictly exclude out-of-province schools (河北科技工程职业技术大学 only in Section 三.2, not 表3-3-2)
+  const table332Block = out.markdownReport.split('## 二、')[1]?.split('## 三、')[0] || '';
+  assert.ok(!table332Block.includes('河北科技工程职业技术大学'), '表3-3-2 must only include provincial schools');
   assert.ok(!out.markdownReport.includes('【待学校补充：招生就业处】'));
 });
 
