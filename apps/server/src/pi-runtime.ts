@@ -2194,8 +2194,11 @@ export class PiRuntimeManager {
             argObj.mode === 'refill_survey'
               ? `回填一手问卷并刷新 ${String(argObj.outputMdFileName || argObj.reportFileName || '调研报告')}`
               : argObj.mode === 'render_charts'
-                ? `一键绘制调研图表 ${String(argObj.chartsSpecFileName || 'survey_charts_spec.json')}`
-                : `确定性拼装调研报告与 14 附件 ${String(argObj.exportDocxFileName || argObj.outputMdFileName || '')}`,
+                ? `绘制调研数据统计图`
+                : argObj.mode === 'audit'
+                  ? `自动核验调研报告体例与口径`
+                  : `整编调研报告正文与 14 份附件`,
+          read_tool_spill: '查阅完整调研资料详情',
           create_pptx_deck: `制作 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           parse_official_college_data: `解析官方院校备案库与招考表格（${String(argObj.province || '')}·${String(argObj.majorName || '')}）`,
           read_pptx_deck: `读取 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,

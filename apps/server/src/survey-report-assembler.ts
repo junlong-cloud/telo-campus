@@ -496,6 +496,12 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
     .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(表\s*\d+(?:[-—]\d+){2})/g, '$1')
     .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(?:表\s*\d+[-—]\d+|第\s*[\d.一二三四五六七八九十]+\s*节)/g, '本报告相关对照表')
+    .replace(/表\s*A[12]\s*[-—–]\s*(?:\d+|x|X)/g, '表1-1')
+    .replace(/表\s*B2\s*[-—–]\s*(?:\d+|x|X)/g, '表3-2-1')
+    .replace(/表\s*C2\s*[-—–]\s*(?:\d+|x|X)/g, '表8-1')
+    .replace(/表\s*A8\s*[-—–]\s*(?:\d+|x|X)/g, '表8-1')
+    .replace(/表\s*A(\d{1,2})\s*[-—–]\s*(\d+)/g, '表$1-$2')
+    .replace(/表\s*[ABC][1-3]\s*[-—–]\s*(?:\d+|x|X)/g, '相关附件明细表')
     .replace(/待联网采集公开人培/g, '【待补充：相关院校公开培养方案原件】')
     .replace(/隔离域/g, '校本专业档案')
     .replace(/概念实例/g, '专业条目')
@@ -1123,7 +1129,7 @@ function buildStandardAppendix10(meta: SurveyReportMeta): string {
     '5. **贵校本专业现行人才培养方案总学分与总学时**：总学分 ____ 学分；总学时 ____ 学时（每学分折合 ____ 学时）',
     '6. **贵校现行方案 6 类课程理论与实践学时分布填报表**（请按实填写，用于同类院校课程结构对比）：',
     '',
-    '表A10-1 同类院校现行专业课程类别及学时分配填报表',
+    '表10-1 同类院校现行专业课程类别及学时分配填报表',
     '',
     '| 学时类别 | 公共必修课 | 公共选修课 | 专业基础课 | 专业核心课 | 专业拓展/选修课 | 集中实践环节 |',
     '| :--- | :-: | :-: | :-: | :-: | :-: | :-: |',
@@ -1251,7 +1257,7 @@ function buildStandardAppendix14(meta: SurveyReportMeta): string {
     '',
     '### 一、实地调研与专家论证现场照片归档区（待学校实地走访后替换占位框）',
     '',
-    `表A14-1 ${meta.majorName}专业实地调研与专家论证现场照片归档清单`,
+    `表14-1 ${meta.majorName}专业实地调研与专家论证现场照片归档清单`,
     '',
     '| 照片编号 | 归档类别 | 建议拍摄/归档场景说明 | 拍摄时间与地点 | 照片归档状态 |',
     '| :-: | :--- | :--- | :--- | :--- |',
@@ -1262,7 +1268,7 @@ function buildStandardAppendix14(meta: SurveyReportMeta): string {
     '',
     '### 二、校本待补充数据分部门采集台账',
     '',
-    '表A14-2 校本待补充数据分部门采集责任台账',
+    '表14-2 校本待补充数据分部门采集责任台账',
     '',
     '| 序号 | 缺口编号 | 涉及章节/附件 | 校内待补数据口径 | 责任部门 | 建议采集路径与交付件 |',
     '| :-: | :-: | :--- | :--- | :--- | :--- |',
@@ -1882,6 +1888,40 @@ function spliceCoreTableIntoMainBody(
   return mainMd;
 }
 
+function normalizeAppendixTableNumbers(sectionMd: string, appendixNum: number): string {
+  const lines = sectionMd.replace(/\r\n/g, '\n').split('\n');
+  let seq = 0;
+  const codeMap = new Map<string, string>();
+  const captionRe = /^(\s*(?:#{2,4}\s+)?(?:\*\*)?(?:(?:[一二三四五六七八九十]+|\d+(?:\.\d+)?)[、.．\s]\s*)?)(表\s*([ABC]\d+|A\d+|\d+)\s*[-—–]\s*(\d+|x|X))(?=\s|　|[：:]|$|\*\*)/;
+
+  const rewritten = lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('|')) return line;
+    const m = captionRe.exec(line);
+    if (!m) return line;
+    const afterMatch = line.slice(m.index + m[0].length).trim();
+    // Skip table notes like "表 B1-1 注：..." so they don't advance seq; they'll be remapped in pass 2
+    if (/^(?:表?注|说明)\s*[：:①1]/.test(afterMatch)) return line;
+    seq += 1;
+    const newLabel = `表${appendixNum}-${seq}`;
+    const rawKey = `${m[3]!.toUpperCase()}-${m[4]!.toUpperCase()}`;
+    if (!codeMap.has(rawKey)) codeMap.set(rawKey, newLabel);
+    return `${m[1]}${newLabel}${line.slice(m.index + m[0].length)}`;
+  });
+
+  let out = rewritten.join('\n');
+  // Pass 2: rewrite inline back-references inside the same appendix (e.g., "表 B1-1 注：" -> "表2-1 注：")
+  for (const [rawKey, newLabel] of codeMap.entries()) {
+    const [prefix, idxPart] = rawKey.split('-');
+    const escPrefix = prefix!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escIdx = idxPart!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`表\\s*${escPrefix}\\s*[-—–]\\s*${escIdx}(?![\\d-])`, 'gi'), newLabel);
+  }
+  // Pass 3: catch any remaining unmapped batch-code table references inside this appendix
+  out = out.replace(/表\s*(?:[ABC][1-3]|A(?:[1-9]|1[0-4]))\s*[-—–]\s*(?:\d+|x|X)(?![\d-])/gi, `表${appendixNum}-1`);
+  return out;
+}
+
 export function assembleSurveyReport(input: AssembleSurveyReportInput): AssembleSurveyReportResult {
   const stripBackticks = input.options?.stripBackticks !== false;
   const appendStandardQuestionnaires = input.options?.appendStandardQuestionnaires !== false;
@@ -1957,6 +1997,7 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
       : appBodyNoDefs;
     if (sanitizeForPublication) {
       cleanedSection = stripInternalDraftSubsections(cleanedSection);
+      cleanedSection = normalizeAppendixTableNumbers(cleanedSection, num);
       cleanedSection = sanitizeOfficialProse(cleanedSection, input.meta);
       // Normalize top appendix heading: remove internal batch codes like "· B1" and collapse duplicate "## 附件 N" wrappers
       const lines = cleanedSection.split('\n');
@@ -2284,7 +2325,7 @@ export function embedFieldPhotosIntoAppendix14(
         const cat = inferFieldPhotoCategory(p, idx);
         const cap = (p.caption || path.parse(p.fileName).name).trim();
         const loc = p.shotDateLocation ? `（${p.shotDateLocation.trim()}）` : '';
-        return [`![图 A14-${idx + 1} ${cat}——${cap}${loc}](${p.fileName.trim()})`, ''];
+        return [`![图14-${idx + 1} ${cat}——${cap}${loc}](${p.fileName.trim()})`, ''];
       })
     ].join('\n');
     return { markdown: `${normalized.trimEnd()}\n${galleryLines}`, embeddedCount: photos.length, replacedGapCount: 0 };
@@ -2331,7 +2372,7 @@ export function embedFieldPhotosIntoAppendix14(
       const cat = inferFieldPhotoCategory(p, idx);
       const cap = (p.caption || path.parse(p.fileName).name).trim();
       const loc = p.shotDateLocation ? `（${p.shotDateLocation.trim()}）` : '';
-      return [`![图 A14-${idx + 1} ${cat}——${cap}${loc}](${p.fileName.trim()})`, ''];
+      return [`![图14-${idx + 1} ${cat}——${cap}${loc}](${p.fileName.trim()})`, ''];
     }),
     galleryMarkerEnd
   ].join('\n');
@@ -3215,7 +3256,7 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   const pendingNetCount = (normalized.match(/【待联网[^】]{0,140}】/g) || []).length;
   const internalCodeLeaks = (
     normalized.match(
-      /〔S(?:-[A-Za-z0-9-]+|\d+)〕|【[ABC][1-3]-\d{1,3}】|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+|见第[一二三四五六七八九十\d]+章\s*W\d+|\|\s*S\d{1,3}(?:\s*[、,，]\s*S\d{1,3})*(?:\s*（[^）|]{1,12}）)?\s*\|$/gm
+      /〔S(?:-[A-Za-z0-9-]+|\d+)〕|【[ABC][1-3]-\d{1,3}】|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+|表\s*(?:[ABC][1-3]|A(?:[1-9]|1[0-4]))\s*[-—–]\s*(?:\d+|x|X)(?![\d-])|见第[一二三四五六七八九十\d]+章\s*W\d+|\|\s*S\d{1,3}(?:\s*[、,，]\s*S\d{1,3})*(?:\s*（[^）|]{1,12}）)?\s*\|$/gm
     ) || []
   ).length;
   rows.push({

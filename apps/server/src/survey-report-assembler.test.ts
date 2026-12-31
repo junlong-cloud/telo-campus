@@ -234,7 +234,7 @@ test('V7 assembleSurveyReport: deterministically splices 14 appendices, compiles
   assert.equal(result.stats.footnotesCompiled, 3);
   assert.ok(result.stats.strongModelOutputSavedPct >= 50, `expected >=50% strong model output saved, got ${result.stats.strongModelOutputSavedPct}%`);
   assert.ok(result.assembledMarkdown.includes('代表性核心课程对比'), 'Appendix 8 must auto-include representative core courses comparison row');
-  assert.ok(result.assembledMarkdown.includes('表A10-1 同类院校现行专业课程类别及学时分配填报表'), 'Appendix 10 must include 6-category theory/practice hours table');
+  assert.ok(result.assembledMarkdown.includes('表10-1 同类院校现行专业课程类别及学时分配填报表'), 'Appendix 10 must include 6-category theory/practice hours table');
   assert.ok(
     result.assembledMarkdown.includes('第一次岗位变迁') && result.assembledMarkdown.includes('第二次岗位变迁'),
     'Appendix 11 must separate 3-stage career progression questions'
@@ -1503,4 +1503,26 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   const leakAudit = auditSurveyReportMachineGate(`# 第一部分\n${leakDraft}\n`);
   assert.ok(leakAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('本体库/本体系统词')), 'Layer-1 must flag 本体知识库');
   assert.ok(leakAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('内部核验/批次词')), 'Layer-1 must flag 项目已审定/本轮未取得/待核');
+
+  // 10. Appendix batch-code table number auto-renumbering (表 A2-1 -> 表1-1, 表 B1-1 -> 表2-1, 表 C2-1 -> 表8-1, 表A10-1 -> 表10-1, 表A14-1/2 -> 表14-1/2)
+  const batchCodeAssembled = assembleSurveyReport({
+    mainBodyMd: lazyMain,
+    attachmentFiles: {
+      '附件A2_政策依据.md': '## 附件 1：国家与区域产教政策清单\n\n**表 A2-1 国家层面主要政策依据**\n\n| 序号 | 政策文件 | 网址 |\n| :-: | :--- | :--- |\n| 1 | 关键要素改革意见 | https://www.moe.gov.cn/ |\n\n表 A2-1 注：以上为公开政策。',
+      '附件B1_产业需求.md': '## 二、权威行业组织\n\n**表 B1-1 权威行业组织明细**\n\n| 序号 | 组织全称 | 级别 |\n| :-: | :--- | :-: |\n| 1 | 中国机械工业联合会 | 全国 |\n\n表 B1-1 注：公开核查。',
+      '附件C2_三维层次.md': '## 附件 8：三类教育层次三维定位区分总表\n\n**表 C2-1 三类教育层次三维定位区分总表**\n\n| 序号 | 区分维度 | 高职专科 | 职业本科 | 应用型本科 |\n| :-: | :--- | :--- | :--- | :--- |\n| 1 | 培养目标 | 规范执行 | 复杂工程问题解决 | 机理研发 |\n\n表 C2-1 注：对照表。'
+    },
+    meta: { majorCode: '280402', majorName: '服装工程技术', serviceProvince: '山东省', serviceCity: '潍坊市', organization: '山东科技职业大学' },
+    options: { sanitizeForPublication: true, appendStandardQuestionnaires: true }
+  });
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('**表1-1 国家层面主要政策依据**'), 'Appendix 1 must rewrite 表 A2-1 -> 表1-1');
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('表1-1 注：以上为公开政策'), 'Appendix 1 inline ref 表 A2-1 注 must rewrite -> 表1-1 注');
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('表2-1 权威行业组织明细'), 'Appendix 2 must rewrite 表 B1-1 -> 表2-1');
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('**表8-1 三类教育层次三维定位区分总表**'), 'Appendix 8 must rewrite 表 C2-1 -> 表8-1');
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('表10-1 同类院校现行专业课程类别及学时分配填报表'), 'Appendix 10 must use 表10-1');
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('表14-1 服装工程技术专业实地调研与专家论证现场照片归档清单'), 'Appendix 14 must use 表14-1');
+  assert.ok(batchCodeAssembled.assembledMarkdown.includes('表14-2 校本待补充数据分部门采集责任台账'), 'Appendix 14 must use 表14-2');
+  assert.ok(!/表\s*(?:A2-1|B1-1|C2-1|A10-1|A14-1|A14-2)/.test(batchCodeAssembled.assembledMarkdown), 'no batch-code table numbers may remain after assembly');
+  const batchTableLeakGate = auditSurveyReportMachineGate('# 第一部分\n测试\n\n## 附件 2：行业组织\n\n**表 B1-1 行业组织明细**\n');
+  assert.ok(batchTableLeakGate.rows.some((r) => r.severity === 'fatal' && r.detail.includes('内部码=')), 'Layer-1 must catch leaked 表 B1-1');
 });
