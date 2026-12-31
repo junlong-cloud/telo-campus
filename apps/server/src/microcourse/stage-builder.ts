@@ -1,4 +1,4 @@
-import type { SubtitleCue } from './audio-and-qa.js';
+import type { ShotEffectiveDuration, SubtitleCue } from './audio-and-qa.js';
 import {
   BASE_MOTION_BLOCKS,
   resolveShotBlockId,
@@ -9,7 +9,7 @@ import {
   type ResolvedShotMedia
 } from './types.js';
 
-export const STAGE_RENDER_VERSION = 'v2.0.1';
+export const STAGE_RENDER_VERSION = 'v4.0.1';
 
 function escHtml(raw: string): string {
   return String(raw || '')
@@ -25,6 +25,8 @@ export interface StageShotPayload {
   startSec: number;
   endSec: number;
   durationSec: number;
+  plannedDurationSec: number;
+  voiceDurationSec: number;
   stage: string;
   visualParadigm: string;
   boardStyle: BoardStyle;
@@ -76,21 +78,33 @@ function inferBoardStyle(shot: MicrocourseShot): BoardStyle {
   return 'whiteboard';
 }
 
+export interface CustomSceneScriptEntry {
+  file: string;
+  code: string;
+}
+
 export function buildMicrocourseStageHtml(opts: {
   storyboard: MicrocourseStoryboard;
   shots: MicrocourseShot[];
   mediaMap: Record<string, ResolvedShotMedia>;
   subtitlesByShot: Record<string, SubtitleCue[]>;
+  effectiveDurations?: Record<string, ShotEffectiveDuration>;
+  customSceneScripts?: Record<string, CustomSceneScriptEntry>;
   width?: number;
   height?: number;
 }): string {
   const { storyboard, shots, mediaMap, subtitlesByShot } = opts;
+  const effectiveDurations = opts.effectiveDurations || {};
+  const customSceneScripts = opts.customSceneScripts || {};
   const width = opts.width || 1920;
   const height = opts.height || 1080;
 
   let cursor = 0;
   const shotPayloads: StageShotPayload[] = shots.map((shot, idx) => {
-    const dur = Math.max(1, Number(shot.durationSec) || 6);
+    const plannedDur = Math.max(1, Number(shot.durationSec) || 6);
+    const eff = effectiveDurations[shot.shotId];
+    const dur = eff ? eff.effectiveSec : plannedDur;
+    const voiceDur = eff ? eff.voiceSec : 0;
     const blockId = resolveShotBlockId(shot);
     const media = mediaMap[shot.shotId];
     const startSec = Number(cursor.toFixed(3));
@@ -102,6 +116,8 @@ export function buildMicrocourseStageHtml(opts: {
       startSec,
       endSec,
       durationSec: dur,
+      plannedDurationSec: plannedDur,
+      voiceDurationSec: voiceDur,
       stage: shot.stage || '知识讲解',
       visualParadigm: shot.visualParadigm || 'V1',
       boardStyle: inferBoardStyle(shot),
@@ -385,6 +401,98 @@ export function buildMicrocourseStageHtml(opts: {
     text-align: center;
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
   }
+
+  /* 全屏无边框电影模式（彻底拆除 PPT 顶栏、标题栏与黑药丸字幕，注入 video-direction 大D克制视觉规范） */
+  #root.cinema-fullbleed {
+    background: radial-gradient(ellipse at 36% 14%, #18212c 0%, #0b0e13 58%, #07090d 100%);
+    color: #F4F2ED;
+  }
+  #root.cinema-fullbleed #topChrome,
+  #root.cinema-fullbleed #headlineBar {
+    display: none;
+  }
+  #root.cinema-fullbleed #topProgressTrack {
+    top: auto;
+    bottom: 0;
+    height: 2px;
+    background: rgba(255, 255, 255, 0.06);
+    z-index: 50;
+  }
+  #root.cinema-fullbleed #topProgressFill {
+    background: rgba(255, 146, 108, 0.82);
+  }
+  #root.cinema-fullbleed #stageHost {
+    left: 0;
+    top: 0;
+    width: ${width}px;
+    height: ${height}px;
+  }
+  #root.cinema-fullbleed #subtitleBand {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 142px;
+    padding-bottom: 26px;
+    align-items: flex-end;
+    background: linear-gradient(to top, rgba(6, 8, 12, 0.86) 0%, rgba(6, 8, 12, 0.36) 56%, rgba(6, 8, 12, 0) 100%);
+  }
+  #root.cinema-fullbleed.cinema-sub-light #subtitleBand {
+    background: linear-gradient(to top, rgba(244, 241, 234, 0.92) 0%, rgba(244, 241, 234, 0.44) 56%, rgba(244, 241, 234, 0) 100%);
+  }
+  #root.cinema-fullbleed #subtitlePill {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0 140px;
+    max-width: 1760px;
+    font-size: 30px;
+    font-weight: 500;
+    letter-spacing: 0.055em;
+    color: #F4F2ED;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.92), 0 0 24px rgba(0, 0, 0, 0.65);
+  }
+  #root.cinema-fullbleed.cinema-sub-light #subtitlePill {
+    color: #161A20;
+    text-shadow: 0 1px 10px rgba(244, 241, 234, 0.95);
+  }
+  .c-serif {
+    font-family: "Noto Serif SC", "Songti SC", "STSong", SimSun, serif;
+  }
+  .c-mono {
+    font-family: "SFMono-Regular", "JetBrains Mono", Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .c-odo {
+    display: inline-flex;
+    align-items: flex-end;
+    font-family: "SFMono-Regular", "JetBrains Mono", Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .c-odo-win {
+    display: inline-block;
+    height: 1.12em;
+    overflow: hidden;
+    position: relative;
+  }
+  .c-odo-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    will-change: transform;
+  }
+  .c-odo-col span {
+    display: block;
+    height: 1.12em;
+    line-height: 1.12em;
+  }
+  .c-odo-static {
+    display: inline-block;
+    line-height: 1.12em;
+  }
+  #cinemaGrain {
+    display: none;
+  }
 </style>
 </head>
 <body>
@@ -402,6 +510,7 @@ export function buildMicrocourseStageHtml(opts: {
     <div id="headlineText" data-audit="box"></div>
   </div>
   <div id="stageHost"></div>
+  <div id="cinemaGrain"></div>
   <div id="subtitleBand">
     <div id="subtitlePill" data-audit="box"></div>
   </div>
@@ -501,63 +610,50 @@ function applyTheme(shot) {
 }
 
 /**
- * 纯代码精密工程线图（严禁绘制任何卡通人物、火柴棍或假人脸）：
- * 仅用于无教师实拍/关生图开关时的规范工程兜底，含坐标网格、基准轴、结构轮廓与动态脉冲锚点。
+ * 无定制场景文件时的极简网格底板（已彻底移除通用五边形假图）：
+ * 生产出片应通过 scenes/<shotId>.js 按知识点绘制专属机理/电路/仪表/实拍标注画面。
  */
 function renderPureCodeSchematicSvg(shot, localSec, activeBeat, accentColor, isDark) {
   const strokeMain = isDark ? '#7DD3FC' : '#1E3A8A';
-  const strokeGrid = isDark ? 'rgba(148,163,184,0.14)' : 'rgba(148,163,184,0.28)';
+  const strokeGrid = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(148,163,184,0.22)';
   const textCol = isDark ? '#CBD5E1' : '#334155';
   const bgFill = isDark ? '#0B1324' : '#F8FAFC';
-  const pulse = 0.5 + 0.5 * Math.sin(localSec * 4.2);
   const progress = clamp(localSec / Math.max(1, shot.durationSec), 0, 1);
-  const scanX = 76 + progress * 648;
+  const scanX = 64 + progress * 672;
   const beats = shot.visualBeats.slice(0, 4);
-  const anchorPts = [
-    { x: 185, y: 195 },
-    { x: 355, y: 155 },
-    { x: 455, y: 248 },
-    { x: 285, y: 318 }
-  ];
 
   let gridLines = '';
-  for (let x = 80; x <= 720; x += 40) {
-    gridLines += '<line x1="' + x + '" y1="44" x2="' + x + '" y2="416" stroke="' + strokeGrid + '" stroke-width="1" />';
+  for (let x = 64; x <= 736; x += 48) {
+    gridLines += '<line x1="' + x + '" y1="40" x2="' + x + '" y2="420" stroke="' + strokeGrid + '" stroke-width="1" />';
   }
-  for (let y = 44; y <= 416; y += 40) {
-    gridLines += '<line x1="80" y1="' + y + '" x2="720" y2="' + y + '" stroke="' + strokeGrid + '" stroke-width="1" />';
+  for (let y = 40; y <= 420; y += 48) {
+    gridLines += '<line x1="64" y1="' + y + '" x2="736" y2="' + y + '" stroke="' + strokeGrid + '" stroke-width="1" />';
   }
 
-  let nodesHtml = '';
+  const focusLabel = shot.focusRegion ? ('定位区：' + shot.focusRegion.slice(0, 24)) : ('结构草图底板 · ' + shot.shotId);
+  let stepNodes = '';
   beats.forEach((b, i) => {
-    const pt = anchorPts[i % anchorPts.length];
+    const cx = 140 + i * 175;
     const isAct = i === activeBeat;
-    const isPast = i < activeBeat;
-    const col = isAct ? '#DC2626' : isPast ? '#16A34A' : accentColor;
-    const r = isAct ? 13 + pulse * 4 : 9;
-    const op = i > activeBeat ? 0.25 : 1;
-    nodesHtml +=
-      '<g opacity="' + op + '">' +
-      '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="' + (r + 8) + '" fill="' + col + '" opacity="0.16" />' +
-      '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="' + r.toFixed(1) + '" fill="' + col + '" stroke="#FFFFFF" stroke-width="2.5" />' +
-      '<text x="' + pt.x + '" y="' + (pt.y + 5) + '" text-anchor="middle" font-size="13" font-weight="800" fill="#FFFFFF">' + (i + 1) + '</text>' +
-      '<rect x="' + (pt.x + 18) + '" y="' + (pt.y - 17) + '" width="150" height="32" rx="8" fill="' + (isDark ? 'rgba(15,23,42,0.92)' : '#FFFFFF') + '" stroke="' + col + '" stroke-width="1.5" />' +
-      '<text x="' + (pt.x + 28) + '" y="' + (pt.y + 4) + '" font-size="13" font-weight="700" fill="' + textCol + '">' + esc((b.triggerWord || ('要点 ' + (i + 1))).slice(0, 9)) + '</text>' +
+    const col = isAct ? accentColor : i < activeBeat ? '#16A34A' : '#64748B';
+    stepNodes +=
+      '<g opacity="' + (i > activeBeat ? '0.32' : '1') + '">' +
+      '<circle cx="' + cx + '" cy="230" r="' + (isAct ? 22 : 16) + '" fill="' + col + '" />' +
+      '<text x="' + cx + '" y="236" text-anchor="middle" font-size="15" font-weight="800" fill="#FFFFFF">0' + (i + 1) + '</text>' +
+      '<text x="' + cx + '" y="278" text-anchor="middle" font-size="14" font-weight="700" fill="' + textCol + '">' + esc((b.triggerWord || ('要点 ' + (i + 1))).slice(0, 8)) + '</text>' +
       '</g>';
+    if (i < beats.length - 1) {
+      stepNodes += '<line x1="' + (cx + 26) + '" y1="230" x2="' + (cx + 149) + '" y2="230" stroke="' + col + '" stroke-width="2.5" stroke-dasharray="6 5" opacity="0.55" />';
+    }
   });
 
-  const focusLabel = shot.focusRegion ? ('定位区：' + shot.focusRegion.slice(0, 20)) : ('工程示意 · ' + shot.blockId);
   return (
     '<svg viewBox="0 0 800 460" width="100%" height="100%" style="background:' + bgFill + ';">' +
     gridLines +
-    '<rect x="76" y="44" width="648" height="372" rx="12" fill="none" stroke="' + strokeMain + '" stroke-width="2" stroke-dasharray="8 6" opacity="0.55" />' +
-    '<path d="M160 350 L160 120 L370 100 L610 155 L610 350 Z" fill="' + (isDark ? 'rgba(56,189,248,0.08)' : 'rgba(37,83,232,0.06)') + '" stroke="' + strokeMain + '" stroke-width="3" />' +
-    '<line x1="160" y1="230" x2="610" y2="230" stroke="' + accentColor + '" stroke-width="2" stroke-dasharray="6 5" />' +
-    '<line x1="385" y1="100" x2="385" y2="350" stroke="' + accentColor + '" stroke-width="1.8" stroke-dasharray="5 5" opacity="0.7" />' +
-    '<line x1="' + scanX.toFixed(1) + '" y1="44" x2="' + scanX.toFixed(1) + '" y2="416" stroke="' + (isDark ? '#38BDF8' : '#2553E8') + '" stroke-width="2" opacity="0.45" />' +
-    nodesHtml +
-    '<text x="92" y="74" font-size="15" font-weight="800" fill="' + strokeMain + '">' + esc(focusLabel) + '</text>' +
-    '<text x="92" y="402" font-size="12" font-weight="600" fill="' + textCol + '" opacity="0.78">工程坐标基准线图 · 实时结构示意</text>' +
+    '<line x1="' + scanX.toFixed(1) + '" y1="40" x2="' + scanX.toFixed(1) + '" y2="420" stroke="' + strokeMain + '" stroke-width="1.5" opacity="0.32" />' +
+    stepNodes +
+    '<text x="72" y="72" font-size="15" font-weight="800" fill="' + strokeMain + '">' + esc(focusLabel) + '</text>' +
+    '<text x="72" y="404" font-size="12" font-weight="600" fill="' + textCol + '" opacity="0.72">建议为本镜编写 scenes/' + esc(shot.shotId) + '.js 定制专属知识点动画画面</text>' +
     '</svg>'
   );
 }
@@ -908,13 +1004,13 @@ function renderBlock(shot, localSec, activeBeat, isDark) {
         renderVisualMediaOrSchematic(shot, localSec, activeBeat, isDark, '') +
         '<div style="margin-top:14px;padding:14px 18px;border-radius:16px;background:' + (isDark ? 'rgba(30,41,59,0.72)' : '#F8FAFC') + ';border:1px solid ' + (isDark ? 'rgba(148,163,184,0.22)' : '#E2E8F0') + ';">' +
         '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">' +
-        '<span style="font-size:15px;font-weight:700;">主控调节变量演进</span>' +
-        '<span style="font-size:24px;font-weight:900;color:' + DATA.colors.primary + ';font-variant-numeric:tabular-nums;">+' + paramDisplay + ' 档位</span></div>' +
+        '<span style="font-size:15px;font-weight:700;">主控参数演进</span>' +
+        '<span style="font-size:24px;font-weight:900;color:' + DATA.colors.primary + ';font-variant-numeric:tabular-nums;">' + Math.round(p * 100) + '%</span></div>' +
         '<div style="height:10px;border-radius:999px;background:rgba(148,163,184,0.28);position:relative;">' +
         '<div style="height:100%;width:' + (p * 100).toFixed(1) + '%;background:' + DATA.colors.primary + ';border-radius:999px;"></div></div>' +
         '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:12px;text-align:center;">' +
         '<div style="padding:8px;border-radius:10px;background:rgba(22,163,74,0.10);"><div style="font-size:12px;" class="muted">效能达标</div><div style="font-size:22px;font-weight:900;color:#16A34A;">' + Math.round(cur.sA) + '%</div></div>' +
-        '<div style="padding:8px;border-radius:10px;background:rgba(37,83,232,0.10);"><div style="font-size:12px;" class="muted">稳态合体</div><div style="font-size:22px;font-weight:900;color:' + DATA.colors.primary + ';">' + Math.round(cur.sB) + '%</div></div>' +
+        '<div style="padding:8px;border-radius:10px;background:rgba(37,83,232,0.10);"><div style="font-size:12px;" class="muted">稳态约束</div><div style="font-size:22px;font-weight:900;color:' + DATA.colors.primary + ';">' + Math.round(cur.sB) + '%</div></div>' +
         '<div style="padding:8px;border-radius:10px;background:' + (inZone ? 'rgba(22,163,74,0.15)' : 'rgba(217,119,6,0.14)') + ';"><div style="font-size:12px;" class="muted">状态判定</div><div style="font-size:18px;font-weight:900;color:' + (inZone ? '#16A34A' : '#D97706') + ';">' + (inZone ? '✓ 平衡带' : '调优中') + '</div></div>' +
         '</div></div>' +
         '</div>' +
@@ -1294,6 +1390,159 @@ function renderBlock(shot, localSec, activeBeat, isDark) {
   }
 }
 
+window.__SHOT_SCENES__ = Object.create(null);
+
+function solveCubicBezier(p1x, p1y, p2x, p2y, x) {
+  const cx = clamp(x, 0, 1);
+  if (cx <= 0) return 0;
+  if (cx >= 1) return 1;
+  const sampleX = (u) => ((3 * p1x - 3 * p2x + 1) * u + (3 * p2x - 6 * p1x)) * u * u + 3 * p1x * u;
+  const sampleDX = (u) => (3 * (3 * p1x - 3 * p2x + 1) * u + 2 * (3 * p2x - 6 * p1x)) * u + 3 * p1x;
+  const sampleY = (u) => ((3 * p1y - 3 * p2y + 1) * u + (3 * p2y - 6 * p1y)) * u * u + 3 * p1y * u;
+  let u = cx;
+  for (let i = 0; i < 6; i++) {
+    const err = sampleX(u) - cx;
+    if (Math.abs(err) < 1e-5) break;
+    const dx = sampleDX(u);
+    if (Math.abs(dx) < 1e-6) break;
+    u = clamp(u - err / dx, 0, 1);
+  }
+  return clamp(sampleY(u), 0, 1);
+}
+
+const SCENE_MATH = {
+  clamp,
+  lerp: (a, b, t) => a + (b - a) * clamp(t, 0, 1),
+  easeOut: easeOutCubic,
+  easeInOut,
+  /** video-direction 大D经典慢起慢停：cubic-bezier(0.45, 0, 0.55, 1) */
+  easeD: (t) => solveCubicBezier(0.45, 0, 0.55, 1, t),
+  /** 干脆利落机械落位曲线 */
+  easeExpoOut: (t) => {
+    const x = clamp(t, 0, 1);
+    return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
+  },
+  bezier: solveCubicBezier,
+  spring: (t) => {
+    const x = clamp(t, 0, 1);
+    if (x === 0 || x === 1) return x;
+    return 1 - Math.pow(2, -9 * x) * Math.cos(x * Math.PI * 2.2);
+  },
+  seg: (t, startSec, endSec) => clamp((t - startSec) / Math.max(0.001, endSec - startSec), 0, 1),
+  dash: (len, p) => Number((len * (1 - clamp(p, 0, 1))).toFixed(1)),
+  counter: (from, to, p, decimals = 0) => (from + (to - from) * clamp(p, 0, 1)).toFixed(decimals),
+  /** 数值求导：返回某确定性函数 fn(t) 在时刻 t 的瞬时速率（用于驱动 180° 快门动态模糊） */
+  deriv: (fn, t, dt = 0.015) => (fn(t + dt) - fn(t - dt)) / (2 * dt),
+  /** 按 180° 快门角度换算沿运动方向的模糊半径（像素）：静止时严格为 0 保持锐利 */
+  blurStd: (velPxPerSec, shutterDeg = 180, fps = 30, maxStd = 22) => {
+    const streak = Math.abs(velPxPerSec) * (shutterDeg / 360) / fps;
+    if (streak < 1.2) return 0;
+    return Number(clamp(streak * 0.36, 0, maxStd).toFixed(2));
+  },
+  /** 生成沿运动方向的 SVG 非对称高斯动态模糊滤镜定义 */
+  blurFilterDef: (id, vxPxPerSec, vyPxPerSec, shutterDeg = 180, maxStd = 20) => {
+    const bx = SCENE_MATH.blurStd(vxPxPerSec, shutterDeg, 30, maxStd);
+    const by = SCENE_MATH.blurStd(vyPxPerSec, shutterDeg, 30, maxStd);
+    if (bx <= 0.05 && by <= 0.05) return '';
+    return '<filter id="' + esc(id) + '" x="-15%" y="-15%" width="130%" height="130%"><feGaussianBlur in="SourceGraphic" stdDeviation="' + bx + ' ' + by + '" /></filter>';
+  },
+  /**
+   * video-direction 加油机式机械数字轮（等宽不抖、低位进位才带动高位、隐藏无效前导零、小数点与单位钉死基线）
+   */
+  odometer: (value, opts) => {
+    const o = opts || {};
+    const decimals = Math.max(0, Number(o.decimals) || 0);
+    const minIntDigits = Math.max(1, Number(o.minIntDigits) || 1);
+    const hideLeadingZeros = o.hideLeadingZeros !== false;
+    const fontSize = Number(o.fontSize) || 96;
+    const unitSize = Number(o.unitSize) || Math.round(fontSize * 0.50);
+    const color = o.color || '#F4F2ED';
+    const unitColor = o.unitColor || '#8E99A6';
+    const unit = o.unit || '';
+    const prefix = o.prefix || '';
+    const velocity = Math.abs(Number(o.velocity) || 0);
+    const glow = o.glow ? ('text-shadow:0 0 26px ' + o.glow + ';') : '';
+
+    const scale = Math.pow(10, decimals);
+    const safeVal = Math.max(0, Number(value) || 0);
+    const scaled = safeVal * scale;
+    const intFloor = Math.floor(scaled);
+    const frac = scaled - intFloor; // [0, 1)
+
+    const naturalIntDigits = Math.max(1, String(Math.floor(safeVal)).length);
+    const shownIntDigits = hideLeadingZeros ? naturalIntDigits : Math.max(minIntDigits, naturalIntDigits);
+    const totalDigits = shownIntDigits + decimals;
+
+    const digitEls = [];
+    for (let place = totalDigits - 1; place >= 0; place--) {
+      if (decimals > 0 && place === decimals - 1) {
+        digitEls.push('<span class="c-odo-static">.</span>');
+      }
+      const p10 = Math.pow(10, place);
+      const digitVal = Math.floor(intFloor / p10) % 10;
+      const lowerRemainder = (scaled % p10) / p10; // [0, 1)
+      // 仅在运动中（velocity > 0.25）展示真实机械进位平滑滚动；停稳时立刻干脆锁定精确整数位，绝不半截露字
+      let roll = 0;
+      if (velocity > 0.25) {
+        if (place === 0) {
+          roll = frac;
+        } else if (lowerRemainder > 0.82) {
+          roll = solveCubicBezier(0.45, 0, 0.55, 1, (lowerRemainder - 0.82) / 0.18);
+        }
+      }
+      const pos = digitVal + roll;
+      const yEm = (-pos * 1.12).toFixed(4);
+      digitEls.push(
+        '<span class="c-odo-win">' +
+        '<span class="c-odo-col" style="transform:translateY(' + yEm + 'em);">' +
+        '<span>0</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span><span>0</span>' +
+        '</span></span>'
+      );
+    }
+    const unitPadBottom = Math.round(fontSize * 0.10);
+    return (
+      '<span class="c-odo" style="font-size:' + fontSize + 'px;font-weight:600;color:' + color + ';' + glow + '">' +
+      (prefix ? '<span class="c-odo-static" style="margin-right:0.08em;">' + esc(prefix) + '</span>' : '') +
+      digitEls.join('') +
+      (unit ? '<span class="c-odo-static" style="font-size:' + unitSize + 'px;font-weight:500;color:' + unitColor + ';margin-left:0.20em;padding-bottom:' + unitPadBottom + 'px;line-height:1;">' + esc(unit) + '</span>' : '') +
+      '</span>'
+    );
+  },
+  /** 单一真源曲线采样器：曲线路径与跟踪圆点永远由同一数学函数计算，保证 0px 脱轨 */
+  sampleCurve: (fn, xMin, xMax, px0, px1, py0, py1, yMin, yMax, steps = 60) => {
+    const mapX = (xv) => px0 + ((clamp(xv, xMin, xMax) - xMin) / Math.max(1e-6, xMax - xMin)) * (px1 - px0);
+    const mapY = (yv) => py1 - ((clamp(yv, yMin, yMax) - yMin) / Math.max(1e-6, yMax - yMin)) * (py1 - py0);
+    const parts = [];
+    for (let i = 0; i <= steps; i++) {
+      const xv = xMin + (i / steps) * (xMax - xMin);
+      const yv = fn(xv);
+      parts.push((i === 0 ? 'M' : 'L') + mapX(xv).toFixed(1) + ',' + mapY(yv).toFixed(1));
+    }
+    return {
+      d: parts.join(' '),
+      mapX,
+      mapY,
+      pointAt: (xv) => {
+        const yv = fn(xv);
+        return { x: Number(mapX(xv).toFixed(1)), y: Number(mapY(yv).toFixed(1)), val: yv };
+      }
+    };
+  }
+};
+
+function applyThemeOverride(themeName) {
+  if (!themeName) return;
+  const map = {
+    light: 'theme-light',
+    dark: 'theme-dark is-dark',
+    chalkboard: 'theme-chalkboard is-dark',
+    whiteboard: 'theme-whiteboard',
+    sketchnote: 'theme-sketchnote',
+    blueprint: 'theme-blueprint is-dark'
+  };
+  if (map[themeName]) rootEl.className = map[themeName];
+}
+
 window.__renderAt = function(globalSec) {
   const t = clamp(Number(globalSec) || 0, 0, Math.max(0.001, DATA.totalDurationSec - 0.001));
   let shot = DATA.shots[DATA.shots.length - 1];
@@ -1303,8 +1552,17 @@ window.__renderAt = function(globalSec) {
       break;
     }
   }
-  const localSec = clamp(t - shot.startSec, 0, shot.durationSec);
-  const activeBeat = getActiveBeatIndex(shot, localSec);
+  const realLocalSec = clamp(t - shot.startSec, 0, shot.durationSec);
+  // 先音后画时间映射：真实成片按 voiceDur + 0.42s 呼吸收紧，场景编排时间轴按进度等比映射到 plannedDurationSec，
+  // 保证口播收尾的同时所有画面动作精准定格，既无截断也无尾部死静！
+  const p = clamp(realLocalSec / Math.max(0.001, shot.durationSec), 0, 1);
+  const voiceFinishRatio = shot.voiceDurationSec > 0
+    ? clamp((shot.voiceDurationSec + 0.14) / Math.max(0.001, shot.durationSec), 0.75, 0.99)
+    : 1;
+  // 让编排动作在口播尾音落定处走到 100%，最后 ~0.4s 呼吸期保持完美定格
+  const choreoP = clamp(p / voiceFinishRatio, 0, 1);
+  const mappedT = choreoP * (shot.plannedDurationSec || shot.durationSec);
+  const activeBeat = getActiveBeatIndex(shot, mappedT);
   const dark = isDarkTheme(shot);
   applyTheme(shot);
 
@@ -1314,25 +1572,70 @@ window.__renderAt = function(globalSec) {
   headlineEl.textContent = shot.screenText;
   headlineEl.style.fontSize = shot.screenText.length > 26 ? '30px' : '36px';
 
+  const customFn = window.__SHOT_SCENES__ && typeof window.__SHOT_SCENES__[shot.shotId] === 'function'
+    ? window.__SHOT_SCENES__[shot.shotId]
+    : null;
+
   navPillsEl.innerHTML =
     DATA.stageNames
       .map((st) => '<div class="nav-pill' + (st === shot.stage ? ' active' : '') + '">' + esc(st) + '</div>')
       .join('') +
-    '<div class="shot-tag">' + esc(shot.shotId) + ' · ' + esc(shot.blockId) + '</div>';
+    '<div class="shot-tag">' + esc(shot.shotId) + (customFn ? ' · 定制场景' : (' · ' + esc(shot.blockId))) + '</div>';
 
-  stageHostEl.innerHTML = renderBlock(shot, localSec, activeBeat, dark);
+  if (customFn) {
+    const ctx = {
+      t: mappedT,
+      dur: shot.plannedDurationSec || shot.durationSec,
+      p: choreoP,
+      realT: realLocalSec,
+      realDur: shot.durationSec,
+      voiceDur: shot.voiceDurationSec || 0,
+      plannedDur: shot.plannedDurationSec || shot.durationSec,
+      globalT: t,
+      globalP: clamp(t / Math.max(0.1, DATA.totalDurationSec), 0, 1),
+      width: 1792,
+      height: 734,
+      fullWidth: DATA.width,
+      fullHeight: DATA.height,
+      shot,
+      activeBeat,
+      isDark: dark,
+      colors: DATA.colors,
+      media: {
+        url: shot.mediaUrl || '',
+        layer: shot.mediaLayer,
+        isRealImage: Boolean(shot.mediaUrl && (shot.mediaLayer === 'L1_teacher_original' || shot.mediaLayer === 'L2_seedream_generated'))
+      },
+      math: SCENE_MATH,
+      esc
+    };
+    const out = customFn(ctx);
+    if (out && typeof out === 'object' && typeof out.html === 'string') {
+      if (out.theme) applyThemeOverride(out.theme);
+      if (out.fullBleed) {
+        rootEl.classList.add('cinema-fullbleed');
+        if (out.subtitleTheme === 'light') rootEl.classList.add('cinema-sub-light');
+      }
+      if (out.headline) headlineEl.textContent = out.headline;
+      stageHostEl.innerHTML = out.html;
+    } else {
+      stageHostEl.innerHTML = String(out || '');
+    }
+  } else {
+    stageHostEl.innerHTML = renderBlock(shot, mappedT, activeBeat, dark);
+  }
 
-  // 底部字幕安全带更新
+  // 底部字幕安全带更新（严格锚定真实音频时间 realLocalSec）
   const cues = shot.subtitles || [];
   let subText = '';
   for (let i = 0; i < cues.length; i++) {
-    if (localSec >= cues[i].start && localSec <= cues[i].end) {
+    if (realLocalSec >= cues[i].start && realLocalSec <= cues[i].end) {
       subText = cues[i].text;
       break;
     }
   }
   if (!subText && cues.length > 0) {
-    subText = localSec < cues[0].start ? cues[0].text : cues[cues.length - 1].text;
+    subText = realLocalSec < cues[0].start ? cues[0].text : cues[cues.length - 1].text;
   }
   if (subText) {
     subtitlePillEl.style.display = 'inline-block';
@@ -1344,7 +1647,7 @@ window.__renderAt = function(globalSec) {
   return {
     shotId: shot.shotId,
     blockId: shot.blockId,
-    localSec: Number(localSec.toFixed(3)),
+    localSec: Number(realLocalSec.toFixed(3)),
     activeBeat
   };
 };
@@ -1396,6 +1699,14 @@ window.__auditBoxes = function() {
   return issues;
 };
 
+</script>
+${Object.entries(customSceneScripts)
+  .map(
+    ([shotId, entry]) =>
+      `<script data-custom-scene="${escHtml(shotId)}">\n// scene: ${entry.file.replace(/<\/script/gi, '<\\/script')}\n${entry.code.replace(/<\/script/gi, '<\\/script')}\n</script>`
+  )
+  .join('\n')}
+<script>
 window.__renderAt(0);
 window.__MICROCOURSE_READY__ = true;
 </script>

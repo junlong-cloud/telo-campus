@@ -10,7 +10,11 @@ import { runRoleValidatorScript } from '../catalog.js';
 import { auditRenderedMp4Pixels, buildMicrocourseAudioMix, probeRenderedMp4 } from './audio-and-qa.js';
 import { buildInteractiveCompanionHtml } from './interactive-companion.js';
 import { resolveMicrocourseShotMedia } from './media-adapter.js';
-import { buildMicrocourseStageHtml, STAGE_RENDER_VERSION } from './stage-builder.js';
+import {
+  buildMicrocourseStageHtml,
+  STAGE_RENDER_VERSION,
+  type CustomSceneScriptEntry
+} from './stage-builder.js';
 import {
   resolveShotBlockId,
   type DomOverlapIssue,
@@ -364,12 +368,13 @@ async function renderShotSegmentWithFfmpeg(opts: {
   cdp: CdpSession;
   shot: MicrocourseShot;
   shotStartSec: number;
+  effectiveDurationSec: number;
   fps: number;
   segPath: string;
   keyframePath: string;
 }): Promise<void> {
-  const { cdp, shot, shotStartSec, fps, segPath, keyframePath } = opts;
-  const totalFrames = Math.max(1, Math.round(shot.durationSec * fps));
+  const { cdp, shot, shotStartSec, effectiveDurationSec, fps, segPath, keyframePath } = opts;
+  const totalFrames = Math.max(1, Math.round(effectiveDurationSec * fps));
   const peakFrameIdx = Math.min(totalFrames - 1, Math.max(0, Math.floor(totalFrames * 0.62)));
 
   fs.mkdirSync(path.dirname(segPath), { recursive: true });
@@ -606,7 +611,69 @@ export async function renderMicrocourse(opts: MicrocourseRenderOptions): Promise
   fs.mkdirSync(segmentsDir, { recursive: true });
   fs.mkdirSync(keyframesDir, { recursive: true });
 
-  // ② 解析三层素材（L1 原图优先 -> L2 Seedream -> L3 Seedance -> 纯代码线图优雅降级）
+  // ②-A 自动发现按知识点定制的专属镜头场景文件（scenes/<shotId>.js），支持强制门禁防退化为死模板
+  const customSceneScripts: Record<string, CustomSceneScriptEntry> = {};
+  const missingCustomShots: string[] = [];
+  const realProjectRoot = fs.realpathSync(opts.projectDir);
+  for (const shot of activeShots) {
+    const candidates = [
+      shot.sceneFile ? path.resolve(opts.projectDir, shot.sceneFile) : '',
+      path.join(opts.projectDir, 'scenes', `${shot.shotId}.js`),
+      path.join(opts.projectDir, 'microcourse_scenes', `${shot.shotId}.js`)
+    ].filter(Boolean);
+    let foundPath: string | null = null;
+    for (const c of candidates) {
+      if (!fs.existsSync(c)) continue;
+      try {
+        const real = fs.realpathSync(c);
+        if (real === realProjectRoot || real.startsWith(realProjectRoot + path.sep)) {
+          foundPath = real;
+          break;
+        }
+      } catch {
+        // ignore invalid symlink
+      }
+    }
+    if (foundPath) {
+      customSceneScripts[shot.shotId] = {
+        file: path.relative(realProjectRoot, foundPath).replace(/\\/g, '/'),
+        code: fs.readFileSync(foundPath, 'utf8')
+      };
+    } else {
+      missingCustomShots.push(shot.shotId);
+    }
+  }
+
+  if (opts.requireCustomScenes && missingCustomShots.length > 0) {
+    return {
+      ok: false,
+      error: `已开启「按知识点定制主视觉」门禁：以下镜头缺少专属场景代码文件，禁止降级为通用卡片模板渲染：${missingCustomShots
+        .map((id) => `scenes/${id}.js`)
+        .join('、')}。请先按《08-高质量知识动画场景编写规范与外行秒懂铁律.md》为每镜编写专属动态场景后再渲染。`,
+      mode: storyboard.courseMeta.mode,
+      courseName: storyboard.courseMeta.courseName,
+      topic: storyboard.courseMeta.topic,
+      storyboardGate: {
+        passed: true,
+        passedGates: parsedGate.passedGates || 8,
+        totalGates: parsedGate.totalGates || 8,
+        reworkShotIds: []
+      },
+      realisticBoostEnabled: boostFlag,
+      mediaResolution: [],
+      renderedShots: [],
+      outputs: { qaSheetFileNames: [] },
+      qa: { domOverlapIssues: [], consoleErrors: [] },
+      warnings
+    };
+  }
+  if (missingCustomShots.length > 0) {
+    warnings.push(
+      `镜头 ${missingCustomShots.join('、')} 未提供 scenes/<shotId>.js 定制场景，本次仅使用草稿兜底布局；正式成品建议按知识点定制专属动态画面。`
+    );
+  }
+
+  // ②-B 解析三层素材（L1 原图优先 -> L2 Seedream -> L3 Seedance -> 纯代码线图优雅降级）
   const mediaRes = await resolveMicrocourseShotMedia({
     projectDir: opts.projectDir,
     shots: activeShots,
@@ -632,12 +699,14 @@ export async function renderMicrocourse(opts: MicrocourseRenderOptions): Promise
   });
   warnings.push(...audioRes.warnings);
 
-  // ④ 构建 20 积木确定性舞台 HTML 并起本地静态服务
+  // ④ 构建确定性舞台 HTML（先音后画对齐时长 + 自动注入 scenes/<shotId>.js 按知识点定制场景）并起本地静态服务
   const stageHtml = buildMicrocourseStageHtml({
     storyboard,
     shots: activeShots,
     mediaMap,
     subtitlesByShot: audioRes.subtitlesByShot,
+    effectiveDurations: audioRes.shotEffectiveDurations,
+    customSceneScripts,
     width,
     height
   });
@@ -670,14 +739,21 @@ export async function renderMicrocourse(opts: MicrocourseRenderOptions): Promise
     let shotCursor = 0;
     const shotTimings = activeShots.map((s) => {
       const start = shotCursor;
-      shotCursor += Math.max(1, Number(s.durationSec) || 6);
-      return { shot: s, startSec: start };
+      const eff = audioRes.shotEffectiveDurations[s.shotId];
+      const dur = eff ? eff.effectiveSec : Math.max(1, Number(s.durationSec) || 6);
+      shotCursor += dur;
+      return {
+        shot: s,
+        startSec: start,
+        effectiveDurationSec: dur,
+        plannedDurationSec: eff ? eff.plannedSec : dur,
+        voiceDurationSec: eff ? eff.voiceSec : 0
+      };
     });
 
-    for (const { shot, startSec } of shotTimings) {
-      const dur = Math.max(1, Number(shot.durationSec) || 6);
+    for (const { shot, startSec, effectiveDurationSec } of shotTimings) {
       for (const ratio of [0.25, 0.60, 0.88]) {
-        const atLocal = Number((dur * ratio).toFixed(2));
+        const atLocal = Number((effectiveDurationSec * ratio).toFixed(2));
         await cdp.evaluate(`window.__renderAt(${(startSec + atLocal).toFixed(4)})`);
         const issues = await cdp.evaluate<Array<{ kind: 'OUT_OF_BOUNDS' | 'OVERLAP'; detail: string }>>(
           'window.__auditBoxes()'
@@ -695,14 +771,18 @@ export async function renderMicrocourse(opts: MicrocourseRenderOptions): Promise
 
     // ⑥ 逐镜分段缓存渲染（支持单镜返工零重复渲染）
     const segmentFiles: string[] = [];
-    for (const { shot, startSec } of shotTimings) {
+    for (const { shot, startSec, effectiveDurationSec, plannedDurationSec, voiceDurationSec } of shotTimings) {
       const blockId = resolveShotBlockId(shot);
+      const customEntry = customSceneScripts[shot.shotId];
       const hashPayload = JSON.stringify({
         v: STAGE_RENDER_VERSION,
         width,
         height,
         fps,
+        effectiveDurationSec,
+        voiceDurationSec,
         shot,
+        customSceneCode: customEntry?.code || null,
         media: mediaMap[shot.shotId],
         subtitles: audioRes.subtitlesByShot[shot.shotId]
       });
@@ -719,6 +799,7 @@ export async function renderMicrocourse(opts: MicrocourseRenderOptions): Promise
           cdp,
           shot,
           shotStartSec: startSec,
+          effectiveDurationSec,
           fps,
           segPath,
           keyframePath: kfPath
@@ -731,7 +812,11 @@ export async function renderMicrocourse(opts: MicrocourseRenderOptions): Promise
         shotId: shot.shotId,
         blockId,
         recipeId: shot.motionRecipe?.recipeId,
-        durationSec: Math.max(1, Number(shot.durationSec) || 6),
+        sceneSource: customEntry ? 'custom_scene' : 'fallback_block',
+        sceneFile: customEntry?.file,
+        plannedDurationSec,
+        voiceDurationSec,
+        durationSec: effectiveDurationSec,
         segmentFile: `.microcourse-cache/segments/${segFileName}`,
         cacheHit
       });

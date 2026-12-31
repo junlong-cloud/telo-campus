@@ -18,8 +18,8 @@
   3. `口诀与变式`：**12%–25%**（1–2 镜）——浓缩成一句话防错口诀 + 1 道变式巩固提醒。
 
 ### 3. 口播语速与单镜时长校准法则
-- 中文职教微课舒适讲解语速：**200–240 汉字/分钟**（约 **3.3–4.0 字/秒**）；
-- 考虑镜头切换停顿、3D 演示留白和重点强调停顿，允许单镜有效语速落于 **2.2–4.8 字/秒**（即 `durationSec` 须与口播长度匹配，防止嘴没说完画面切走或说完死等）；
+- 真实中文教师配音（`edge-tts` 自然偏轻快语速）约为 **4.0–4.5 字/秒**；底座已采用「先音后画」主时钟，会自动裁剪静音并将镜头锁死为 `真实语长 + 0.42s 呼吸留白`，规划 `durationSec` 时按 **4.0–4.5 字/秒** 预估最贴合成片；
+- 考虑镜头切换停顿、3D 演示留白和重点强调停顿，允许单镜有效语速落于 **2.2–4.8 字/秒**；
 - 推荐单镜时长：**8–26 秒**；若某镜演示复杂原理达到 18–26 秒，内部必须拆出 **3–5 个 `visualBeats`**，保证任意相邻视觉变化间隔 **≤ 6 秒**。
 
 ---
@@ -39,13 +39,13 @@
     "mode": "full_microcourse | quick_explainer",
     "sourceLessonRef": "老课来源说明（如教师教案/旧PPT文件名，新建填自建）",
     "targetDurationSec": 360,
-    "visualTheme": "clean-editorial-engineering",
+    "visualTheme": "cinema-fullbleed-dark",
     "semanticColors": {
-      "primary": "#2553E8",
-      "alert": "#DC2626",
-      "safe": "#16A34A",
-      "amber": "#D97706",
-      "surface": "#F8F7F4"
+      "primary": "#FF926C",
+      "alert": "#FF5252",
+      "safe": "#34D399",
+      "amber": "#F59E0B",
+      "surface": "#0B0E13"
     },
     "teacherAssetsRequired": [
       {
@@ -84,10 +84,11 @@
         "usage": "full_annotated | split_left_reference | magnifier_inset"
       },
       "motionRecipe": {
-        "component": "具体渲染组件名（对应 Remocn / Three / Lemo 模板）",
+        "recipeId": "RC-009",
+        "component": "具体积木组件名（对应 07 索引）",
         "enter": "动效词典枚举值",
         "transitionOut": "转场词典枚举值",
-        "cameraOrLayout": "明确的镜头/版式描述（如 16:9 左65%图纸+右35%参数尺）"
+        "cameraOrLayout": "电影无界镜头语言（如 1920×1080 全屏暗夜画布零卡片；满屏实景缓推至破口，1.5px 细引线伸入右上暗空；或多工位一镜到底横向长廊+180°拖影；或三座无边框数字碑亮度轮换+全宽光谱游标尺。严禁写圆角白卡片/纵向多卡列表）"
       },
       "visualBeats": [
         {

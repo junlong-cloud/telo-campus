@@ -17,7 +17,11 @@ const SAMPLE_RATE = 48000;
 /**
  * 智能中文语义断句，确保不把专业词或英文数字硬劈成两半，也不会留 1-2 字孤儿字幕。
  */
-export function splitChineseSubtitles(narration: string, durationSec: number): SubtitleCue[] {
+export function splitChineseSubtitles(
+  narration: string,
+  durationSec: number,
+  voiceWindow?: { startSec: number; endSec: number }
+): SubtitleCue[] {
   const clean = String(narration || '')
     .replace(/\r?\n+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -84,18 +88,22 @@ export function splitChineseSubtitles(narration: string, durationSec: number): S
 
   if (finalChunks.length === 0) return [];
 
-  const padStart = Math.min(0.12, durationSec * 0.04);
-  const padEnd = Math.min(0.16, durationSec * 0.05);
-  const usable = Math.max(0.4, durationSec - padStart - padEnd);
+  const padStart = voiceWindow ? Math.max(0, voiceWindow.startSec) : Math.min(0.12, durationSec * 0.04);
+  const voiceEnd = voiceWindow
+    ? Math.min(durationSec - 0.04, Math.max(padStart + 0.4, voiceWindow.endSec))
+    : Math.max(padStart + 0.4, durationSec - Math.min(0.16, durationSec * 0.05));
+  const usable = Math.max(0.4, voiceEnd - padStart);
   const totalWeight = finalChunks.reduce((acc, s) => acc + Math.max(4, s.length), 0);
 
   let cursor = padStart;
   return finalChunks.map((text, idx) => {
     const w = Math.max(4, text.length) / totalWeight;
-    const segDur = idx === finalChunks.length - 1 ? Math.max(0.25, durationSec - padEnd - cursor) : usable * w;
+    const isLast = idx === finalChunks.length - 1;
+    const segDur = isLast ? Math.max(0.25, voiceEnd - cursor) : usable * w;
     const cue: SubtitleCue = {
       start: Number(cursor.toFixed(3)),
-      end: Number(Math.min(durationSec - 0.04, cursor + segDur).toFixed(3)),
+      // 末条字幕在 0.4s 句尾呼吸留白内保持稳定不闪烁，其余条严格按口播进度切换
+      end: Number((isLast ? Math.max(cursor + segDur, durationSec - 0.06) : Math.min(voiceEnd, cursor + segDur)).toFixed(3)),
       text
     };
     cursor += segDur;
@@ -167,25 +175,46 @@ function writeStereoPcm16Wav(outPath: string, left: Float32Array, right: Float32
 function generateFoleySfx(type: string, sampleRate = SAMPLE_RATE): Float32Array {
   const kind = String(type || 'soft_tick').toLowerCase();
   const dur =
-    kind.includes('chime') || kind.includes('confirm')
-      ? 0.28
-      : kind.includes('whoosh') || kind.includes('slide')
-        ? 0.20
-        : kind.includes('alert') || kind.includes('buzzer')
-          ? 0.18
-          : kind.includes('pop')
-            ? 0.10
-            : 0.065;
+    kind.includes('arc') || kind.includes('spark')
+      ? 0.24
+      : kind.includes('chime') || kind.includes('confirm')
+        ? 0.30
+        : kind.includes('whoosh') || kind.includes('slide')
+          ? 0.24
+          : kind.includes('alert') || kind.includes('buzzer')
+            ? 0.22
+            : kind.includes('pop')
+              ? 0.10
+              : 0.065;
   const n = Math.floor(dur * sampleRate);
   const out = new Float32Array(n);
+
+  if (kind.includes('arc') || kind.includes('spark')) {
+    let seed = 90210;
+    let prev = 0;
+    for (let i = 0; i < n; i += 1) {
+      const t = i / sampleRate;
+      const burst = Math.sin(Math.PI * (i / n)) * (0.65 + 0.35 * Math.sin(2 * Math.PI * 52 * t));
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const white = (seed / 0xffffffff) * 2 - 1;
+      const hp = white - prev * 0.82;
+      prev = white;
+      const crackle = Math.abs(white) > 0.78 ? hp * 1.4 : hp * 0.45;
+      const hum = Math.sin(2 * Math.PI * 100 * t) * 0.22;
+      out[i] = (crackle * 0.75 + hum) * burst * Math.exp(-t * 6.5) * 0.24;
+    }
+    return out;
+  }
 
   if (kind.includes('chime') || kind.includes('confirm')) {
     for (let i = 0; i < n; i += 1) {
       const t = i / sampleRate;
-      const env = Math.min(1, t / 0.012) * Math.exp(-t * 11);
-      const s1 = Math.sin(2 * Math.PI * 523.25 * t);
-      const s2 = t > 0.045 ? Math.sin(2 * Math.PI * 783.99 * (t - 0.045)) : 0;
-      out[i] = (s1 * 0.55 + s2 * 0.45) * env * 0.22;
+      const env = Math.min(1, t / 0.008) * Math.exp(-t * 10.5);
+      // 柔和电影级大九度机械确认音（无廉价手机铃声感）
+      const s1 = Math.sin(2 * Math.PI * 440.0 * t);
+      const s2 = t > 0.05 ? Math.sin(2 * Math.PI * 659.25 * (t - 0.05)) : 0;
+      const click = Math.exp(-t * 140) * Math.sin(2 * Math.PI * 1800 * t) * 0.25;
+      out[i] = (s1 * 0.48 + s2 * 0.46 + click) * env * 0.19;
     }
     return out;
   }
@@ -193,8 +222,12 @@ function generateFoleySfx(type: string, sampleRate = SAMPLE_RATE): Float32Array 
   if (kind.includes('alert') || kind.includes('buzzer')) {
     for (let i = 0; i < n; i += 1) {
       const t = i / sampleRate;
-      const env = Math.min(1, t / 0.01) * Math.exp(-t * 14);
-      out[i] = (Math.sin(2 * Math.PI * 330 * t) * 0.6 + Math.sin(2 * Math.PI * 415 * t) * 0.4) * env * 0.18;
+      const env = Math.min(1, t / 0.006) * Math.exp(-t * 11);
+      // 低沉克制警示脉冲 + 继电器微咔哒（拒绝尖锐刺耳蜂鸣）
+      const sub = Math.sin(2 * Math.PI * 146.83 * t) * 0.65;
+      const overtone = Math.sin(2 * Math.PI * 220.0 * t) * 0.35;
+      const relay = Math.exp(-t * 120) * Math.sin(2 * Math.PI * 1350 * t) * 0.4;
+      out[i] = (sub + overtone + relay) * env * 0.20;
     }
     return out;
   }
@@ -205,12 +238,12 @@ function generateFoleySfx(type: string, sampleRate = SAMPLE_RATE): Float32Array 
     for (let i = 0; i < n; i += 1) {
       const t = i / sampleRate;
       const p = i / n;
-      const env = Math.sin(Math.PI * p) * Math.exp(-t * 5);
+      const env = Math.sin(Math.PI * p) * Math.exp(-t * 3.8);
       seed = (seed * 1664525 + 1013904223) >>> 0;
       const noise = (seed / 0xffffffff) * 2 - 1;
-      lp = lp * 0.88 + noise * 0.12;
-      const body = Math.sin(2 * Math.PI * (140 + 180 * p) * t) * 0.35;
-      out[i] = (lp * 0.65 + body) * env * 0.20;
+      lp = lp * 0.91 + noise * 0.09;
+      const body = Math.sin(2 * Math.PI * (95 + 115 * p) * t) * 0.42;
+      out[i] = (lp * 0.58 + body) * env * 0.22;
     }
     return out;
   }
@@ -219,20 +252,43 @@ function generateFoleySfx(type: string, sampleRate = SAMPLE_RATE): Float32Array 
     for (let i = 0; i < n; i += 1) {
       const t = i / sampleRate;
       const p = i / n;
-      const env = Math.min(1, t / 0.008) * Math.exp(-t * 28);
-      const freq = 420 + 360 * p;
-      out[i] = Math.sin(2 * Math.PI * freq * t) * env * 0.22;
+      const env = Math.min(1, t / 0.005) * Math.exp(-t * 32);
+      const freq = 320 + 280 * p;
+      out[i] = Math.sin(2 * Math.PI * freq * t) * env * 0.19;
     }
     return out;
   }
 
-  // soft_tick / marker_glide default
+  // soft_tick / marker_glide default：清脆克制精密刻度滴答
   for (let i = 0; i < n; i += 1) {
     const t = i / sampleRate;
-    const env = Math.min(1, t / 0.004) * Math.exp(-t * 48);
-    out[i] = Math.sin(2 * Math.PI * 980 * t) * env * 0.16;
+    const env = Math.min(1, t / 0.0025) * Math.exp(-t * 58);
+    out[i] = (Math.sin(2 * Math.PI * 1120 * t) * 0.6 + Math.sin(2 * Math.PI * 2240 * t) * 0.4) * env * 0.15;
   }
   return out;
+}
+
+function trimSilencePcm(
+  pcm: Float32Array,
+  threshold = 0.006,
+  padSamples = Math.round(0.04 * SAMPLE_RATE)
+): Float32Array {
+  let first = 0;
+  while (first < pcm.length && Math.abs(pcm[first]) < threshold) first += 1;
+  let last = pcm.length - 1;
+  while (last > first && Math.abs(pcm[last]) < threshold) last -= 1;
+  if (first >= last) return pcm;
+  const s = Math.max(0, first - padSamples);
+  const e = Math.min(pcm.length, last + padSamples);
+  return pcm.subarray(s, e);
+}
+
+export interface ShotEffectiveDuration {
+  plannedSec: number;
+  voiceSec: number;
+  leadInSec: number;
+  effectiveSec: number;
+  audioDriven: boolean;
 }
 
 async function synthesizeShotVoicePcm(opts: {
@@ -240,17 +296,25 @@ async function synthesizeShotVoicePcm(opts: {
   voice: string;
   cacheDir: string;
   skipAudioTts?: boolean;
-}): Promise<{ pcm: Float32Array; usedTts: boolean; warning?: string }> {
+}): Promise<{ pcm: Float32Array; timing: ShotEffectiveDuration; usedTts: boolean; warning?: string }> {
   const { shot, voice, cacheDir, skipAudioTts } = opts;
-  const targetSamples = Math.max(1, Math.round(shot.durationSec * SAMPLE_RATE));
+  const plannedSec = Math.max(1, Number(shot.durationSec) || 6);
+  const fallbackSamples = Math.max(1, Math.round(plannedSec * SAMPLE_RATE));
+  const fallbackTiming: ShotEffectiveDuration = {
+    plannedSec,
+    voiceSec: 0,
+    leadInSec: 0.12,
+    effectiveSec: plannedSec,
+    audioDriven: false
+  };
 
   if (skipAudioTts) {
-    return { pcm: new Float32Array(targetSamples), usedTts: false };
+    return { pcm: new Float32Array(fallbackSamples), timing: fallbackTiming, usedTts: false };
   }
 
   const cleanText = normalizeTtsText(shot.narration);
   if (!cleanText) {
-    return { pcm: new Float32Array(targetSamples), usedTts: false };
+    return { pcm: new Float32Array(fallbackSamples), timing: fallbackTiming, usedTts: false };
   }
 
   fs.mkdirSync(cacheDir, { recursive: true });
@@ -277,7 +341,8 @@ async function synthesizeShotVoicePcm(opts: {
     }
     if (!ttsOk) {
       return {
-        pcm: new Float32Array(targetSamples),
+        pcm: new Float32Array(fallbackSamples),
+        timing: fallbackTiming,
         usedTts: false,
         warning: `镜头 ${shot.shotId} 语音合成不可用（已用静音垫轨确保离线可渲染）：${lastErr.slice(0, 100)}`
       };
@@ -291,55 +356,39 @@ async function synthesizeShotVoicePcm(opts: {
       );
     } catch (err) {
       return {
-        pcm: new Float32Array(targetSamples),
+        pcm: new Float32Array(fallbackSamples),
+        timing: fallbackTiming,
         usedTts: false,
         warning: `镜头 ${shot.shotId} 语音转码失败：${err instanceof Error ? err.message.slice(0, 90) : String(err)}`
       };
     }
   }
 
-  let rawPcm = readPcm16MonoWavToFloat32(wavPath);
-  const rawDur = rawPcm.length / SAMPLE_RATE;
-  const maxVoiceDur = Math.max(0.5, shot.durationSec - 0.18);
-
-  // 如果语速略长于镜头时长，使用 ffmpeg atempo 轻微提速（上限 1.28×）对齐镜头
-  if (rawDur > maxVoiceDur && rawDur > 0.2) {
-    const ratio = Math.min(1.28, Math.max(1.02, rawDur / maxVoiceDur));
-    const fittedWav = path.join(cacheDir, `${shot.shotId}_vo_fit.wav`);
-    try {
-      await execFileAsync(
-        'ffmpeg',
-        [
-          '-y',
-          '-v',
-          'error',
-          '-i',
-          wavPath,
-          '-filter:a',
-          `atempo=${ratio.toFixed(3)}`,
-          '-ac',
-          '1',
-          '-ar',
-          String(SAMPLE_RATE),
-          '-c:a',
-          'pcm_s16le',
-          fittedWav
-        ],
-        { timeout: 20000, windowsHide: true }
-      );
-      rawPcm = readPcm16MonoWavToFloat32(fittedWav);
-    } catch {
-      // keep rawPcm truncated safely below
-    }
-  }
+  // 先音后画：裁剪 MP3 首尾无效死静，精确测量真实口播时长作为镜头唯一主时钟
+  const rawPcm = trimSilencePcm(readPcm16MonoWavToFloat32(wavPath));
+  const voiceSec = Number((rawPcm.length / SAMPLE_RATE).toFixed(3));
+  const leadInSec = 0.14;
+  const tailBreathSec = 0.42;
+  const effectiveSec = Number(Math.max(2.0, leadInSec + voiceSec + tailBreathSec).toFixed(2));
+  const targetSamples = Math.max(1, Math.round(effectiveSec * SAMPLE_RATE));
 
   const out = new Float32Array(targetSamples);
-  const startOffset = Math.min(Math.round(0.08 * SAMPLE_RATE), Math.max(0, targetSamples - rawPcm.length));
+  const startOffset = Math.min(Math.round(leadInSec * SAMPLE_RATE), Math.max(0, targetSamples - rawPcm.length));
   const copyLen = Math.min(rawPcm.length, targetSamples - startOffset);
   for (let i = 0; i < copyLen; i += 1) {
     out[startOffset + i] = rawPcm[i] * 0.92;
   }
-  return { pcm: out, usedTts: true };
+  return {
+    pcm: out,
+    timing: {
+      plannedSec,
+      voiceSec,
+      leadInSec,
+      effectiveSec,
+      audioDriven: true
+    },
+    usedTts: true
+  };
 }
 
 export interface AudioMixResult {
@@ -347,14 +396,16 @@ export interface AudioMixResult {
   masterWavPath: string;
   dryWavPath: string;
   subtitlesByShot: Record<string, SubtitleCue[]>;
+  shotEffectiveDurations: Record<string, ShotEffectiveDuration>;
   ttsSynthesizedCount: number;
   warnings: string[];
 }
 
 /**
- * 合成整片音轨并强制双轨落盘：
- * 1) master_mix.wav（配音 + 关键动作 Foley 音效 + 自动闪避暖调环境 BGM）
- * 2) dry_vo_sfx_no_bgm.wav（纯净无配乐干轨，满足学校后期替换背景乐或真人配音需求）
+ * 先音后画合成整片音轨并强制双轨落盘：
+ * 1) 每镜自动以真实口播时长 + 0.42s 呼吸留白锁死成片时长（根治口播已停、画面硬撑 5 秒静音问题）
+ * 2) master_mix.wav（配音 + 等比贴合节拍的 Foley 音效 + 自动闪避暖调环境 BGM）
+ * 3) dry_vo_sfx_no_bgm.wav（纯净无配乐干轨，满足学校后期替换背景乐或真人配音需求）
  */
 export async function buildMicrocourseAudioMix(opts: {
   shots: MicrocourseShot[];
@@ -368,37 +419,54 @@ export async function buildMicrocourseAudioMix(opts: {
   const voice = opts.voice || 'zh-CN-YunxiNeural';
   const warnings: string[] = [];
   const subtitlesByShot: Record<string, SubtitleCue[]> = {};
-  const totalDurationSec = shots.reduce((acc, s) => acc + Math.max(1, Number(s.durationSec) || 6), 0);
-  const totalSamples = Math.max(SAMPLE_RATE, Math.round(totalDurationSec * SAMPLE_RATE));
+  const shotEffectiveDurations: Record<string, ShotEffectiveDuration> = {};
 
+  // 先逐镜合成配音，确定每镜真实有效时长后再分配总 PCM 缓冲
+  const synthesized: Array<{ shot: MicrocourseShot; pcm: Float32Array; timing: ShotEffectiveDuration }> = [];
+  let ttsSynthesizedCount = 0;
+  let totalDurationSec = 0;
+
+  for (const shot of shots) {
+    const voRes = await synthesizeShotVoicePcm({ shot, voice, cacheDir, skipAudioTts });
+    if (voRes.usedTts) ttsSynthesizedCount += 1;
+    if (voRes.warning) warnings.push(voRes.warning);
+    synthesized.push({ shot, pcm: voRes.pcm, timing: voRes.timing });
+    shotEffectiveDurations[shot.shotId] = voRes.timing;
+    subtitlesByShot[shot.shotId] = splitChineseSubtitles(
+      shot.narration,
+      voRes.timing.effectiveSec,
+      voRes.timing.audioDriven
+        ? { startSec: voRes.timing.leadInSec, endSec: voRes.timing.leadInSec + voRes.timing.voiceSec }
+        : undefined
+    );
+    totalDurationSec += voRes.timing.effectiveSec;
+  }
+
+  totalDurationSec = Number(totalDurationSec.toFixed(2));
+  const totalSamples = Math.max(SAMPLE_RATE, Math.round(totalDurationSec * SAMPLE_RATE));
   const dryL = new Float32Array(totalSamples);
   const dryR = new Float32Array(totalSamples);
   const voiceEnvelope = new Float32Array(totalSamples);
 
   let cursorSec = 0;
-  let ttsSynthesizedCount = 0;
-
-  for (const shot of shots) {
-    const dur = Math.max(1, Number(shot.durationSec) || 6);
-    subtitlesByShot[shot.shotId] = splitChineseSubtitles(shot.narration, dur);
+  for (const { shot, pcm, timing } of synthesized) {
+    const dur = timing.effectiveSec;
+    const scaleRatio = dur / Math.max(0.5, timing.plannedSec);
     const startIdx = Math.round(cursorSec * SAMPLE_RATE);
 
-    const voRes = await synthesizeShotVoicePcm({ shot, voice, cacheDir, skipAudioTts });
-    if (voRes.usedTts) ttsSynthesizedCount += 1;
-    if (voRes.warning) warnings.push(voRes.warning);
-
-    const len = Math.min(voRes.pcm.length, totalSamples - startIdx);
+    const len = Math.min(pcm.length, totalSamples - startIdx);
     for (let i = 0; i < len; i += 1) {
-      const s = voRes.pcm[i];
+      const s = pcm[i];
       dryL[startIdx + i] += s;
       dryR[startIdx + i] += s;
       voiceEnvelope[startIdx + i] = Math.abs(s);
     }
 
-    // 混合镜头内 Foley 音效
+    // 混合镜头内 Foley 音效（按真实时长比例同步缩放，紧贴画面节拍）
     const sfxList = shot.audio?.sfx || [];
     for (const ev of sfxList) {
-      const at = Math.max(0, Math.min(dur - 0.1, Number(ev.atSec) || 0));
+      const scaledAt = (Number(ev.atSec) || 0) * scaleRatio;
+      const at = Math.max(0, Math.min(dur - 0.12, scaledAt));
       const evStart = Math.round((cursorSec + at) * SAMPLE_RATE);
       const sfxPcm = generateFoleySfx(ev.type);
       const sfxLen = Math.min(sfxPcm.length, totalSamples - evStart);
@@ -414,35 +482,49 @@ export async function buildMicrocourseAudioMix(opts: {
   // 落盘无配乐干轨
   writeStereoPcm16Wav(dryWavPath, dryL, dryR);
 
-  // 生成暖调克制背景环境垫乐（C大调温暖和声），并按人声包络实时自动闪避 -10 dB
+  // 生成电影纪录片级深沉极简脉冲声床（A 小调/大九度温润氛围 + 缓慢呼吸，人声起时柔顺闪避 -11 dB，绝不抢戏）
   const masterL = new Float32Array(dryL);
   const masterR = new Float32Array(dryR);
   const chords = [
-    [130.81, 196.0, 261.63, 329.63], // Cmaj
-    [110.0, 164.81, 220.0, 261.63],  // Am
-    [174.61, 220.0, 261.63, 329.63], // Fmaj7
-    [146.83, 196.0, 246.94, 293.66]  // G6
+    [55.0, 110.0, 164.81, 246.94],  // Am9（克制深邃）
+    [65.41, 130.81, 196.0, 293.66], // Cmaj9（开阔剖析）
+    [87.31, 130.81, 174.61, 261.63],// Fmaj7（推进过渡）
+    [73.42, 146.83, 220.0, 293.66]  // Dm9/5（沉稳收束）
   ];
   let smoothVoice = 0;
   for (let i = 0; i < totalSamples; i += 1) {
     const t = i / SAMPLE_RATE;
-    smoothVoice = smoothVoice * 0.9992 + voiceEnvelope[i] * 0.0008;
-    const duck = smoothVoice > 0.015 ? 0.30 : 0.85;
-    const fadeIn = Math.min(1, t / 1.2);
-    const fadeOut = Math.min(1, Math.max(0, (totalDurationSec - t) / 1.5));
+    smoothVoice = smoothVoice * 0.9993 + voiceEnvelope[i] * 0.0007;
+    const duck = smoothVoice > 0.014 ? 0.26 : 0.78;
+    const fadeIn = Math.min(1, t / 1.4);
+    const fadeOut = Math.min(1, Math.max(0, (totalDurationSec - t) / 1.6));
 
-    const chordIdx = Math.floor(t / 4) % chords.length;
-    const chord = chords[chordIdx];
-    const barPos = (t % 4) / 4;
-    const swell = 0.72 + 0.28 * Math.sin(Math.PI * barPos);
+    // 和弦之间做 0.8s 丝滑交叉淡化，避免每 4 秒生硬换声
+    const barPosRaw = t / 5.0;
+    const cIdx = Math.floor(barPosRaw) % chords.length;
+    const nextIdx = (cIdx + 1) % chords.length;
+    const barFrac = barPosRaw - Math.floor(barPosRaw);
+    const xfade = barFrac > 0.84 ? (barFrac - 0.84) / 0.16 : 0;
+    const cA = chords[cIdx];
+    const cB = chords[nextIdx];
+
+    // 柔和心跳低频呼吸脉冲（0.5Hz，极克制不扰听觉）
+    const pulse = 0.76 + 0.24 * Math.sin(Math.PI * (t * 0.5));
     let padL = 0;
     let padR = 0;
-    for (let k = 0; k < chord.length; k += 1) {
-      const f = chord[k];
-      padL += Math.sin(2 * Math.PI * f * t + k * 0.35) * (k === 0 ? 0.32 : 0.18);
-      padR += Math.sin(2 * Math.PI * (f * 1.0018) * t + k * 0.8) * (k === 0 ? 0.32 : 0.18);
+    const weights = [0.36, 0.26, 0.16, 0.10];
+    for (let k = 0; k < 4; k += 1) {
+      const w = weights[k];
+      const fA = cA[k];
+      const fB = cB[k];
+      const sAL = Math.sin(2 * Math.PI * fA * t + k * 0.4);
+      const sAR = Math.sin(2 * Math.PI * (fA * 1.0014) * t + k * 0.9);
+      const sBL = Math.sin(2 * Math.PI * fB * t + k * 0.4);
+      const sBR = Math.sin(2 * Math.PI * (fB * 1.0014) * t + k * 0.9);
+      padL += (sAL * (1 - xfade) + sBL * xfade) * w;
+      padR += (sAR * (1 - xfade) + sBR * xfade) * w;
     }
-    const bgmGain = 0.048 * duck * fadeIn * fadeOut * swell;
+    const bgmGain = 0.044 * duck * fadeIn * fadeOut * pulse;
     masterL[i] += padL * bgmGain;
     masterR[i] += padR * bgmGain;
   }
@@ -454,6 +536,7 @@ export async function buildMicrocourseAudioMix(opts: {
     masterWavPath,
     dryWavPath,
     subtitlesByShot,
+    shotEffectiveDurations,
     ttsSynthesizedCount,
     warnings
   };
@@ -496,9 +579,15 @@ export async function auditRenderedMp4Pixels(mp4Path: string): Promise<Mp4PixelQ
   for (let f = 0; f < frameCount; f += 1) {
     const base = f * frameSize;
     let sum = 0;
-    for (let i = 0; i < frameSize; i += 1) sum += buf[base + i];
+    let brightPixels = 0;
+    for (let i = 0; i < frameSize; i += 1) {
+      const px = buf[base + i];
+      sum += px;
+      if (px > 36) brightPixels += 1;
+    }
     const mean = sum / frameSize;
-    if (mean < 8.0) blackFrameCount += 1;
+    // 仅当整帧接近死黑且几乎无可见发光主体时才判定为黑屏故障（兼容深黑电影极简风）
+    if (mean < 4.5 || (mean < 8.0 && brightPixels < 12)) blackFrameCount += 1;
 
     if (f > 0) {
       const prevBase = (f - 1) * frameSize;

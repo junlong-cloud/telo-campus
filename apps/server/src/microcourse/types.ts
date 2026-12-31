@@ -144,7 +144,10 @@ export interface MicrocourseShot {
   narration: string;
   screenText: string;
   visualTransformation?: string;
+  visualSubject?: string;
+  laymanMetaphor?: string;
   directorNote?: string;
+  sceneFile?: string;
   teacherAsset?: {
     assetId?: string;
     file: string;
@@ -264,6 +267,7 @@ export interface MicrocourseRenderOptions {
   voice?: string;
   realisticBoost?: boolean;
   generateInteractiveCompanion?: boolean;
+  requireCustomScenes?: boolean;
   maxParallelSegments?: number;
   skipAudioTts?: boolean;
   mediaFetchImpl?: typeof fetch;
@@ -288,6 +292,10 @@ export interface MicrocourseRenderReport {
     shotId: string;
     blockId: BaseBlockId;
     recipeId?: string;
+    sceneSource: 'custom_scene' | 'fallback_block';
+    sceneFile?: string;
+    plannedDurationSec?: number;
+    voiceDurationSec?: number;
     durationSec: number;
     segmentFile: string;
     cacheHit: boolean;

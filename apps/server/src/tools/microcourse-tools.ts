@@ -130,7 +130,7 @@ export const microcourseToolsModule: WorkspaceToolModule = {
         name: 'render_microcourse',
         label: '渲染 AI 动画微课成片与交互课件',
         description:
-          '将已过 8 项防偷懒质检的 storyboard.json 确定性渲染为 1080p BT.709 动画微课 MP4 成片，同步交付无配乐干轨 WAV、2×2 关键帧质检拼图与同源交互动态课件 HTML。支持传入 shotIds 做局部试看或截图标注单镜返工（未改动镜头自动复用分段缓存）。',
+          '将已过 8 项防偷懒质检的 storyboard.json 与项目内按知识点定制的 scenes/<shotId>.js 专属画面代码确定性渲染为 1080p BT.709 动画微课 MP4 成片，同步交付无配乐干轨 WAV、2×2 关键帧质检拼图与同源交互动态课件 HTML。默认开启 requireCustomScenes=true 严防退化为通用 PPT 卡片；支持传入 shotIds 做局部试看或截图标注单镜返工（未改动镜头自动复用分段缓存）。',
         parameters: {
           type: 'object',
           properties: {
@@ -162,6 +162,10 @@ export const microcourseToolsModule: WorkspaceToolModule = {
             generateInteractiveCompanion: {
               type: 'boolean',
               description: '是否同步生成同源课堂交互动态课件 .html（默认 true，当分镜开启 interactiveCompanion 时自动生成）'
+            },
+            requireCustomScenes: {
+              type: 'boolean',
+              description: '是否强制要求每个待渲染镜头都已编写专属 scenes/<shotId>.js 画面代码（默认 true，严防退化为死模板 PPT；仅快速草稿结构试排时可传 false）'
             }
           },
           required: [],
@@ -177,6 +181,7 @@ export const microcourseToolsModule: WorkspaceToolModule = {
             fps?: number;
             voice?: string;
             generateInteractiveCompanion?: boolean;
+            requireCustomScenes?: boolean;
           }
         ) => {
           const sbName = (params.storyboardFileName || 'storyboard.json').trim();
@@ -205,7 +210,8 @@ export const microcourseToolsModule: WorkspaceToolModule = {
             realisticBoost: params.realisticBoost,
             fps: params.fps,
             voice: params.voice,
-            generateInteractiveCompanion: params.generateInteractiveCompanion
+            generateInteractiveCompanion: params.generateInteractiveCompanion,
+            requireCustomScenes: params.requireCustomScenes ?? true
           });
 
           // 将生成的所有成品同步登记进项目文件表与会话附件，方便教师直接预览与下载

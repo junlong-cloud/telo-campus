@@ -356,7 +356,11 @@ test('extractSectionBoundLessonMedia extracts target section images and strictly
     assert.equal(missRes.extracted.length, 0);
     assert.match(missRes.missingNotice || '', /禁止跨小节借图/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+    } catch {
+      // ignore transient Windows Defender/ffmpeg file lock on temp dir cleanup
+    }
   }
 });
 
@@ -452,6 +456,15 @@ test('interactive companion HTML and Chinese subtitle splitter stay zero-CDN and
   for (const cue of cues) {
     assert.ok(cue.start >= 0 && cue.end <= 12 && cue.end > cue.start);
   }
+  const syncedCues = splitChineseSubtitles(
+    '这四步是锁死的：戴好手套，拔掉开关，等满五分钟，验电低于三十六伏。',
+    9.56,
+    { startSec: 0.14, endSec: 9.14 }
+  );
+  assert.ok(syncedCues.length >= 2);
+  assert.equal(syncedCues[0].start, 0.14);
+  assert.ok(syncedCues[syncedCues.length - 2].end <= 9.14 + 0.01);
+  assert.ok(syncedCues[syncedCues.length - 1].end >= 9.14);
 });
 
 test('renderMicrocourse blocks lazy storyboards before launching Chromium', async () => {
@@ -483,7 +496,11 @@ test('renderMicrocourse blocks lazy storyboards before launching Chromium', asyn
     assert.equal(report.ok, false);
     assert.equal(report.storyboardGate?.passed, false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+    } catch {
+      // ignore transient Windows Defender/ffmpeg file lock on temp dir cleanup
+    }
   }
 });
 
@@ -539,8 +556,61 @@ test('renderMicrocourse executes real headless Chromium + FFmpeg BT.709 segmente
     });
     assert.equal(report2.ok, true);
     assert.equal(report2.renderedShots.every((s) => s.cacheHit), true);
+
+    // 3. 开启 requireCustomScenes=true 且缺少 scenes/S01.js -> 严禁降级为死模板，直接拦截
+    const blockedCustom = await renderMicrocourse({
+      repoRoot: REPO_ROOT,
+      projectDir: tmpDir,
+      storyboardFileName: 'storyboard.json',
+      outputMp4Name: 'test_custom_blocked.mp4',
+      shotIds: ['S01'],
+      fps: 5,
+      requireCustomScenes: true,
+      skipAudioTts: true
+    });
+    assert.equal(blockedCustom.ok, false);
+    assert.match(blockedCustom.error || '', /scenes\/S01\.js/);
+
+    // 4. 补齐 scenes/S01.js 按知识点定制全屏无界电影场景（覆盖 fullBleed + easeD + deriv + odometer）-> 放行渲染并标记 sceneSource=custom_scene
+    const scenesDir = path.join(tmpDir, 'scenes');
+    fs.mkdirSync(scenesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(scenesDir, 'S01.js'),
+      `window.__SHOT_SCENES__['S01'] = function(ctx) {
+        const valFn = (sec) => ctx.math.lerp(280, 42, ctx.math.easeD(ctx.math.seg(sec, 0, Math.max(1, ctx.dur * 0.8))));
+        const val = valFn(ctx.t);
+        const vel = Math.abs(ctx.math.deriv(valFn, ctx.t, 0.02));
+        const odo = ctx.math.odometer(val, { decimals: 0, fontSize: 108, unit: 'kΩ', color: '#FF926C', velocity: vel });
+        return {
+          fullBleed: true,
+          theme: 'dark',
+          subtitleTheme: 'dark',
+          html: '<div style="position:relative;width:1920px;height:1080px;background:#0B0E13;"><div data-audit="box" style="position:absolute;left:120px;top:240px;width:720px;"><div class="c-serif" style="font-size:48px;color:#F4F2ED;margin-bottom:24px;">全屏电影无界机理演示</div>' + odo + '</div></div>'
+        };
+      };`,
+      'utf8'
+    );
+    const customOk = await renderMicrocourse({
+      repoRoot: REPO_ROOT,
+      projectDir: tmpDir,
+      storyboardFileName: 'storyboard.json',
+      outputMp4Name: 'test_custom_ok.mp4',
+      shotIds: ['S01'],
+      fps: 4,
+      requireCustomScenes: true,
+      skipAudioTts: true
+    });
+    assert.equal(customOk.ok, true, `custom scene render failed: ${customOk.error}`);
+    assert.equal(customOk.renderedShots[0]?.sceneSource, 'custom_scene');
+    assert.equal(customOk.renderedShots[0]?.sceneFile, 'scenes/S01.js');
+    assert.equal(customOk.qa.domOverlapIssues.length, 0);
+    assert.equal(customOk.qa.consoleErrors.length, 0);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+    } catch {
+      // ignore transient Windows Defender/ffmpeg file lock on temp dir cleanup
+    }
   }
 });
 
