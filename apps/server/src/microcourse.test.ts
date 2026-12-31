@@ -10,11 +10,16 @@ import { DEFAULT_TENANT_ID, initDatabase } from './db.js';
 import {
   BASE_MOTION_BLOCKS,
   buildInteractiveCompanionHtml,
+  classifyReworkCategory,
+  extractMediaMetaAndWaveform,
   extractSectionBoundLessonMedia,
   findChromiumExecutable,
+  getMicrocourseThreeLibrarySummary,
+  recordMicrocourseVideoFeedback,
   renderMicrocourse,
   resolveMicrocourseShotMedia,
   resolveRecipeBlockId,
+  resolveReworkEntriesAfterRender,
   resolveShotBlockId,
   splitChineseSubtitles,
   type MicrocourseShot,
@@ -605,6 +610,102 @@ test('renderMicrocourse executes real headless Chromium + FFmpeg BT.709 segmente
     assert.equal(customOk.renderedShots[0]?.sceneFile, 'scenes/S01.js');
     assert.equal(customOk.qa.domOverlapIssues.length, 0);
     assert.equal(customOk.qa.consoleErrors.length, 0);
+
+    // 5. Phase 3: 验证波形提取、自然宽高比、分镜映射与三库隐形沉淀（正反审美图库 / 返工账 / 专业风格包）
+    const mp4Abs = path.join(tmpDir, 'test_custom_ok.mp4');
+    const mediaMeta = await extractMediaMetaAndWaveform({
+      absPath: mp4Abs,
+      projectDir: tmpDir,
+      fileId: 'pfile_video_test',
+      fileName: 'test_custom_ok.mp4',
+      kind: 'video'
+    });
+    assert.equal(mediaMeta.kind, 'video');
+    assert.equal(mediaMeta.width, 1920);
+    assert.equal(mediaMeta.height, 1080);
+    assert.ok(Math.abs(mediaMeta.aspectRatio - 16 / 9) < 0.01, `expected 16:9 aspectRatio, got ${mediaMeta.aspectRatio}`);
+    assert.ok(mediaMeta.durationSec > 1, `expected durationSec > 1, got ${mediaMeta.durationSec}`);
+    assert.ok(mediaMeta.peaks.length >= 60, `expected waveform peaks >= 60, got ${mediaMeta.peaks.length}`);
+    assert.ok(mediaMeta.shotSegments.some((s) => s.shotId === 'S01'), 'expected S01 in shotSegments');
+
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telo-mc-3lib-'));
+    const libDb = initDatabase({ dataDir: dbDir, repoRoot: REPO_ROOT });
+    try {
+      const tinyFrameDataUrl = `data:image/png;base64,${TINY_PNG.toString('base64')}`;
+      assert.equal(classifyReworkCategory('这一帧文字遮挡压线了'), 'layout_overlap');
+      assert.equal(classifyReworkCategory('这段有 4 秒静音空白'), 'pacing_audio');
+
+      // 项目 A 提交 1 条反面审片评论 -> 不应立即触发跨项目高频提醒
+      const fb1 = recordMicrocourseVideoFeedback({
+        appDb: libDb,
+        tenantId: DEFAULT_TENANT_ID,
+        userId: 'usr_teacher_1',
+        projectId: 'proj_a',
+        projectDir: tmpDir,
+        fileName: 'test_custom_ok.mp4',
+        body: {
+          kind: 'revision_comment',
+          startSec: 1.6,
+          endSec: 5.2,
+          shotId: 'S01',
+          comment: '文字与右侧图形略有遮挡压线',
+          frameDataUrl: tinyFrameDataUrl
+        }
+      });
+      assert.equal(fb1.ok, true);
+      assert.equal(fb1.category, 'layout_overlap');
+      assert.ok(fb1.frameRelPath && fs.existsSync(path.join(tmpDir, fb1.frameRelPath)));
+      assert.equal((fb1.recurringWarnings || []).length, 0);
+
+      // 项目 B 再次提交同类返工 -> 跨 2 个项目自动升格为 1 条高频提醒
+      const fb2 = recordMicrocourseVideoFeedback({
+        appDb: libDb,
+        tenantId: DEFAULT_TENANT_ID,
+        userId: 'usr_teacher_1',
+        projectId: 'proj_b',
+        projectDir: tmpDir,
+        fileName: 'other.mp4',
+        body: {
+          kind: 'revision_comment',
+          startSec: 3.0,
+          shotId: 'S08',
+          comment: '曲线标签重叠遮挡了坐标轴'
+        }
+      });
+      assert.ok((fb2.recurringWarnings || []).some((w) => w.includes('版面重叠')));
+
+      // 教师点击「满意定稿」-> 自动写入正面审美样本与专业风格包
+      const fbPos = recordMicrocourseVideoFeedback({
+        appDb: libDb,
+        tenantId: DEFAULT_TENANT_ID,
+        userId: 'usr_teacher_1',
+        projectId: 'proj_a',
+        projectDir: tmpDir,
+        fileName: 'test_custom_ok.mp4',
+        body: {
+          kind: 'approve_style',
+          startSec: 4.0,
+          shotId: 'S01',
+          frameDataUrl: tinyFrameDataUrl
+        }
+      });
+      assert.equal(fbPos.ok, true);
+      assert.ok(fbPos.stylePackId);
+
+      // 重渲 S01 后自动销账返工账
+      const resolvedCount = resolveReworkEntriesAfterRender(libDb, DEFAULT_TENANT_ID, 'proj_a', ['S01']);
+      assert.equal(resolvedCount, 1);
+
+      const summary = getMicrocourseThreeLibrarySummary(libDb, DEFAULT_TENANT_ID, '现代服装工程技术');
+      assert.ok(summary.stylePack && summary.stylePack.fullBleed === true);
+      assert.ok(summary.aestheticSamples.some((s) => s.polarity === 'positive'));
+      assert.ok(summary.aestheticSamples.some((s) => s.polarity === 'negative'));
+      assert.ok(summary.recentReworks.some((r) => r.projectId === 'proj_a' && r.resolved));
+      assert.ok(summary.recurringWarnings.length >= 1);
+    } finally {
+      libDb.db.close();
+      fs.rmSync(dbDir, { recursive: true, force: true });
+    }
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });

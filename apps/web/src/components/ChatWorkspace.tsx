@@ -91,6 +91,7 @@ import {
   type ChatAttachmentItem
 } from '../utils/attachments';
 import { resolveMessageDeliverables } from '../utils/deliverables';
+import type { PendingVideoCommentItem } from '../utils/videoComments';
 
 export interface StreamingDraft {
   content: string;
@@ -192,6 +193,10 @@ interface ChatWorkspaceProps {
   onRemoveAttachment?: (id: string) => void;
   onClickAttachmentFile?: (att: ChatAttachmentItem) => void;
   onClickAttachmentImage?: (att: ChatAttachmentItem) => void;
+  pendingVideoComments?: PendingVideoCommentItem[];
+  onRemoveVideoComment?: (id: string) => void;
+  onClearVideoComments?: () => void;
+  onClickVideoComment?: (item: PendingVideoCommentItem) => void;
   onRegenerateLast?: () => void;
   onRetryStep?: (stepId: string) => Promise<void> | void;
   retryingStepIds?: Record<string, boolean>;
@@ -627,6 +632,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onRemoveAttachment,
   onClickAttachmentFile,
   onClickAttachmentImage,
+  pendingVideoComments = [],
+  onRemoveVideoComment,
+  onClearVideoComments,
+  onClickVideoComment,
   onRegenerateLast,
   onRetryStep,
   retryingStepIds = {},
@@ -947,6 +956,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       onRemoveAttachment={onRemoveAttachment}
       onClickAttachmentFile={onClickAttachmentFile}
       onClickAttachmentImage={onClickAttachmentImage}
+      pendingVideoComments={pendingVideoComments}
+      onRemoveVideoComment={onRemoveVideoComment}
+      onClearVideoComments={onClearVideoComments}
+      onClickVideoComment={onClickVideoComment}
       onOpenProviderSettings={onOpenProviderSettings}
     />
   );

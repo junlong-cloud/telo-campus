@@ -49,7 +49,7 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
   let tint = '#f1f5f9';
   let fold = '#cbd5e1';
   let badge = (e || 'FILE').toUpperCase().slice(0, 4);
-  let kind: 'word' | 'excel' | 'ppt' | 'pdf' | 'md' | 'html' | 'image' | 'other' = 'other';
+  let kind: 'word' | 'excel' | 'ppt' | 'pdf' | 'md' | 'html' | 'image' | 'video' | 'audio' | 'other' = 'other';
 
   if (e === 'docx' || e === 'doc') {
     kind = 'word';
@@ -93,6 +93,18 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
     tint = '#FDF2F8';
     fold = '#FBCFE8';
     badge = 'IMG';
+  } else if (e === 'mp4' || e === 'webm' || e === 'mov' || e === 'm4v') {
+    kind = 'video';
+    primary = '#D95B38';
+    tint = '#FFF5F2';
+    fold = '#FCD9CE';
+    badge = e.toUpperCase().slice(0, 4);
+  } else if (e === 'wav' || e === 'mp3' || e === 'ogg' || e === 'm4a') {
+    kind = 'audio';
+    primary = '#7C3AED';
+    tint = '#F5F3FF';
+    fold = '#DDD6FE';
+    badge = e.toUpperCase().slice(0, 4);
   }
 
   const fontSize = badge.length === 1 ? 13 : badge.length === 2 ? 10 : badge.length === 3 ? 8.2 : 7;

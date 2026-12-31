@@ -32,6 +32,7 @@ import { FileTypeIcon, isImageExt } from './FileTypeIcon';
 import { InlineDocumentWorkspace } from './InlineDocumentWorkspace';
 import { PptxPreviewPane } from './PptxPreviewPane';
 import { UnifiedFilePreview } from './UnifiedFilePreview';
+import type { PendingVideoCommentItem } from '../utils/videoComments';
 
 type FilesViewMode = 'recent' | 'all' | 'messages' | 'chat' | 'upload' | 'project';
 
@@ -44,6 +45,7 @@ interface FilesPageProps {
   onJumpToSource: (sourceType: 'messages' | 'chat', sourceId: string) => void;
   onOpenProjectLocation: (projectId: string, fileName?: string) => void;
   onAddArtifactToChat: (artifact: LibraryArtifactDTO, customPrompt?: string) => void;
+  onAddVideoComment?: (item: PendingVideoCommentItem) => void;
   onNotify: (msg: string, type?: 'info' | 'error') => void;
 }
 
@@ -66,6 +68,7 @@ export const FilesPage: React.FC<FilesPageProps> = ({
   onJumpToSource,
   onOpenProjectLocation,
   onAddArtifactToChat,
+  onAddVideoComment,
   onNotify
 }) => {
   const [viewMode, setViewMode] = useState<FilesViewMode>('recent');
@@ -458,7 +461,9 @@ export const FilesPage: React.FC<FilesPageProps> = ({
               }
             />
           ) : previewData &&
-            (previewData.kind === 'pdf' ||
+            (previewData.kind === 'video' ||
+              previewData.kind === 'audio' ||
+              previewData.kind === 'pdf' ||
               Boolean(previewData.spreadsheet) ||
               Boolean(previewData.docxPreview)) ? (
             <div className="ufp-page-shell">
@@ -524,6 +529,7 @@ export const FilesPage: React.FC<FilesPageProps> = ({
                 fileId={previewArtifact.id}
                 fileName={previewArtifact.name}
                 hideDownload
+                onAddVideoComment={onAddVideoComment}
                 onOpenNative={desktopMode ? () => void handleOpenNativeArtifact(previewArtifact) : undefined}
                 onPreviewMutated={(nextSheet) => {
                   if (nextSheet) {

@@ -43,6 +43,11 @@ const CLICKABLE_FILE_EXTS = new Set([
   'webp',
   'gif',
   'svg',
+  'mp4',
+  'webm',
+  'mov',
+  'wav',
+  'mp3',
   'rtf',
   'py',
   'ts',
@@ -91,6 +96,11 @@ const DOCUMENT_OR_DATA_EXTS = new Set([
   'webp',
   'gif',
   'svg',
+  'mp4',
+  'webm',
+  'mov',
+  'wav',
+  'mp3',
   'rtf'
 ]);
 
@@ -101,6 +111,8 @@ const FILE_PRODUCING_TOOLS = new Set([
   'export_office_document',
   'create_pptx_deck',
   'edit_pptx_deck',
+  'render_microcourse',
+  'extract_lesson_media',
   'run_project_script',
   'run_local_command'
 ]);

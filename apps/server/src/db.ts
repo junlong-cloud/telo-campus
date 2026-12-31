@@ -743,6 +743,57 @@ export function initDatabase(options?: { dataDir?: string; repoRoot?: string }):
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS microcourse_aesthetic_samples (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      major_name TEXT NOT NULL DEFAULT '',
+      course_name TEXT NOT NULL DEFAULT '',
+      file_name TEXT NOT NULL,
+      shot_id TEXT NOT NULL DEFAULT '',
+      start_sec REAL,
+      end_sec REAL,
+      polarity TEXT NOT NULL DEFAULT 'negative',
+      comment TEXT NOT NULL DEFAULT '',
+      frame_rel_path TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS microcourse_rework_ledger (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      major_name TEXT NOT NULL DEFAULT '',
+      course_name TEXT NOT NULL DEFAULT '',
+      file_name TEXT NOT NULL,
+      shot_id TEXT NOT NULL DEFAULT '',
+      start_sec REAL,
+      end_sec REAL,
+      category TEXT NOT NULL DEFAULT 'general',
+      comment TEXT NOT NULL,
+      resolved INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS microcourse_style_packs (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      major_name TEXT NOT NULL DEFAULT '',
+      course_name TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      visual_theme TEXT NOT NULL DEFAULT 'cinema-fullbleed-dark',
+      semantic_colors_json TEXT NOT NULL DEFAULT '{}',
+      voice TEXT NOT NULL DEFAULT 'zh-CN-YunxiNeural',
+      fps INTEGER NOT NULL DEFAULT 30,
+      full_bleed INTEGER NOT NULL DEFAULT 1,
+      sample_frame_rel_path TEXT NOT NULL DEFAULT '',
+      source_project_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS tenant_governance (
       tenant_id TEXT PRIMARY KEY,
       config_json TEXT NOT NULL DEFAULT '{}',

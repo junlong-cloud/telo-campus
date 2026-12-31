@@ -751,7 +751,7 @@ export interface MemoriesResponse {
 // v0.3.0: Multimodal File Preview, Annotations & Snapshots, Admin Backend, Scheduled Tasks
 // ============================================================================
 
-export type PreviewFileKind = 'markdown' | 'text' | 'docx' | 'pptx' | 'pdf' | 'image' | 'table' | 'binary';
+export type PreviewFileKind = 'markdown' | 'text' | 'docx' | 'pptx' | 'pdf' | 'image' | 'video' | 'audio' | 'table' | 'binary';
 
 export interface SpreadsheetCellDTO {
   col: number;
@@ -878,14 +878,14 @@ export interface ProjectFilePreviewResponse {
   docxPreview?: DocxPreviewDTO;
 }
 
-export type AnnotationMode = 'text' | 'box' | 'brush' | 'cell';
+export type AnnotationMode = 'text' | 'box' | 'brush' | 'cell' | 'video_time';
 
 export interface FileAnnotationAnchor {
   // Text selection (MD / TXT / DOCX)
   quote?: string;
   startOffset?: number;
   endOffset?: number;
-  // Image box (normalized 0..1)
+  // Image / Video frame box (normalized 0..1)
   x?: number;
   y?: number;
   w?: number;
@@ -898,6 +898,108 @@ export interface FileAnnotationAnchor {
   colStart?: number;
   colEnd?: number;
   cellLabel?: string;
+  // Video timestamp or segment range (seconds)
+  startSec?: number;
+  endSec?: number;
+  shotId?: string;
+  frameRelPath?: string;
+}
+
+export interface VideoShotSegmentDTO {
+  shotId: string;
+  startSec: number;
+  endSec: number;
+  stage?: string;
+  screenText?: string;
+  sceneFile?: string;
+}
+
+export interface ProjectMediaMetaResponse {
+  fileId: string;
+  fileName: string;
+  kind: 'video' | 'audio';
+  durationSec: number;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  peaks: number[];
+  shotSegments: VideoShotSegmentDTO[];
+  courseName?: string;
+  majorName?: string;
+  topic?: string;
+}
+
+export interface VideoReviewFeedbackRequest {
+  kind: 'revision_comment' | 'approve_style';
+  startSec?: number;
+  endSec?: number;
+  shotId?: string;
+  comment?: string;
+  frameDataUrl?: string;
+  regionBox?: { x: number; y: number; w: number; h: number };
+}
+
+export interface VideoReviewFeedbackResponse {
+  ok: true;
+  frameRelPath?: string;
+  reworkId?: string;
+  aestheticSampleId?: string;
+  stylePackId?: string;
+  category?: string;
+  recurringWarnings?: string[];
+}
+
+export interface MicrocourseStylePackDTO {
+  id: string;
+  majorName: string;
+  courseName: string;
+  title: string;
+  visualTheme: string;
+  semanticColors: Record<string, string>;
+  voice: string;
+  fps: number;
+  fullBleed: boolean;
+  sampleFrameRelPath?: string;
+  sourceProjectId?: string;
+  updatedAt: string;
+}
+
+export interface MicrocourseAestheticSampleDTO {
+  id: string;
+  projectId: string;
+  majorName: string;
+  courseName: string;
+  fileName: string;
+  shotId?: string;
+  startSec?: number;
+  endSec?: number;
+  polarity: 'positive' | 'negative';
+  comment: string;
+  frameRelPath?: string;
+  createdAt: string;
+}
+
+export interface MicrocourseReworkEntryDTO {
+  id: string;
+  projectId: string;
+  majorName: string;
+  courseName: string;
+  fileName: string;
+  shotId?: string;
+  startSec?: number;
+  endSec?: number;
+  category: string;
+  comment: string;
+  resolved: boolean;
+  createdAt: string;
+}
+
+export interface MicrocourseThreeLibrarySummaryDTO {
+  majorName?: string;
+  stylePack: MicrocourseStylePackDTO | null;
+  aestheticSamples: MicrocourseAestheticSampleDTO[];
+  recentReworks: MicrocourseReworkEntryDTO[];
+  recurringWarnings: string[];
 }
 
 export interface FileAnnotationDTO {

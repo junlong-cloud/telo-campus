@@ -81,6 +81,7 @@ import {
 } from './utils/desktop';
 import { useThemeSync } from './hooks/useThemeSync';
 import { findMatchingProjectFile } from './utils/deliverables';
+import { compileVideoCommentsPrompt, type PendingVideoCommentItem } from './utils/videoComments';
 
 const AuthPage = lazy(() =>
   import('./components/AuthPage').then((m) => ({ default: m.AuthPage }))
@@ -180,6 +181,7 @@ export const App: React.FC = () => {
   const [channels, setChannels] = useState<ChatChannelDTO[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [channelDraftPrompt, setChannelDraftPrompt] = useState<string>('');
+  const [pendingVideoComments, setPendingVideoComments] = useState<PendingVideoCommentItem[]>([]);
   const [pinnedPanelProjectId, setPinnedPanelProjectId] = useState<string | null>(null);
 
   // v0.6.0: Personal Wiki, Conflicts & Clarity Interactive Cards
@@ -3204,6 +3206,32 @@ export const App: React.FC = () => {
             predictNextInput={Boolean(settings.predictNextInput)}
             draftPrompt={channelDraftPrompt}
             onConsumeDraftPrompt={() => setChannelDraftPrompt('')}
+            pendingVideoComments={pendingVideoComments}
+            onRemoveVideoComment={(id) =>
+              setPendingVideoComments((prev) => prev.filter((item) => item.id !== id))
+            }
+            onClearVideoComments={() => setPendingVideoComments([])}
+            onConsumeVideoComments={(annotationIds) => {
+              setPendingVideoComments([]);
+              if (activeProject && annotationIds.length > 0) {
+                void Promise.all(
+                  annotationIds.map((aid) =>
+                    api.updateFileAnnotation(activeProject.id, aid, { status: 'resolved' }).catch(() => null)
+                  )
+                ).then(() => setFilesRefreshTick((t) => t + 1));
+              }
+            }}
+            onClickVideoComment={(item) => {
+              setPinnedPanelProjectId(item.projectId);
+              activeProjectIdRef.current = item.projectId;
+              openRightPanelTab('files');
+              setRequestedPanelFile({
+                projectId: item.projectId,
+                fileId: item.fileId,
+                fileName: item.fileName,
+                tick: Date.now()
+              });
+            }}
             onSelectChannel={setActiveChannelId}
             onChannelsChanged={async () => {
               await Promise.all([refreshChannels(), refreshBotsAndTeams()]);
@@ -3380,7 +3408,41 @@ export const App: React.FC = () => {
             if (next) setPredictedNextInput('');
             if (!next) setEnhanceUndoText(null);
           }}
-          onSendMessage={(text) => handleSendMessage(text)}
+          onSendMessage={(text) => {
+            if (pendingVideoComments.length > 0) {
+              const compiled = compileVideoCommentsPrompt(pendingVideoComments, text);
+              const annIds = pendingVideoComments
+                .map((x) => x.annotationId)
+                .filter((x): x is string => Boolean(x));
+              const projId = pendingVideoComments[0]?.projectId || activeProject?.id;
+              setPendingVideoComments([]);
+              if (projId && annIds.length > 0) {
+                void Promise.all(
+                  annIds.map((aid) =>
+                    api.updateFileAnnotation(projId, aid, { status: 'resolved' }).catch(() => null)
+                  )
+                ).then(() => setFilesRefreshTick((t) => t + 1));
+              }
+              return handleSendMessage(compiled);
+            }
+            return handleSendMessage(text);
+          }}
+          pendingVideoComments={pendingVideoComments}
+          onRemoveVideoComment={(id) =>
+            setPendingVideoComments((prev) => prev.filter((item) => item.id !== id))
+          }
+          onClearVideoComments={() => setPendingVideoComments([])}
+          onClickVideoComment={(item) => {
+            setPinnedPanelProjectId(item.projectId);
+            activeProjectIdRef.current = item.projectId;
+            openRightPanelTab('files');
+            setRequestedPanelFile({
+              projectId: item.projectId,
+              fileId: item.fileId,
+              fileName: item.fileName,
+              tick: Date.now()
+            });
+          }}
           onQueueMessage={handleQueueSessionMessage}
           queuedPrompts={activeSessionId ? queuedPromptsBySession[activeSessionId] || [] : []}
           steeringQueueId={steeringQueueId}
@@ -3516,6 +3578,20 @@ export const App: React.FC = () => {
             onJumpToSource={handleJumpToSource}
             onOpenProjectLocation={handleOpenProjectLocation}
             onAddArtifactToChat={handleAddArtifactToChat}
+            onAddVideoComment={(item) => {
+              setPendingVideoComments((prev) => [...prev, item]);
+              setRoute('chat');
+              setPinnedPanelProjectId(item.projectId);
+              activeProjectIdRef.current = item.projectId;
+              openRightPanelTab('files');
+              setRequestedPanelFile({
+                projectId: item.projectId,
+                fileId: item.fileId,
+                fileName: item.fileName,
+                tick: Date.now()
+              });
+              setComposerFocusTick((t) => t + 1);
+            }}
             onNotify={notify}
           />
         </Suspense>
@@ -3675,6 +3751,12 @@ export const App: React.FC = () => {
                 api.updateFileAnnotation(activeProject.id, aid, { status: 'resolved' }).catch(() => null)
               )
             ).then(() => setFilesRefreshTick((t) => t + 1));
+          }
+        }}
+        onAddVideoComment={(item) => {
+          setPendingVideoComments((prev) => [...prev, item]);
+          if (route !== 'messages') {
+            setComposerFocusTick((t) => t + 1);
           }
         }}
         onSuggestPrompt={(promptText) => {

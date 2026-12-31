@@ -83,6 +83,8 @@ import {
 } from './WorkingStatusBar';
 import { AttachmentTray } from './AttachmentTray';
 import { AttachmentIntentPills, ChatDragDropOverlay } from './AttachmentIntentPills';
+import { VideoCommentsTray } from './VideoCommentsTray';
+import { compileVideoCommentsPrompt, type PendingVideoCommentItem } from '../utils/videoComments';
 import { notifyDesktop } from '../utils/desktop';
 import {
   isSteerToolEvent,
@@ -120,6 +122,11 @@ interface MessagesViewProps {
   predictNextInput?: boolean;
   draftPrompt?: string;
   onConsumeDraftPrompt?: () => void;
+  pendingVideoComments?: PendingVideoCommentItem[];
+  onRemoveVideoComment?: (id: string) => void;
+  onClearVideoComments?: () => void;
+  onConsumeVideoComments?: (annotationIds: string[]) => void;
+  onClickVideoComment?: (item: PendingVideoCommentItem) => void;
   onSelectChannel: (channelId: string) => void;
   onChannelsChanged: () => Promise<void>;
   onOpenProjectPanel: (projectId: string, fileName?: string, fileId?: string) => void;
@@ -220,6 +227,11 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   predictNextInput = false,
   draftPrompt,
   onConsumeDraftPrompt,
+  pendingVideoComments = [],
+  onRemoveVideoComment,
+  onClearVideoComments,
+  onConsumeVideoComments,
+  onClickVideoComment,
   onSelectChannel,
   onChannelsChanged,
   onOpenProjectPanel,
@@ -1174,8 +1186,19 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
   const handleSend = async () => {
     if (!activeChannel) return;
-    const text = inputText.trim();
-    if (!text && pendingAttachments.length === 0) return;
+    const rawText = inputText.trim();
+    const hasVideoComments = pendingVideoComments.length > 0;
+    if (!rawText && pendingAttachments.length === 0 && !hasVideoComments) return;
+
+    const text = hasVideoComments
+      ? compileVideoCommentsPrompt(pendingVideoComments, rawText)
+      : rawText;
+    if (hasVideoComments) {
+      const annIds = pendingVideoComments
+        .map((x) => x.annotationId)
+        .filter((x): x is string => Boolean(x));
+      onConsumeVideoComments?.(annIds);
+    }
 
     // Bare `/skill:<slug>` without task text -> add space & focus so user appends instruction
     if (text && /^\/skill:[\u4e00-\u9fa5A-Za-z0-9_.-]+$/i.test(text)) {
@@ -3127,6 +3150,14 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                   )}
 
                   <div className="telo-msg-composer">
+                    {pendingVideoComments.length > 0 && onRemoveVideoComment && onClearVideoComments && (
+                      <VideoCommentsTray
+                        items={pendingVideoComments}
+                        onRemoveItem={onRemoveVideoComment}
+                        onClearAll={onClearVideoComments}
+                        onClickItem={onClickVideoComment}
+                      />
+                    )}
                     {pendingAttachments.length > 0 && (
                       <>
                         <AttachmentTray
@@ -3325,7 +3356,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                         <button
                           type="button"
                           className="telo-send-circle"
-                          disabled={!inputText.trim() && pendingAttachments.length === 0}
+                          disabled={!inputText.trim() && pendingAttachments.length === 0 && pendingVideoComments.length === 0}
                           title={isStreaming ? '加入排队 (Enter)' : '发送消息'}
                           aria-label={isStreaming ? '加入排队' : '发送消息'}
                           onClick={() => void handleSend()}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type {
   DocxBlockDTO,
+  FileAnnotationDTO,
   ProjectFilePreviewResponse,
   SpreadsheetCellDTO,
   SpreadsheetPreviewDTO
@@ -19,6 +20,8 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { PptxPreviewPane, type PptxSlideEditRequestInfo } from './PptxPreviewPane';
+import { VideoReviewPlayer } from './VideoReviewPlayer';
+import type { PendingVideoCommentItem } from '../utils/videoComments';
 
 export interface DocxSectionEditRequestInfo {
   fileName: string;
@@ -36,6 +39,10 @@ interface UnifiedFilePreviewProps {
   compact?: boolean;
   hideDownload?: boolean;
   refreshTick?: number;
+  annotations?: FileAnnotationDTO[];
+  onAnnotationCreated?: (annotation: FileAnnotationDTO) => void;
+  onDeleteAnnotation?: (annotation: FileAnnotationDTO) => void;
+  onAddVideoComment?: (item: PendingVideoCommentItem) => void;
   onPreviewMutated?: (nextSpreadsheet?: SpreadsheetPreviewDTO | null) => void;
   onRequestEditSlide?: (info: PptxSlideEditRequestInfo) => void;
   onRequestPatchDocx?: (info: DocxSectionEditRequestInfo) => void;
@@ -52,6 +59,10 @@ export const UnifiedFilePreview: React.FC<UnifiedFilePreviewProps> = ({
   compact = false,
   hideDownload = false,
   refreshTick = 0,
+  annotations = [],
+  onAnnotationCreated,
+  onDeleteAnnotation,
+  onAddVideoComment,
   onPreviewMutated,
   onRequestEditSlide,
   onRequestPatchDocx,
@@ -94,6 +105,37 @@ export const UnifiedFilePreview: React.FC<UnifiedFilePreviewProps> = ({
       return null;
     });
   }, [preview]);
+
+  // 0. Zero-Distortion Video Review Player (with interactive waveform segment commenting) & Audio Preview
+  if (preview.kind === 'video') {
+    return (
+      <VideoReviewPlayer
+        projectId={projectId}
+        fileId={fileId}
+        fileName={fileName}
+        rawUrl={preview.rawUrl}
+        compact={compact}
+        hideDownload={hideDownload}
+        annotations={annotations}
+        onAnnotationCreated={onAnnotationCreated}
+        onDeleteAnnotation={onDeleteAnnotation}
+        onAddVideoComment={onAddVideoComment}
+        onOpenNative={onOpenNative}
+        onToast={onToast}
+      />
+    );
+  }
+
+  if (preview.kind === 'audio') {
+    return (
+      <div className={`ufp-root ufp-audio ${compact ? 'is-compact' : ''}`}>
+        <div className="ufp-audio-card">
+          <div className="ufp-audio-title">{fileName}</div>
+          <audio src={preview.rawUrl} controls preload="metadata" style={{ width: '100%' }} />
+        </div>
+      </div>
+    );
+  }
 
   // 1. Native PDF Preview (works for scanned & text PDFs alike!)
   if (preview.kind === 'pdf') {

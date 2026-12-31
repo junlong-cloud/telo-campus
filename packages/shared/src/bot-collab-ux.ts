@@ -68,6 +68,7 @@ const OFFICE_AND_REPORT_EXTS = new Set([
 ]);
 
 const IMAGE_DELIVERABLE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif']);
+const MEDIA_DELIVERABLE_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'wav', 'mp3', 'm4a']);
 
 const INTERNAL_WORKSPACE_FILES = new Set([
   'project-context.md',
@@ -84,7 +85,7 @@ const FINAL_OVERRIDE_RE = /(?:终稿|定稿|正式版|正式稿|交付版|省厅
 const DRAFT_NAME_RE =
   /(?:草稿|过程稿|中间稿|中间结果|中间数据|工作底稿|临时|脚本|日志|调试|缓存|原始抓取|未整理|backup|draft|wip|scratch|intermediate|debug|raw[-_]|helper[-_]|build[-_]|convert[-_]|extract[-_]|verify[-_]|check[-_])/i;
 const HANDOFF_JSON_RE = /(?:^|\/)handoff\/[^/]+\.json$|^(?:handoff|stage\d+[_-]?summary|.*[_-]handoff)\.json$/i;
-const STRUCTURED_DATA_DELIVERABLE_RE = /(?:handoff|交接|报告|方案|清单|汇总|指标|对照|大纲|教案|看板|原型|可视化|summary|report)/i;
+const STRUCTURED_DATA_DELIVERABLE_RE = /(?:handoff|交接|报告|方案|清单|汇总|指标|对照|大纲|教案|看板|原型|可视化|课件|微课|动画|仿真|summary|report)/i;
 
 /**
  * Classifies a project/message file into:
@@ -135,8 +136,8 @@ export function classifyDeliverableFile(name: string, extHint?: string): Deliver
     return 'deliverable';
   }
 
-  // 5. Visual charts / diagrams & clean CSV data -> deliverables
-  if (IMAGE_DELIVERABLE_EXTS.has(ext) || ext === 'csv') {
+  // 5. Visual charts / diagrams, rendered microcourse video/audio & clean CSV data -> deliverables
+  if (IMAGE_DELIVERABLE_EXTS.has(ext) || MEDIA_DELIVERABLE_EXTS.has(ext) || ext === 'csv') {
     return 'deliverable';
   }
 

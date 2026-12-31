@@ -61,6 +61,7 @@ import { KbCitationPane } from './KbCitationPane';
 import { PptxPreviewPane } from './PptxPreviewPane';
 import { UnifiedFilePreview } from './UnifiedFilePreview';
 import { SidebarBrowserPane } from './SidebarBrowserPane';
+import { formatVideoCommentAnchorLabel, type PendingVideoCommentItem } from '../utils/videoComments';
 
 interface FileManagerPanelProps {
   open: boolean;
@@ -104,6 +105,7 @@ interface FileManagerPanelProps {
   ) => Promise<void>;
   onDepositToNewKb: (file: ProjectFileDTO) => void;
   onSendAnnotationsToChat: (promptText: string, annotationIds: string[]) => void;
+  onAddVideoComment?: (item: PendingVideoCommentItem) => void;
   onSuggestPrompt?: (promptText: string) => void;
   onNotify: (msg: string, type?: 'info' | 'error') => void;
 }
@@ -133,6 +135,13 @@ function formatAnchorSummary(ann: FileAnnotationDTO): string {
   }
   if (ann.mode === 'brush') {
     return '图片涂抹标注';
+  }
+  if (ann.mode === 'video_time' && typeof ann.anchor.startSec === 'number') {
+    return `视频「${formatVideoCommentAnchorLabel({
+      startSec: ann.anchor.startSec,
+      endSec: ann.anchor.endSec,
+      shotId: ann.anchor.shotId
+    })}」`;
   }
   return '文档批注';
 }
@@ -186,6 +195,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   onDepositToKb,
   onDepositToNewKb,
   onSendAnnotationsToChat,
+  onAddVideoComment,
   onSuggestPrompt,
   onNotify
 }) => {
@@ -537,8 +547,11 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     setMdMode('preview');
     setPendingDraft(null);
     setImgTool('none');
-    if (file.ext.toUpperCase() === 'PPTX') {
+    const uExt = file.ext.toUpperCase();
+    if (uExt === 'PPTX') {
       setWidth((w) => (w < 460 ? 480 : w));
+    } else if (uExt === 'MP4' || uExt === 'WEBM' || uExt === 'MOV' || uExt === 'M4V') {
+      setWidth((w) => (w < 540 ? 580 : w));
     }
     void loadFilePreview(project.id, file.id);
   };
@@ -1653,7 +1666,9 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                   </svg>
                 </div>
               </div>
-            ) : currentPreview?.kind === 'pdf' ||
+            ) : currentPreview?.kind === 'video' ||
+              currentPreview?.kind === 'audio' ||
+              currentPreview?.kind === 'pdf' ||
               (currentPreview?.kind === 'table' && Boolean(currentPreview.spreadsheet)) ||
               (currentPreview?.kind === 'docx' && Boolean(currentPreview.docxPreview)) ? (
               <UnifiedFilePreview
@@ -1663,6 +1678,10 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                 fileName={currentFile.name}
                 compact
                 refreshTick={refreshTick}
+                annotations={annotations}
+                onAnnotationCreated={(ann) => setAnnotations((prev) => [...prev, ann])}
+                onDeleteAnnotation={(ann) => void handleDeleteAnnotation(ann)}
+                onAddVideoComment={onAddVideoComment}
                 onOpenNative={desktopMode ? () => void handleOpenFileNatively(currentFile) : undefined}
                 onPreviewMutated={(nextSheet) => {
                   if (nextSheet) {
@@ -1876,8 +1895,8 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
               </form>
             )}
 
-            {/* Saved Comments List for Active File */}
-            {currentFileAnnotations.length > 0 && (
+            {/* Saved Comments List for Active File (video player renders its own interactive timeline comment list) */}
+            {currentFileAnnotations.length > 0 && currentPreview?.kind !== 'video' && (
               <div className="fm-comments-list">
                 <div className="fm-comments-title">本文件评论（{currentFileAnnotations.length}）</div>
                 {currentFileAnnotations.map((ann, idx) => (

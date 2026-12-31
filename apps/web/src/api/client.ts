@@ -95,6 +95,10 @@ import type {
   OrgDepartmentDTO,
   OrgMajorDTO,
   OrgMemberDTO,
+  MicrocourseThreeLibrarySummaryDTO,
+  ProjectMediaMetaResponse,
+  VideoReviewFeedbackRequest,
+  VideoReviewFeedbackResponse,
   PptxDeckPreviewResponse,
   PptxDirectEditRequest,
   PptxDirectEditResponse,
@@ -873,6 +877,19 @@ export const api = {
     ),
   getProjectFileRawUrl: (projectId: string, fileId: string) =>
     `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/raw`,
+  getProjectMediaMeta: (projectId: string, fileId: string) =>
+    requestJson<ProjectMediaMetaResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/media-meta`
+    ),
+  submitVideoReviewFeedback: (projectId: string, fileId: string, body: VideoReviewFeedbackRequest) =>
+    requestJson<VideoReviewFeedbackResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/video-feedback`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  getMicrocourseThreeLibraries: (majorName?: string) =>
+    requestJson<MicrocourseThreeLibrarySummaryDTO>(
+      `/api/microcourse/three-libraries${majorName ? `?majorName=${encodeURIComponent(majorName)}` : ''}`
+    ),
   listProjectAnnotations: (projectId: string) =>
     requestJson<{ annotations: FileAnnotationDTO[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/annotations`

@@ -6,7 +6,12 @@ import {
   resolveExistingProjectFilePathForUser,
   upsertProjectFileForUser
 } from '../files.js';
-import { extractSectionBoundLessonMedia, renderMicrocourse } from '../microcourse/index.js';
+import {
+  extractSectionBoundLessonMedia,
+  getMicrocourseThreeLibrarySummary,
+  renderMicrocourse,
+  resolveReworkEntriesAfterRender
+} from '../microcourse/index.js';
 import type { WorkspaceToolContext, WorkspaceToolModule } from './types.js';
 
 export const microcourseToolsModule: WorkspaceToolModule = {
@@ -275,9 +280,16 @@ export const microcourseToolsModule: WorkspaceToolModule = {
 
           const mb = ((report.outputs.mp4SizeBytes || 0) / (1024 * 1024)).toFixed(2);
           const cacheHits = report.renderedShots.filter((s) => s.cacheHit).length;
+          const resolvedReworks = resolveReworkEntriesAfterRender(
+            appDb,
+            user.tenantId,
+            projectId,
+            report.renderedShots.map((s) => s.shotId)
+          );
+          const threeLib = getMicrocourseThreeLibrarySummary(appDb, user.tenantId);
           const summaryLines = [
             `✅ AI 动画微课渲染与质检全部通过：${report.outputs.mp4FileName}（${mb} MB，${(report.qa.durationSec || 0).toFixed(1)}s，BT.709=${report.qa.bt709Verified ? '已校验' : '未确认'}）`,
-            `- 镜头覆盖：${report.renderedShots.length} 镜（分段缓存命中 ${cacheHits} 镜）`,
+            `- 镜头覆盖：${report.renderedShots.length} 镜（分段缓存命中 ${cacheHits} 镜${resolvedReworks > 0 ? `，自动销账 ${resolvedReworks} 条历史返工` : ''}）`,
             `- 音画与版面质检：DOM 遮挡 0 处、控制台报错 ${report.qa.consoleErrors.length} 条、12fps 像素黑屏 ${report.qa.mp4PixelQa?.blackFrameCount ?? 0} 帧`,
             `- 配套交付：干轨音频「${report.outputs.dryAudioFileName}」` +
               (report.outputs.interactiveCompanionFileName
@@ -286,6 +298,9 @@ export const microcourseToolsModule: WorkspaceToolModule = {
               (report.outputs.qaSheetFileNames.length > 0
                 ? `、关键帧抽检拼图 ${report.outputs.qaSheetFileNames.length} 张`
                 : ''),
+            threeLib.recurringWarnings.length > 0
+              ? `- 跨项目审片防复发提醒：${threeLib.recurringWarnings.slice(0, 2).join('；')}`
+              : '',
             report.warnings.length > 0 ? `- 提醒：${report.warnings.slice(0, 3).join('；')}` : ''
           ].filter(Boolean);
 

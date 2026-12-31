@@ -22,6 +22,7 @@ import type {
   ProjectGroupDTO,
   ProjectLocalPathResponse,
   UserDTO,
+  VideoReviewFeedbackRequest,
   XlsxPatchRequest,
   XlsxPatchResponse
 } from '@teachcub/shared';
@@ -29,6 +30,11 @@ import type { AppDatabase } from './db.js';
 import type { AuthedRequest } from './auth.js';
 import { ensureBotDefaultWorkspaceForUser, getBotByIdOrSlug } from './bots.js';
 import { newId } from './crypto.js';
+import {
+  extractMediaMetaAndWaveform,
+  getMicrocourseThreeLibrarySummary,
+  recordMicrocourseVideoFeedback
+} from './microcourse/three-libraries.js';
 import { extractTextForIndexing, extractTextForIndexingAsync } from './kb.js';
 import {
   decodeTextBufferSmart,
@@ -948,6 +954,8 @@ export function renameProjectFileForUser(
 }
 
 const IMAGE_EXTENSIONS = new Set(['PNG', 'JPG', 'JPEG', 'GIF', 'WEBP', 'SVG']);
+const VIDEO_EXTENSIONS = new Set(['MP4', 'WEBM', 'MOV', 'M4V']);
+const AUDIO_EXTENSIONS = new Set(['WAV', 'MP3', 'OGG', 'M4A']);
 const TABLE_EXTENSIONS = new Set(['CSV', 'XLSX', 'XLS']);
 
 function parseCsvTable(text: string): { headers: string[]; rows: string[][] } {
@@ -1023,7 +1031,7 @@ function mapAnnotationRow(row: AnnotationRow): FileAnnotationDTO {
     projectId: row.project_id,
     fileId: row.file_id,
     fileName: row.file_name,
-    mode: (['text', 'box', 'brush', 'cell'].includes(row.mode) ? row.mode : 'text') as AnnotationMode,
+    mode: (['text', 'box', 'brush', 'cell', 'video_time'].includes(row.mode) ? row.mode : 'text') as AnnotationMode,
     anchor,
     comment: row.comment,
     status: row.status === 'resolved' ? 'resolved' : 'open',
@@ -2182,6 +2190,31 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
     }
     const ext = row.ext.toUpperCase();
     const rawUrl = `/api/projects/${encodeURIComponent(row.project_id)}/files/${encodeURIComponent(row.id)}/raw`;
+
+    // 音视频文件直接返回流式预览类型，避免将大体积 MP4 整包读入内存
+    if (VIDEO_EXTENSIONS.has(ext) || row.mime_type.startsWith('video/')) {
+      const payload: ProjectFilePreviewResponse = {
+        file: mapFileRow(row),
+        kind: 'video',
+        content: '',
+        isText: false,
+        rawUrl
+      };
+      res.json(payload);
+      return;
+    }
+    if (AUDIO_EXTENSIONS.has(ext) || row.mime_type.startsWith('audio/')) {
+      const payload: ProjectFilePreviewResponse = {
+        file: mapFileRow(row),
+        kind: 'audio',
+        content: '',
+        isText: false,
+        rawUrl
+      };
+      res.json(payload);
+      return;
+    }
+
     const buf = fs.readFileSync(absPath);
 
     let kind: PreviewFileKind = 'binary';
@@ -2493,7 +2526,21 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
             ? 'image/webp'
             : ext === 'GIF'
               ? 'image/gif'
-              : row.mime_type || 'application/octet-stream';
+              : ext === 'MP4' || ext === 'M4V'
+                ? 'video/mp4'
+                : ext === 'WEBM'
+                  ? 'video/webm'
+                  : ext === 'MOV'
+                    ? 'video/quicktime'
+                    : ext === 'WAV'
+                      ? 'audio/wav'
+                      : ext === 'MP3'
+                        ? 'audio/mpeg'
+                        : ext === 'OGG'
+                          ? 'audio/ogg'
+                          : ext === 'M4A'
+                            ? 'audio/mp4'
+                            : row.mime_type || 'application/octet-stream';
     res.setHeader('Content-Type', mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (isActiveContent) {
@@ -2502,6 +2549,79 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
     const disp = req.query.download === '1' || isActiveContent ? 'attachment' : 'inline';
     res.setHeader('Content-Disposition', `${disp}; filename*=UTF-8''${encodeURIComponent(row.name)}`);
     res.sendFile(absPath);
+  });
+
+  // Phase 3: 视频/音频波形、自然宽高比与分镜区间映射（支撑选段评论与零变形播放器）
+  router.get('/projects/:projectId/files/:fileId/media-meta', async (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const row = findAccessibleProjectFile(user.tenantId, user.id, req.params.projectId, req.params.fileId);
+    if (!row) {
+      res.status(404).json({ error: '未找到该音视频文件' });
+      return;
+    }
+    const absPath = resolveProjectFileAbsPath(appDb, row);
+    if (!absPath || !fs.existsSync(absPath)) {
+      res.status(404).json({ error: '文件实体不存在' });
+      return;
+    }
+    const ext = row.ext.toUpperCase();
+    const isVideo = VIDEO_EXTENSIONS.has(ext) || row.mime_type.startsWith('video/');
+    const isAudio = AUDIO_EXTENSIONS.has(ext) || row.mime_type.startsWith('audio/');
+    if (!isVideo && !isAudio) {
+      res.status(400).json({ error: '仅支持对音视频文件提取波形与时长元数据' });
+      return;
+    }
+    try {
+      const projectDir = getProjectWorkspaceDir(appDb, user.tenantId, row.project_id);
+      const meta = await extractMediaMetaAndWaveform({
+        absPath,
+        projectDir,
+        fileId: row.id,
+        fileName: row.name,
+        kind: isVideo ? 'video' : 'audio'
+      });
+      res.json(meta);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '提取音视频波形失败' });
+    }
+  });
+
+  // Phase 3: 视频审片反馈隐形沉淀三库（正反审美图库 / 返工流水账 / 专业风格包）
+  router.post('/projects/:projectId/files/:fileId/video-feedback', (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const row = findAccessibleProjectFile(user.tenantId, user.id, req.params.projectId, req.params.fileId);
+    if (!row) {
+      res.status(404).json({ error: '未找到该视频文件' });
+      return;
+    }
+    const body = (req.body || {}) as Partial<VideoReviewFeedbackRequest>;
+    if (body.kind !== 'revision_comment' && body.kind !== 'approve_style') {
+      res.status(400).json({ error: '无效的审片反馈类型' });
+      return;
+    }
+    try {
+      const projectDir = getProjectWorkspaceDir(appDb, user.tenantId, row.project_id);
+      const result = recordMicrocourseVideoFeedback({
+        appDb,
+        tenantId: user.tenantId,
+        userId: user.id,
+        projectId: row.project_id,
+        projectDir,
+        fileName: row.name,
+        body: body as VideoReviewFeedbackRequest
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : '记录审片反馈失败' });
+    }
+  });
+
+  // Phase 3: 查询租户/专业级三库沉淀摘要（专业风格包、正反审美图库与跨项目高频返工提醒）
+  router.get('/microcourse/three-libraries', (req: AuthedRequest, res) => {
+    const user = req.authUser!;
+    const majorName = typeof req.query.majorName === 'string' ? req.query.majorName.trim() : undefined;
+    const summary = getMicrocourseThreeLibrarySummary(appDb, user.tenantId, majorName);
+    res.json(summary);
   });
 
   // v0.3.0 File Annotations Sidecar
@@ -2533,7 +2653,7 @@ export function createProjectsRouter(appDb: AppDatabase): Router {
       res.status(400).json({ error: '请输入评论意见' });
       return;
     }
-    const mode: AnnotationMode = ['text', 'box', 'brush', 'cell'].includes(String(body.mode))
+    const mode: AnnotationMode = ['text', 'box', 'brush', 'cell', 'video_time'].includes(String(body.mode))
       ? (body.mode as AnnotationMode)
       : 'text';
     const id = newId('ann');

@@ -46,7 +46,9 @@ import { ExpertAvatar } from './ExpertAvatar';
 import { BotAvatar } from './BotAvatar';
 import { AttachmentTray } from './AttachmentTray';
 import { AttachmentIntentPills, ChatDragDropOverlay } from './AttachmentIntentPills';
+import { VideoCommentsTray } from './VideoCommentsTray';
 import type { ChatAttachmentItem } from '../utils/attachments';
+import type { PendingVideoCommentItem } from '../utils/videoComments';
 
 export type SlashCommandKey = '/btw' | '/new' | '/plan' | '/clear' | '/compact' | '/export';
 
@@ -112,6 +114,10 @@ interface ComposerProps {
   onRemoveAttachment?: (id: string) => void;
   onClickAttachmentFile?: (att: ChatAttachmentItem) => void;
   onClickAttachmentImage?: (att: ChatAttachmentItem) => void;
+  pendingVideoComments?: PendingVideoCommentItem[];
+  onRemoveVideoComment?: (id: string) => void;
+  onClearVideoComments?: () => void;
+  onClickVideoComment?: (item: PendingVideoCommentItem) => void;
   onOpenProviderSettings: () => void;
 }
 
@@ -170,6 +176,10 @@ export const Composer: React.FC<ComposerProps> = ({
   onRemoveAttachment,
   onClickAttachmentFile,
   onClickAttachmentImage,
+  pendingVideoComments = [],
+  onRemoveVideoComment,
+  onClearVideoComments,
+  onClickVideoComment,
   onOpenProviderSettings
 }) => {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
@@ -355,9 +365,9 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleSubmit = () => {
     const trimmed = value.trim();
-    if (!trimmed && pendingAttachments.length === 0) return;
+    if (!trimmed && pendingAttachments.length === 0 && pendingVideoComments.length === 0) return;
     if (isStreaming) {
-      if (onQueue && (trimmed || pendingAttachments.length > 0)) {
+      if (onQueue && (trimmed || pendingAttachments.length > 0 || pendingVideoComments.length > 0)) {
         onQueue(trimmed);
         onChange('');
       } else if (onSteer && trimmed) {
@@ -658,6 +668,14 @@ export const Composer: React.FC<ComposerProps> = ({
           }}
         >
           <ChatDragDropOverlay visible={isDraggingFiles} />
+          {pendingVideoComments.length > 0 && onRemoveVideoComment && onClearVideoComments && (
+            <VideoCommentsTray
+              items={pendingVideoComments}
+              onRemoveItem={onRemoveVideoComment}
+              onClearAll={onClearVideoComments}
+              onClickItem={onClickVideoComment}
+            />
+          )}
           {pendingAttachments.length > 0 && (
             <>
               <AttachmentTray
@@ -1135,7 +1153,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
               {isStreaming ? (
                 <>
-                  {(onQueue || onSteer) && (value.trim() || pendingAttachments.length > 0) && (
+                  {(onQueue || onSteer) && (value.trim() || pendingAttachments.length > 0 || pendingVideoComments.length > 0) && (
                     <button
                       type="button"
                       className="btn xs primary"
@@ -1160,7 +1178,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   type="button"
                   className="send-circle"
                   onClick={handleSubmit}
-                  disabled={(!value.trim() && pendingAttachments.length === 0) || isEnhancing}
+                  disabled={(!value.trim() && pendingAttachments.length === 0 && pendingVideoComments.length === 0) || isEnhancing}
                   title="发送消息 (Enter)"
                   aria-label="发送消息"
                 >
