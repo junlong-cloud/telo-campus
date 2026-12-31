@@ -27,6 +27,7 @@ import {
   refillSurveyDataFromTables,
   runBundledSurveyChartRenderer,
   sanitizeChartSourceLabel,
+  sanitizeOfficialProse,
   upsertReportVersionLedger,
   type EvidenceSourceItem
 } from './survey-report-assembler.js';
@@ -1493,4 +1494,13 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   // Duplicate [^1]: defs must trigger Layer-1 fatal gate
   const dupFnAudit = auditSurveyReportMachineGate(`${ch1}\n\n${ch2}`);
   assert.ok(dupFnAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('重复脚注定义=2')), 'must flag duplicate footnote definitions as fatal');
+
+  // 9. V1.2 Red-Team leak guard: 本体知识库 must not leave orphan 本体; 项目已审定 / 本轮未取得 / 【待核】 must be sanitized and caught by Layer-1; _bak_ files must never shadow active appendices
+  const leakDraft = '2026年（见本体知识库收录原文，官网发布日期待核）；来源：项目已审定标杆院校清单；本轮未取得标准正文，数值【待核原件】；工业机器人本体装配。';
+  const cleanedLeak = sanitizeOfficialProse(leakDraft, { majorCode: '260304', majorName: '机器人技术', organization: '山东科技职业大学' });
+  assert.ok(!/本体公开权威标准|本体知识库|项目已审定|本轮未取得|【待核/.test(cleanedLeak), `sanitizer must clear all residual internal phrases, got: ${cleanedLeak}`);
+  assert.ok(cleanedLeak.includes('工业机器人本体装配'), 'must preserve legitimate technical term 机器人本体');
+  const leakAudit = auditSurveyReportMachineGate(`# 第一部分\n${leakDraft}\n`);
+  assert.ok(leakAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('本体库/本体系统词')), 'Layer-1 must flag 本体知识库');
+  assert.ok(leakAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('内部核验/批次词')), 'Layer-1 must flag 项目已审定/本轮未取得/待核');
 });

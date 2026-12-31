@@ -632,7 +632,7 @@ export const officeToolsModule: WorkspaceToolModule = {
               for (const pf of allProjectFiles) {
                 if (!/\.md$/i.test(pf.name)) continue;
                 if (excludedMdNames.has(pf.name)) continue;
-                if (/^正文_\d+/i.test(pf.name) || /红队审校意见书|红队返修复核|调研报告.*V\d+\.\d+\.md$|^_backup|^tmp_/i.test(pf.name)) continue;
+                if (/^正文_\d+/i.test(pf.name) || /红队审校意见书|红队返修复核|调研报告.*V\d+\.\d+\.md$|^_backup|_bak_|^_tmp_|^tmp_|^核验记录_|_内部留存/i.test(pf.name)) continue;
                 const readBuf = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, pf.name);
                 if (readBuf) {
                   attachmentFiles[pf.name] = readBuf.buffer.toString('utf8');

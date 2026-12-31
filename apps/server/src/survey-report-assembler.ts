@@ -198,12 +198,12 @@ const AI_META_PATTERNS: Array<{ label: string; re: RegExp }> = [
 const OFFICIAL_PUBLICATION_LEAK_PATTERNS: Array<{ label: string; re: RegExp }> = [
   { label: 'kb://内部协议', re: /kb:\/\/[^\s）)\]]+/gi },
   { label: 'project://内部协议', re: /project:\/\/[^\s）)\]]+/gi },
-  { label: '本体库/本体系统词', re: /本体库|本体快照|本体确认态|专业本体/g },
+  { label: '本体库/本体系统词', re: /本体(?:知识)?库|本体快照|本体确认态|专业本体|本体公开权威标准/g },
   { label: '知识库内部词', re: /知识库文档|已挂知识库|本地知识库|知识库/g },
   { label: '项目口径卡', re: /项目口径卡|共享口径卡|口径卡/g },
   { label: '证据账本/内部JSON', re: /证据账本|evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|project-context\.md/gi },
   { label: '脚本实算/程序直拼', re: /脚本实算|脚本复核|脚本核算|程序直拼/g },
-  { label: '内部核验/批次词', re: /原文(?:要点)?核到|摘要核到|第\s*[1-3一二三]\s*批审定|隔离域|概念实例|待联网采集/g },
+  { label: '内部核验/批次词', re: /原文(?:要点)?核到|摘要核到|第\s*[1-3一二三]\s*批审定|隔离域|概念实例|待联网采集|项目已审定|本轮未取得|本轮检索|【待核[^】]*】/g },
   { label: 'AI生成痕迹', re: /由\s*AI\s*生成|大模型生成|强模型撰写|助手落盘/gi }
 ];
 
@@ -506,10 +506,17 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/kb:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/project:\/\/[^\s）)\]，。；、]+/gi, '')
     .replace(/知识库文档[：:]\s*/g, '')
-    .replace(/(?:挂载的)?(?:山科职本)?专业本体库(?:已审定实例)?/g, schoolPlan)
-    .replace(/本体库确认态|本体确认态|本体快照|本体库/g, schoolPlan)
+    .replace(/(?:挂载的)?(?:山科职本)?(?:专业)?本体(?:知识)?库(?:已审定实例)?/g, schoolPlan)
+    .replace(/本体库确认态|本体确认态|本体快照|本体库|本体公开权威标准(?:与学校专业档案)?/g, schoolPlan)
     .replace(/专业本体/g, '专业课程与岗位对应体系')
     .replace(/已挂知识库|本地知识库|文本库确认态|文本库|知识库/g, '公开权威标准与学校专业档案')
+    .replace(/项目已审定标杆院校清单/g, '相关院校公开招生与专业建设资料')
+    .replace(/项目已审定/g, '公开核查')
+    .replace(/本轮(?:检索)?未取得/g, '本次调研暂未取得')
+    .replace(/本轮检索/g, '本次调研检索')
+    .replace(/官网发布日期待核/g, '官网发布日期【待补充：发布机构官网】')
+    .replace(/【待核原件】/g, '【待补充：教务处核对原件】')
+    .replace(/【待核\s*([^】]+)】/g, '【待补充：教务处核对 $1】')
     .replace(/项目口径卡|共享口径卡|口径卡/g, `${schoolOrg}核定口径`)
     .replace(/evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|sources_[A-Za-z0-9_-]+\.json|project-context\.md|stage1_summary\.json/gi, '调研依据汇编')
     .replace(/第\s*[1-3]\s*批补采(?:增补)?[:：]?\s*/g, '')
@@ -1319,10 +1326,13 @@ function resolveAppendixSection(
     const bodyWithoutSubHdr = matchedSub.replace(/^###\s+[^\n]*\n?/, '').trim();
     return `## 附件 ${targetNum}：${APPENDIX_TITLES[targetNum]}\n\n${bodyWithoutSubHdr}`;
   };
+  const activeAttachmentContents = Object.entries(attachmentFiles)
+    .filter(([name, content]) => content && content.trim() && !/_bak_|^_tmp_|^_backup|^tmp_/i.test(name))
+    .map(([, content]) => content);
   if (num >= 9 && num <= 13) {
     const rule = canonical9to13Matchers[num]!;
     // First try exact slot match if its heading semantically fits canonical slot num
-    for (const content of Object.values(attachmentFiles)) {
+    for (const content of activeAttachmentContents) {
       const extracted = extractExplicitAppendixSection(content, num);
       if (!extracted) continue;
       const firstLine = extracted.split('\n')[0] || '';
@@ -1335,7 +1345,7 @@ function resolveAppendixSection(
       }
     }
     // Second try semantic recovery across shifted "## 附件 9..14" sections (e.g. C1 shifted 9→10, 10→11, 11→12, 12/13→13)
-    for (const content of Object.values(attachmentFiles)) {
+    for (const content of activeAttachmentContents) {
       for (let cand = 9; cand <= 14; cand++) {
         if (cand === num) continue;
         const extracted = extractExplicitAppendixSection(content, cand);
@@ -1355,7 +1365,7 @@ function resolveAppendixSection(
       }
     }
   } else {
-    for (const content of Object.values(attachmentFiles)) {
+    for (const content of activeAttachmentContents) {
       const extracted = extractExplicitAppendixSection(content, num);
       if (extracted && (num >= 9 || hasMarkdownTable(extracted))) {
         return {
