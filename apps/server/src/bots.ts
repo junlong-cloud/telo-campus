@@ -47,7 +47,7 @@ import {
 } from './campus-org.js';
 import { mirrorCampusDeleteToMysql, mirrorCampusRowToMysql } from './db/mysql-adapter.js';
 
-const BUILTIN_PROMPT_VERSION = 32;
+const BUILTIN_PROMPT_VERSION = 34;
 
 export interface BotRow {
   id: string;
@@ -242,6 +242,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
       'run_project_script',
       'export_office_document',
       'assemble_survey_report',
+      'parse_official_college_data',
       'search_knowledge_base',
       'read_knowledge_base_file',
       'query_campus_ontology',
@@ -282,6 +283,8 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
       'create_pptx_deck',
       'read_pptx_deck',
       'edit_pptx_deck',
+      'extract_lesson_media',
+      'render_microcourse',
       'search_knowledge_base',
       'read_knowledge_base_file',
       'run_role_validator',
@@ -319,6 +322,9 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
       'find_project_files',
       'search_project_files',
       'run_project_script',
+      'extract_lesson_media',
+      'render_microcourse',
+      'run_role_validator',
       'search_knowledge_base',
       'read_knowledge_base_file',
       'browser_navigate',
@@ -411,7 +417,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
     duty: '政策与行业调研助手：擅长查阅官方文件、国家标准与行业报告，整理带明确出处的对比分析和调研简报。',
     requiredPremises: '调研问题、省份/学校与年份及关注对象；背景里有就不问，缺了才问并记进背景。',
     doneMeans: '每条关键事实与数据附真实出处（发文单位/文件名/链接），未查到直说绝不编造；按需直接导出 Word 或 Excel 对比表。',
-    backgroundNotes: '品味：查公开政策与产业实数优先用 web_search（博查，常规任务 ≤6 次）+ fetch_webpage 抽正文，拿齐核心实数立刻 write_project_file 落盘，非动态分页表不开内置浏览器；**专项特例——编写 A3《同类院校建设对标表》查本省同类本科院校近 5 年招生计划时，放开至 ≤12 次逐校定向深搜**：先查全本省开设该相关本科专业的全部高校名单，再逐校组合「校名 + 专业名 + 2022/2023/2024/2025/2026 招生计划」检索各校本科招生网、省招考院、阳光高考与掌上高考公开库，按标准 4 列落盘 `表3-3-1`（12–15 所逐校表）和标准 8 列落盘 `表3-3-2`（近 5 年分年招生表 + 合计行）；**外校历年招生人数属于公开信息，绝对严禁甩给本校「招生就业处」**（极少数年份经多词深搜仍全网未公开者写 `-`，注「待调研组核对省招考院志愿指南」）。承接 B1 时必查行业专项技术政策条款、地市规上企业数/营收/出口实数与全国→省→市缺口锚点，全项目口径唯一一致，严禁【待联网核验】或低质自媒体。\n底线：绝不编造文号、链接、招生数或行业均值。',
+    backgroundNotes: '品味：查公开政策与产业实数优先用 web_search（博查，常规任务 ≤6 次）+ fetch_webpage 抽正文，拿齐核心实数立刻 write_project_file 落盘，非动态分页表不开内置浏览器；**专项特例——编写 A3《同类院校建设对标表》与附件 4 时，必须确保权威数据源、不能少也不能多、找全有这个专业的学校**：① **第一步必调 `parse_official_college_data`**（传入 `majorName/majorCode/relatedUgMajorNames/relatedZkMajorCode/relatedZkMajorName/excludeMajorNames/province/hostSchool` 及任何已查到的省招考院公告页或项目内老师上传的招考 Excel），由程序直连**教育部全国职业院校专业设置管理平台（zyyxzy.moe.edu.cn）2026 官方全量备案库**零遗漏、零编造拉齐本省高职专科对应专业全部高校，并自动下载解析省教育招生考试院（如山东 sdzk.cn 普通类常规批+春季高考历年 `.xls`）及本地 Excel，拉齐本省普通本科全集、在省内招生的职业本科与历年精确招生计划；② **第二步（放开至 ≤12 次定向深搜）**：查教育部/各省教育厅年度职业本科专业设置备案结果，补齐未在本省投放计划的外省职业本科开设院校，并逐校在 `*.edu.cn` 官网或官方批复公文中核验（有官宣必全收、无官宣绝不凑数，严禁凭记忆编造如未备案的高职校）；同时补检索尚未自动解析到的早期年份官方投档表链接再传给 `parse_official_college_data` 解析；③ 按标准 4 列落盘 `表3-3-1`（逐校全列）与标准 8 列落盘 `表3-3-2`（2022–2026 计划 + 合计行）及 `附件 4`（写明权威来源），**外校历年招生人数属于公开信息，绝对严禁甩给本校「招生就业处」**（全网未公开年份写 `未公开`，注「待上传省招考院志愿指南/历年计划表后一键解析补齐」）。承接 B1 时必查行业专项技术政策条款、地市规上企业数/营收/出口实数与全国→省→市缺口锚点，全项目口径唯一一致，严禁【待联网核验】或低质自媒体。\n底线：绝不编造校名、文号、链接、招生数或行业均值。',
     workflowHint: '查本体与项目底稿 → 精准联网取证抽正文 → 交叉核验唯一口径并交付带出处对照表。',
     allowedDelegateSlugs: [],
     skillIds: ['campus-bk-research', 'research-sector', 'research-morning-note', 'pdf', 'docx', 'xlsx', 'verification-before-completion'],
@@ -436,6 +442,7 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
       'browser_read_page',
       'format_academic_citation',
       'export_office_document',
+      'parse_official_college_data',
       'search_personal_memory',
       'save_personal_memory',
       'save_bot_note',
@@ -524,6 +531,8 @@ const BUILTIN_BOT_SEEDS: BuiltinBotSeed[] = [
       'create_pptx_deck',
       'read_pptx_deck',
       'edit_pptx_deck',
+      'extract_lesson_media',
+      'render_microcourse',
       'generate_quiz_sheet',
       'search_knowledge_base',
       'read_knowledge_base_file',

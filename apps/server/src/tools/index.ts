@@ -5,6 +5,7 @@ import { buildTeloChiefTools } from '../telo-chief-tools.js';
 import { fileToolsModule } from './file-tools.js';
 import { interactionToolsModule } from './interaction-tools.js';
 import { knowledgeToolsModule } from './knowledge-tools.js';
+import { microcourseToolsModule } from './microcourse-tools.js';
 import { officeToolsModule } from './office-tools.js';
 import { mergeUniqueTools, type WorkspaceToolContext, type WorkspaceToolModule } from './types.js';
 import { webToolsModule } from './web-tools.js';
@@ -19,6 +20,7 @@ const BUILTIN_GLOBAL_MODULES: WorkspaceToolModule[] = [
 const BUILTIN_PROJECT_MODULES: WorkspaceToolModule[] = [
   fileToolsModule,
   officeToolsModule,
+  microcourseToolsModule,
   webToolsModule
 ];
 

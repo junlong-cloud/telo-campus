@@ -22,6 +22,7 @@ import {
   patchXlsxCellsBuffer,
   type ProXlsxSheetInput
 } from '../office-engine.js';
+import { parseOfficialCollegeData } from '../official-college-parser.js';
 import {
   auditPptxDeckLayout,
   buildPptxBuffer,
@@ -1074,6 +1075,151 @@ export const officeToolsModule: WorkspaceToolModule = {
                 }
               ],
               details: {},
+              isError: true
+            };
+          }
+        }
+      });
+    }
+
+    // v0.21.13 Authoritative College Registry (MOE zyyxzy.moe.edu.cn) + Official Exam Authority .xls/.xlsx/.csv Auto-Parser
+    if (projectId && allowTool('parse_official_college_data')) {
+      tools.push({
+        name: 'parse_official_college_data',
+        label: '解析官方院校备案库与招考表格',
+        description:
+          '职业本科/高职专业调研「附件 4 / 表3-3-1 / 表3-3-2」权威校名与历年招生计划自动解析引擎：① 自动直连教育部全国职业院校专业设置管理与公共信息服务平台（zyyxzy.moe.edu.cn）2026 官方全量备案库（约 6.95 万条），零遗漏、零编造查全本省高职专科对应专业全部开设院校；② 自动下载并解析省教育招生考试院（如山东 sdzk.cn 常规批第1/2次与春季高考历年投档表 .xls/.xlsx，或其他省份招考院页面/直链）及老师上传至项目目录的官方招考 Excel/CSV，按专业精准过滤出本省普通本科全集、涉省职业本科与 2022–2026 分年招生计划，并生成可直接复用的权威对照表。',
+        parameters: {
+          type: 'object',
+          properties: {
+            majorName: { type: 'string', description: '目标职业本科专业名称（如 服装工程技术 / 机器人技术）' },
+            majorCode: { type: 'string', description: '可选：目标职业本科专业代码（如 280402 / 260304）' },
+            relatedUgMajorNames: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '本省对应普通本科专业名称列表（如 ["服装设计与工程"]；请勿混入不同学位门类的艺术类专业）'
+            },
+            relatedZkMajorCode: {
+              type: 'string',
+              description: '对应高职专科 2021 目录 6 位专业代码（如 480402），用于直查教育部官方全量备案库'
+            },
+            relatedZkMajorName: {
+              type: 'string',
+              description: '对应高职专科专业名称（如 服装设计与工艺），用于教育部备案库与专科投档表精准匹配'
+            },
+            excludeMajorNames: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '需要排除的近似但不同门类专业名（如 ["服装与服饰设计"]）'
+            },
+            province: { type: 'string', description: '服务省份（如 山东省 / 浙江省）' },
+            hostSchool: { type: 'string', description: '可选：本校全称（如 山东科技职业大学）' },
+            urls: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                '可选：官方招考公告页（程序自动提取页内 .xls/.xlsx/.csv 附件下载）或直接表格链接（如 sdzk.cn / 各省教育考试院链接）'
+            },
+            localFileNames: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '可选：项目目录内已上传的官方招生计划/志愿指南/投档表文件名（.xls/.xlsx/.csv）'
+            },
+            autoDiscoverOfficialSources: {
+              type: 'boolean',
+              description: '是否自动直连教育部官方备案库并在山东省自动扫描 sdzk.cn 官方历年投档表（默认 true）'
+            },
+            moeYear: { type: 'number', description: '教育部高职专业备案快照年份（默认 2026）' },
+            outputFileName: {
+              type: 'string',
+              description: '可选：将结构化权威解析结果落盘项目目录的文件名（默认 官方院校与招生计划解析结果.md）'
+            }
+          },
+          required: ['majorName', 'province'],
+          additionalProperties: false
+        },
+        execute: async (
+          _id,
+          params: {
+            majorName: string;
+            majorCode?: string;
+            relatedUgMajorNames?: string[];
+            relatedZkMajorCode?: string;
+            relatedZkMajorName?: string;
+            excludeMajorNames?: string[];
+            province: string;
+            hostSchool?: string;
+            urls?: string[];
+            localFileNames?: string[];
+            autoDiscoverOfficialSources?: boolean;
+            moeYear?: number;
+            outputFileName?: string;
+          }
+        ) => {
+          try {
+            const localFiles: Array<{ fileName: string; buffer: Buffer }> = [];
+            const missingLocal: string[] = [];
+            for (const fn of params.localFileNames || []) {
+              const clean = String(fn || '').trim();
+              if (!clean) continue;
+              const hit = readProjectFileBufferByNameForUser(appDb, user.tenantId, user.id, projectId, clean);
+              if (hit) localFiles.push({ fileName: hit.file.name, buffer: hit.buffer });
+              else missingLocal.push(clean);
+            }
+            const parsed = await parseOfficialCollegeData({
+              majorName: params.majorName,
+              majorCode: params.majorCode,
+              relatedUgMajorNames: params.relatedUgMajorNames,
+              relatedZkMajorCode: params.relatedZkMajorCode,
+              relatedZkMajorName: params.relatedZkMajorName,
+              excludeMajorNames: params.excludeMajorNames,
+              province: params.province,
+              hostSchool: params.hostSchool,
+              urls: params.urls,
+              localFiles,
+              autoDiscoverOfficialSources: params.autoDiscoverOfficialSources !== false,
+              cacheDir: appDb.cacheDir,
+              moeYear: params.moeYear
+            });
+            const outName = (params.outputFileName || '官方院校与招生计划解析结果.md').trim();
+            if (outName) {
+              upsertProjectFileForUser(
+                appDb,
+                user.tenantId,
+                user.id,
+                projectId,
+                outName,
+                Buffer.from(parsed.markdownReport, 'utf8'),
+                undefined,
+                `${bot?.name || 'Telo'} 解析官方院校备案库与招考原表`,
+                artifactSourceMeta
+              );
+              emit('project_files_changed', { projectId });
+            }
+            const missingNote =
+              missingLocal.length > 0 ? `\n\n> ⚠️ 以下本地文件未在项目目录找到：${missingLocal.join('、')}` : '';
+            return {
+              content: [{ type: 'text', text: `${parsed.markdownReport}${missingNote}` }],
+              details: {
+                ok: parsed.ok,
+                outputFileName: outName,
+                provincialOrdinaryBachelorsCount: parsed.provincialOrdinaryBachelors.length,
+                discoveredVocationalBachelorsCount: parsed.discoveredVocationalBachelors.length,
+                provincialHigherVocationalsCount: parsed.provincialHigherVocationals.length,
+                workbooksParsedCount: parsed.workbooksParsed.length,
+                sourcesCount: parsed.sources.length,
+                warnings: parsed.warnings
+              }
+            };
+          } catch (err) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `解析官方院校与招考表格失败：${err instanceof Error ? err.message : String(err)}`
+                }
+              ],
+              details: { ok: false },
               isError: true
             };
           }

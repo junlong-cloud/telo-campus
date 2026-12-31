@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
 import { Router } from 'express';
+import * as XLSX from 'xlsx';
 import type {
   BrowserActionRequest,
   BrowserInteractiveElementDTO,
@@ -16,6 +17,7 @@ import type { AuthedRequest } from './auth.js';
 import type { AppDatabase } from './db.js';
 import { readProjectFileBufferForUser } from './files.js';
 import { normalizeExtTargetUrl, type BrowserExtensionBridge } from './browser-ext-bridge.js';
+import { extractOfficialSpreadsheetLinksFromHtml } from './official-college-parser.js';
 import { fetchWithSsrfGuard } from './ssrf.js';
 
 const VIEWPORT_WIDTH = 1024;
@@ -2043,14 +2045,56 @@ export class BrowserEngineManager {
         throw new Error(`HTTP ${resp.status}`);
       }
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-      const rawBody = decodeResponseBuffer(await resp.arrayBuffer(), contentType);
-      isHtml = !contentType || contentType.includes('html') || contentType.includes('xml');
-      if (isHtml) {
-        const parsed = stripHtmlToText(rawBody);
-        title = parsed.title;
-        text = parsed.text;
+      const rawArrBuf = await resp.arrayBuffer();
+      const isSpreadsheet =
+        /\.(?:xls|xlsx|csv)(?:[?#]|$)/i.test(finalUrl) ||
+        /excel|spreadsheet|ms-excel|text\/csv/i.test(contentType);
+      if (isSpreadsheet) {
+        isHtml = false;
+        try {
+          const wb = XLSX.read(Buffer.from(rawArrBuf), { type: 'buffer' });
+          const sheetName = wb.SheetNames[0] || 'Sheet1';
+          const sheet = wb.Sheets[sheetName];
+          const rows: unknown[][] = sheet
+            ? (XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }) as unknown[][])
+            : [];
+          const previewLines = rows
+            .slice(0, 15)
+            .map((r, i) => `R${i + 1}: ${r.map((c) => String(c ?? '').trim()).filter(Boolean).join(' | ')}`)
+            .join('\n');
+          title = decodeURIComponent(path.basename(new URL(finalUrl).pathname) || finalUrl);
+          text = [
+            `【官方电子表格直读预览】工作表：${wb.SheetNames.join('、')}，共 ${rows.length} 行。`,
+            `提示：若需按专业名称/代码/省份自动过滤全量院校名录与历年招生计划，请直接调用 parse_official_college_data(urls=["${finalUrl}"], ...)。`,
+            '',
+            previewLines
+          ].join('\n');
+        } catch {
+          text = `该链接指向电子表格文件（${finalUrl}，${rawArrBuf.byteLength} 字节），请调用 parse_official_college_data(urls=["${finalUrl}"], ...) 进行结构化解析。`;
+        }
       } else {
-        text = rawBody.trim();
+        const rawBody = decodeResponseBuffer(rawArrBuf, contentType);
+        isHtml = !contentType || contentType.includes('html') || contentType.includes('xml');
+        if (isHtml) {
+          const parsed = stripHtmlToText(rawBody);
+          title = parsed.title;
+          text = parsed.text;
+          const attachmentLinks = extractOfficialSpreadsheetLinksFromHtml(rawBody, finalUrl, [
+            'xls',
+            'xlsx',
+            'csv',
+            'pdf'
+          ]);
+          if (attachmentLinks.length > 0) {
+            const linkLines = attachmentLinks
+              .slice(0, 12)
+              .map((lnk, idx) => `${idx + 1}. [${lnk.ext.toUpperCase()}] ${lnk.title} => ${lnk.url}`)
+              .join('\n');
+            text = `${text}\n\n【页面附带官方表格/文档下载链接（.xls/.xlsx/.csv 可直接传给 parse_official_college_data 自动解析）】\n${linkLines}`.trim();
+          }
+        } else {
+          text = rawBody.trim();
+        }
       }
     } catch (err) {
       if (err instanceof BrowserValidationError) throw err;

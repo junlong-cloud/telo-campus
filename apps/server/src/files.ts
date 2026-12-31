@@ -362,6 +362,12 @@ function guessMime(ext: string): string {
     case 'JPG':
     case 'JPEG':
       return 'image/jpeg';
+    case 'WEBP':
+      return 'image/webp';
+    case 'MP4':
+      return 'video/mp4';
+    case 'WAV':
+      return 'audio/wav';
     default:
       return 'text/plain';
   }

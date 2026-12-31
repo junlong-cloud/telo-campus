@@ -16,7 +16,11 @@ export const DEFAULT_TOOL_SPILL_READ_MAX_CHARS = 4_500;
 const SPILL_ID_RE = /^spill_\d{2,4}$/;
 const SPILL_STUB_PREFIX = '[Harness 大结果已落盘';
 const SKILL_DOC_TOOLS = new Set(['load_skill_guide', 'read_skill_reference']);
-const LOCAL_DOC_READ_TOOLS = new Set(['read_project_file', 'read_knowledge_base_file']);
+const LOCAL_DOC_READ_TOOLS = new Set([
+  'read_project_file',
+  'read_knowledge_base_file',
+  'parse_official_college_data'
+]);
 
 export interface ToolSpillMeta {
   spillId: string;

@@ -1142,6 +1142,17 @@ export class PiRuntimeManager {
           bot.toolIds.includes(toolName)
         );
       }
+      if (toolName === 'parse_official_college_data') {
+        if (bot.roleType === 'coordinator') return false;
+        return (
+          bot.toolMode === 'all' ||
+          bot.slug === 'researcher' ||
+          bot.slug === 'sheet-analyst' ||
+          bot.slug === 'teaching-expert' ||
+          bot.slug === 'doc-writer' ||
+          bot.toolIds.includes(toolName)
+        );
+      }
       if (toolName === 'inspect_office_deliverable') {
         return (
           bot.toolMode === 'all' ||
@@ -2186,8 +2197,11 @@ export class PiRuntimeManager {
                 ? `一键绘制调研图表 ${String(argObj.chartsSpecFileName || 'survey_charts_spec.json')}`
                 : `确定性拼装调研报告与 14 附件 ${String(argObj.exportDocxFileName || argObj.outputMdFileName || '')}`,
           create_pptx_deck: `制作 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
+          parse_official_college_data: `解析官方院校备案库与招考表格（${String(argObj.province || '')}·${String(argObj.majorName || '')}）`,
           read_pptx_deck: `读取 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
           edit_pptx_deck: `局部修改 PPT ${String(argObj.fileName || '演示文稿.pptx')}`,
+          extract_lesson_media: `从「${String(argObj.sourceFileName || '教案')}」按小节精准拆图`,
+          render_microcourse: `渲染动画微课 ${String(argObj.outputMp4Name || argObj.storyboardFileName || 'storyboard.json')}`,
           patch_docx_section: `局部修改 Word ${String(argObj.fileName || '文档.docx')}`,
           patch_xlsx_cells: `局部修改表格 ${String(argObj.fileName || '表格.xlsx')}`,
           inspect_office_deliverable: `交付前质检 ${String(argObj.fileName || '成品文档')}`,

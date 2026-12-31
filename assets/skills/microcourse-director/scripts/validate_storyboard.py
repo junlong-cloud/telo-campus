@@ -466,7 +466,12 @@ def validate(data):
 
     # ---------------- G7: 防审美跑偏与缺高光 ----------------
     g7_issues = []
-    raw_dump = json.dumps(data, ensure_ascii=False)
+    # 排除生图/生视频否定约束字段（negativeConstraints）后再扫廉价黑名单词，避免“无霓虹光/无卡通头像”误报
+    raw_dump = re.sub(
+        r'"negativeConstraints"\s*:\s*(?:"(?:\\.|[^"\\])*"|\[[\s\S]*?\])',
+        '"negativeConstraints":""',
+        json.dumps(data, ensure_ascii=False),
+    )
     slop_hits = [pat for pat in BANNED_SLOP_PATTERNS if re.search(pat, raw_dump, re.IGNORECASE)]
     if slop_hits:
         g7_issues.append(f"命中禁用廉价样式或空泛偷懒词：{slop_hits}")

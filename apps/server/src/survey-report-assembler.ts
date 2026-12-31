@@ -1415,8 +1415,8 @@ function projectCollegeDirectoryTableTo4Cols(tableMd: string): string {
       .split('|')
       .map((c) => c.trim());
   const hdr = split(lines[0]!);
-  const nameIdx = hdr.findIndex((h) => /院校名称|学校名称|高校名称/.test(h));
-  const typeIdx = hdr.findIndex((h) => /学校类型|办学层次|层次.*性质|类别/.test(h));
+  const nameIdx = hdr.findIndex((h) => /院校全称|院校名称|学校名称|高校名称/.test(h));
+  const typeIdx = hdr.findIndex((h) => /学校类型|办学类型|办学层次|层次.*性质|类别/.test(h));
   const locIdx = hdr.findIndex((h) => /所在地|地区|省市|城市/.test(h));
   if (nameIdx < 0 || typeIdx < 0 || locIdx < 0) return tableMd;
 

@@ -243,6 +243,7 @@ test('Pillar 2 — Pluggable Tool Registry & Campus Web Edition Policy Isolation
     'interaction-tools',
     'file-tools',
     'office-tools',
+    'microcourse-tools',
     'web-tools'
   ]);
   const unregister = registerWorkspaceToolModule({

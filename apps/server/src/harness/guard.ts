@@ -119,11 +119,34 @@ export const ALL_TOOL_CATALOG: ToolCatalogItemDTO[] = [
     isWrite: true
   },
   {
+    id: 'parse_official_college_data',
+    name: 'parse_official_college_data',
+    label: '解析官方院校备案库与招考表格',
+    group: 'campus-safe',
+    description: '直连教育部全国职业院校专业设置管理平台官方备案库，并自动下载/解析省教育招生考试院及本地上传的 .xls/.xlsx/.csv 投档与招生计划原表，输出零遗漏、零编造的院校全集与近5年招生计划对照表。'
+  },
+  {
     id: 'create_pptx_deck',
     name: 'create_pptx',
     label: '制作可编辑 PPT (.pptx)',
     group: 'campus-safe',
     description: '按结构化大纲与 4 套高校主题色板直接生成 16:9 原生可编辑 .pptx 演示文稿（含 6 种版式与演讲者备注），写入项目并自动留存快照。',
+    isWrite: true
+  },
+  {
+    id: 'extract_lesson_media',
+    name: 'extract_lesson_media',
+    label: '教案/课件按小节精准拆图',
+    group: 'campus-safe',
+    description: '从教师上传的 .docx 教案或 .pptx 课件中按所属小节精准提取真实原图（严禁跨小节借图），写入 assets/teacher/ 与清单。',
+    isWrite: true
+  },
+  {
+    id: 'render_microcourse',
+    name: 'render_microcourse',
+    label: '渲染 AI 动画微课成片与交互课件',
+    group: 'campus-safe',
+    description: '对通过 8 项防偷懒质检的 storyboard.json 执行 20 积木分段缓存渲染，输出 1080p BT.709 成片 MP4、无配乐干轨 WAV、2×2 关键帧质检拼图与同源交互动态课件 HTML。',
     isWrite: true
   },
   {
@@ -412,6 +435,8 @@ export const PHASE_BOUNDARY_TOOLS = new Set([
   'assemble_survey_report',
   'create_pptx_deck',
   'edit_pptx_deck',
+  'extract_lesson_media',
+  'render_microcourse',
   'patch_docx_section',
   'patch_xlsx_cells',
   'write_project_file',
@@ -425,6 +450,8 @@ export const PHASE_BOUNDARY_LABELS: Record<string, string> = {
   assemble_survey_report: '调研终稿拼装与回填完成',
   create_pptx_deck: 'PPTX 生成完成',
   edit_pptx_deck: 'PPTX 改页完成',
+  extract_lesson_media: '教案按小节拆图完成',
+  render_microcourse: 'AI 动画微课成片渲染完成',
   patch_docx_section: 'Word 局部改稿完成',
   patch_xlsx_cells: 'Excel 局部改表完成',
   write_project_file: '阶段文件落盘',
@@ -438,7 +465,9 @@ const FINAL_DELIVERY_WRITE_TOOLS = new Set([
   'assemble_survey_report',
   'export_office_document',
   'create_pptx_deck',
-  'edit_pptx_deck'
+  'edit_pptx_deck',
+  'extract_lesson_media',
+  'render_microcourse'
 ]);
 
 export class HarnessGuard {
@@ -950,6 +979,8 @@ export function detectPhantomDeliveryClaim(opts: {
         'assemble_survey_report',
         'create_pptx_deck',
         'edit_pptx_deck',
+        'extract_lesson_media',
+        'render_microcourse',
         'run_project_script'
       ].includes(t.toolName)
   );
