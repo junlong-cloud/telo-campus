@@ -270,7 +270,7 @@ export function isInternalSelfFootnote(src: EvidenceSourceItem, meta: SurveyRepo
 
   // External national / provincial / municipal / industry / peer-college authoritative sources are kept
   const externalAuthoritativeRe =
-    /教育部|工信部|工业和信息化部|人社部|人力资源|发改委|国家统计局|海关总署|商务部|财政部|市场监管|国家数据局|国务院|省人民政府|省政府|省工信厅|省教育厅|省发改委|省商务厅|省人社厅|市政府|市人民政府|市工信局|市商务局|市人社局|行业协会|纺织工业联合会|服装协会|职教集团|大众日报|齐鲁网|人民网|新华|中国纺织报|科创中国|职业分类大典|国家职业技能标准|专业简介|专业教学标准|教职成|工信部联|鲁工信|青岛大学|山东理工大学|德州学院|招生网|招生信息网/;
+    /教育部|工信部|工业和信息化部|人社部|人力资源|发改委|国家统计局|海关总署|商务部|财政部|市场监管|国家数据局|科技部|国务院|省人民政府|省政府|省工信厅|省教育厅|省发改委|省商务厅|省人社厅|省科技厅|省统计局|市政府|市人民政府|市工信局|市商务局|市人社局|市统计局|行业协会|联合会|产业联盟|学会|职教集团|大众日报|齐鲁网|人民网|新华|中国纺织报|科创中国|职业分类大典|国家职业技能标准|专业简介|专业教学标准|教职成|工信部联|鲁工信|招生网|招生信息网|教育招生考试院/;
   if (
     externalAuthoritativeRe.test(agency) ||
     /职业分类大典|国家职业技能标准|专业简介（2022|专业教学标准|教职成〔|工信部联|鲁工信/.test(title)
@@ -325,7 +325,7 @@ export function sanitizeOfficialFootnote(src: EvidenceSourceItem, meta: SurveyRe
       .replace(/确认态[（(]\s*Confirmed\s*[)）]/gi, '')
       .replace(/确认态/g, '')
       .replace(/(?:原文(?:要点)?核到|摘要核到待复核|摘要核到)/g, '')
-      .replace(/(?:山科职本)?(?:280402\s*)?(?:专业)?本体(?:知识)?库(?:已审定实例)?[（(]?[^）)]*[）)]?[：:]?/g, schoolOrg)
+      .replace(/(?:山科职本)?(?:\d{6}\s*)?(?:专业)?本体(?:知识)?库(?:已审定实例)?[（(]?[^）)]*[）)]?[：:]?/g, schoolOrg)
       .replace(/山科职本专业本体(?:知识库)?/g, schoolOrg)
       .replace(/专业本体(?:知识)?库|本体库\s*\d{4}\s*版|本体库|专业本体/g, '学校专业建设档案')
       .replace(/语义已审定/g, '现行标准')
@@ -1327,12 +1327,15 @@ function resolveAppendixSection(
       const blocks = parseAllMarkdownTableBlocks(b1).filter(
         (b) => !tierExcl.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}\n${b.headerRow}`)
       );
+      const provBase = (meta.serviceProvince || '山东').replace(/(?:省|市|自治区)$/, '');
+      const cityBase = (meta.serviceCity || '潍坊').replace(/市$/, '');
+      const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const dedicatedKw =
         num === 5
           ? /全国各地|全国龙头|国家级.*集群/
           : num === 6
-            ? /省级口径|本省重点|山东省（省级|全省龙头/
-            : /地市级|县市区|本市特色|潍坊市（地市/;
+            ? new RegExp(`省级口径|本省重点|${escRe(provBase)}省?（省级|全省龙头`)
+            : new RegExp(`地市级|县市区|本市特色|${escRe(cityBase)}市?（地市`);
       const dedicated = blocks.find(
         (b) =>
           dedicatedKw.test(`${b.sectionHeading}\n${b.heading}\n${b.caption}`) &&
@@ -1343,12 +1346,14 @@ function resolveAppendixSection(
         return { markdown: `## 附件 ${num}：${APPENDIX_TITLES[num]}\n\n${txt}`, fromTemplate: false };
       }
       // Otherwise slice distinct tier rows from combined B1 enterprise/cluster/industry tables so 5/6/7 NEVER duplicate
+      const provRowRe = new RegExp(`^\\|\\s*(?:\\*\\*)?(?:全省龙头|本省龙头|${escRe(provBase)}省?|全省|本省|省级)`);
+      const cityRowRe = new RegExp(`^\\|\\s*(?:\\*\\*)?(?:${escRe(cityBase)}龙头|${escRe(cityBase)}市?|本市|地市|诸城|高密|昌邑|寒亭|青州)`);
       const rowPred =
         num === 5
           ? (r: string) => /^\|\s*(?:\*\*)?全国(?:\*\*|\s*\|)/.test(r.trim())
           : num === 6
-            ? (r: string) => /^\|\s*(?:\*\*)?(?:全省龙头|本省龙头|山东省?|全省|本省|省级)/.test(r.trim())
-            : (r: string) => /^\|\s*(?:\*\*)?(?:潍坊龙头|潍坊市?|本市|地市|诸城|高密|昌邑|寒亭|青州)/.test(r.trim());
+            ? (r: string) => provRowRe.test(r.trim())
+            : (r: string) => cityRowRe.test(r.trim());
       // Prefer enterprise tables for 6/7 and national industry base table for 5 (avoiding repeating Appendix 2 org rows)
       const ranked = [...blocks].sort((a, b) => {
         const score = (x: typeof a) =>

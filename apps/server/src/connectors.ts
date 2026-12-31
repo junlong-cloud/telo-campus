@@ -1591,11 +1591,17 @@ export function resolveConfiguredSearchConnector(
     if (isBocha) {
       const key = extractApiKey(row);
       if (key) return { provider: 'bocha', apiKey: key, connectorName: row.name };
+      if (row.secret_enc) {
+        console.warn(`[connectors] 已启用搜索连接器「${row.name}」(${row.id}) 的加密密钥无法用当前 .master-key 解密，请在「设置 → 连接器」重新保存 API Key`);
+      }
     }
     const isTavily = preset === 'tavily-search' || url.includes('tavily.com') || /\btavily\b/.test(name);
     if (isTavily) {
       const key = extractApiKey(row);
       if (key) return { provider: 'tavily', apiKey: key, connectorName: row.name };
+      if (row.secret_enc) {
+        console.warn(`[connectors] 已启用搜索连接器「${row.name}」(${row.id}) 的加密密钥无法用当前 .master-key 解密，请在「设置 → 连接器」重新保存 API Key`);
+      }
     }
   }
 
