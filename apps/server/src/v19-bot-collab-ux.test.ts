@@ -146,6 +146,29 @@ test('v19 Bot Collab UX #2: Phased Review Card detection and verification points
   });
   assert.ok(reviewConciseFilesOnly, 'Should auto-trigger phased review card when A1-A3 batch files land cleanly');
   assert.equal(reviewConciseFilesOnly.batchNumber, 1);
+
+  // Regression: recap mentioning earlier batch ("第 1 批已确认，第 2 批已补齐") must classify by highest deliverable batch (B=2, C=3)
+  const reviewBatch2WithRecap = detectPhasedReview({
+    content: '第 1 批的 A1/A3 已由您确认；本轮补齐 A2 和 B1，第 2 批基础材料已全部补齐，请您审定：\n- 产业规模与岗位缺口已核实。',
+    attachments: [
+      { fileId: 'f7', projectId: 'p1', name: 'A2-国家与省市政策依据清单.md', ext: 'MD' },
+      { fileId: 'f8', projectId: 'p1', name: 'B1-纺织服装产业与人才需求调研.md', ext: 'MD' }
+    ]
+  });
+  assert.ok(reviewBatch2WithRecap);
+  assert.equal(reviewBatch2WithRecap.batchNumber, 2, 'Batch 2 recap mentioning 第 1 批 must still advance to Batch 3');
+  assert.ok(reviewBatch2WithRecap.confirmPrompt.includes('第 3 批'));
+
+  const reviewBatch3WithRecap = detectPhasedReview({
+    content: '第 2 批已确认通过，目前缺少的第 3 批现已补齐并保存，请审定：\n- 校本条件与五件套调研工具已就绪。',
+    attachments: [
+      { fileId: 'f9', projectId: 'p1', name: 'C1-校本条件与问卷调研诊断.md', ext: 'MD' },
+      { fileId: 'f10', projectId: 'p1', name: 'C2-下游人培能力项与课程建议清单.md', ext: 'MD' }
+    ]
+  });
+  assert.ok(reviewBatch3WithRecap);
+  assert.equal(reviewBatch3WithRecap.batchNumber, 3, 'Batch 3 recap mentioning 第 2 批 must advance to final Word report');
+  assert.equal(reviewBatch3WithRecap.confirmLabel, '确认并生成正式终稿');
 });
 
 test('v19 Bot Collab UX #3 & #4: Structured delegation steps, single-step retry (channel & session), and preference learning loop', async () => {

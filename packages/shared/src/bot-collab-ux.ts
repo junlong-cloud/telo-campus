@@ -218,9 +218,15 @@ export function detectPhasedReview(opts: {
   const hasWaitingCue = WAITING_REVIEW_CUE_RE.test(content);
   const stageMatch = PHASE_STAGE_CUE_RE.exec(content);
 
-  const fileNameBatchMatch = deliverables
+  const fileNameBatchNums = deliverables
     .map((f) => /^(?:attachments\/)?([A-C])[1-9][-—_]/i.exec(f.name))
-    .find(Boolean);
+    .filter((m): m is RegExpExecArray => Boolean(m && m[1]))
+    .map((m) => {
+      const letter = m[1]!.toUpperCase();
+      return letter === 'A' ? 1 : letter === 'B' ? 2 : 3;
+    });
+  const maxFileBatch = fileNameBatchNums.length > 0 ? Math.max(...fileNameBatchNums) : null;
+  const fileNameBatchMatch = maxFileBatch !== null;
   const hasFinalDocx = deliverables.some((f) => /\.docx$/i.test(f.name) || (f.ext || '').toLowerCase() === 'docx');
   const isBlockedFailure = /未落盘|核查未通过|进度受阻/.test(content) && !fileNameBatchMatch;
 
@@ -232,21 +238,34 @@ export function detectPhasedReview(opts: {
 
   let batchNumber: number | null = null;
   let stageUnit: '批' | '阶段' = '批';
-  if (stageMatch) {
-    if (stageMatch[1]) {
-      batchNumber = parseChineseOrArabicStageNum(stageMatch[1]);
-      stageUnit = stageMatch[2] === '阶段' ? '阶段' : '批';
-    } else if (stageMatch[3]) {
-      batchNumber = parseChineseOrArabicStageNum(stageMatch[3]);
-      stageUnit = '阶段';
-    } else if (stageMatch[4]) {
-      const letter = stageMatch[4].toUpperCase();
-      batchNumber = letter === 'A' ? 1 : letter === 'B' ? 2 : letter === 'C' ? 3 : null;
-      stageUnit = '批';
+  if (maxFileBatch !== null) {
+    // Ground truth: highest batch letter among newly attached deliverables (C > B > A)
+    // Prevents prose recaps like "第 1 批已确认，第 2 批已补齐" from misclassifying Batch 2 as Batch 1!
+    batchNumber = maxFileBatch;
+    stageUnit = '批';
+  } else {
+    const completedBatchMatch =
+      /(?:第\s*([一二三四五六1-6])\s*(批|阶段)[^。\n]{0,24}(?:已(?:全部)?(?:整理|补齐|完成|生成|保存|落盘)|待审定|要点)|(?:缺少的是|本轮补齐)第\s*([一二三四五六1-6])\s*(批|阶段))/.exec(
+        content
+      );
+    if (completedBatchMatch) {
+      const numRaw = completedBatchMatch[1] || completedBatchMatch[3];
+      const unitRaw = completedBatchMatch[2] || completedBatchMatch[4];
+      batchNumber = numRaw ? parseChineseOrArabicStageNum(numRaw) : null;
+      stageUnit = unitRaw === '阶段' ? '阶段' : '批';
+    } else if (stageMatch) {
+      if (stageMatch[1]) {
+        batchNumber = parseChineseOrArabicStageNum(stageMatch[1]);
+        stageUnit = stageMatch[2] === '阶段' ? '阶段' : '批';
+      } else if (stageMatch[3]) {
+        batchNumber = parseChineseOrArabicStageNum(stageMatch[3]);
+        stageUnit = '阶段';
+      } else if (stageMatch[4]) {
+        const letter = stageMatch[4].toUpperCase();
+        batchNumber = letter === 'A' ? 1 : letter === 'B' ? 2 : letter === 'C' ? 3 : null;
+        stageUnit = '批';
+      }
     }
-  } else if (fileNameBatchMatch && fileNameBatchMatch[1]) {
-    const letter = fileNameBatchMatch[1].toUpperCase();
-    batchNumber = letter === 'A' ? 1 : letter === 'B' ? 2 : letter === 'C' ? 3 : null;
   }
 
   // If no batch number and no markdown/office deliverable, skip to avoid noisy false positives
@@ -343,11 +362,11 @@ export function detectPhasedReview(opts: {
   }
 
   const isFinalBatchBeforeReport =
-    batchNumber === 3 && /总稿|终稿|word|docx|综合导出|正式调研报告/i.test(content);
+    batchNumber === 3 && !/第\s*[四4]\s*批/.test(content);
 
   const confirmLabel = isFinalBatchBeforeReport ? '确认并生成正式终稿' : '确认并继续下一批';
   const confirmPrompt = isFinalBatchBeforeReport
-    ? `第 3 批附件已审阅确认，请综合前序各批附件生成正式终稿与交接表。`
+    ? `第 3 批附件已审阅确认，请综合前序各批附件生成正式调研报告 Word 版本。`
     : batchNumber !== null
       ? `${stageLabelCore}已审阅确认，请按当前口径继续推进第 ${batchNumber + 1} ${stageUnit}。`
       : '本批阶段成果已审阅确认，请继续推进下一批。';
