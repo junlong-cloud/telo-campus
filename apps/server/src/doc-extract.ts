@@ -329,34 +329,75 @@ function detectWordHeadingLevel(pXml: string, plainText: string): number | null 
   return null;
 }
 
-function extractWordRuns(pXml: string): DocxRunDTO[] {
-  const runs: DocxRunDTO[] = [];
-  const runMatches = pXml.matchAll(/<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g);
-  for (const rm of runMatches) {
-    const rXml = rm[1] || '';
-    const rPrMatch = /<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/.exec(rXml);
-    const rPr = rPrMatch ? rPrMatch[1]! : '';
-    const bold = /<w:b(?:\s|\/|>)/.test(rPr) && !/<w:b\b[^>]*w:val="(?:0|false)"/.test(rPr);
-    const italic = /<w:i(?:\s|\/|>)/.test(rPr) && !/<w:i\b[^>]*w:val="(?:0|false)"/.test(rPr);
-
-    const normalized = rXml
-      .replace(/<w:tab\b[^>]*\/>/g, '\t')
-      .replace(/<w:(?:br|cr)\b[^>]*\/>/g, '\n');
-    const parts: string[] = [];
-    for (const tm of normalized.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|\n|\t/g)) {
-      if (tm[0] === '\n' || tm[0] === '\t') {
-        parts.push(tm[0]);
-      } else if (tm[1]) {
-        parts.push(decodeXmlEntities(tm[1]));
+function parseWordHyperlinkRels(relsXml?: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!relsXml) return map;
+  for (const m of relsXml.matchAll(/<Relationship\b([^>]+)\/?>/g)) {
+    const attrs = m[1] || '';
+    const idM = /\bId="([^"]+)"/.exec(attrs);
+    const targetM = /\bTarget="([^"]+)"/.exec(attrs);
+    if (idM && targetM) {
+      const target = decodeXmlEntities(targetM[1]!).trim();
+      if (/^https?:\/\//i.test(target)) {
+        map.set(idM[1]!, target);
       }
     }
-    const text = parts.join('');
-    if (!text) continue;
-    const prev = runs[runs.length - 1];
-    if (prev && Boolean(prev.bold) === bold && Boolean(prev.italic) === italic) {
-      prev.text += text;
-    } else {
-      runs.push({ text, ...(bold ? { bold: true } : {}), ...(italic ? { italic: true } : {}) });
+  }
+  return map;
+}
+
+function appendWordRunXml(rXml: string, runs: DocxRunDTO[], href?: string): void {
+  const fnRefMatch = /<w:footnoteReference\b[^>]*w:id="(\d+)"/.exec(rXml);
+  if (fnRefMatch) {
+    const fid = Number(fnRefMatch[1]);
+    if (Number.isFinite(fid) && fid > 0) {
+      runs.push({ text: String(fid), sup: true, footnoteId: fid });
+      return;
+    }
+  }
+  const rPrMatch = /<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/.exec(rXml);
+  const rPr = rPrMatch ? rPrMatch[1]! : '';
+  const bold = /<w:b(?:\s|\/|>)/.test(rPr) && !/<w:b\b[^>]*w:val="(?:0|false)"/.test(rPr);
+  const italic = /<w:i(?:\s|\/|>)/.test(rPr) && !/<w:i\b[^>]*w:val="(?:0|false)"/.test(rPr);
+
+  const normalized = rXml
+    .replace(/<w:tab\b[^>]*\/>/g, '\t')
+    .replace(/<w:(?:br|cr)\b[^>]*\/>/g, '\n');
+  const parts: string[] = [];
+  for (const tm of normalized.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|\n|\t/g)) {
+    if (tm[0] === '\n' || tm[0] === '\t') {
+      parts.push(tm[0]);
+    } else if (tm[1]) {
+      parts.push(decodeXmlEntities(tm[1]));
+    }
+  }
+  const text = parts.join('');
+  if (!text) return;
+  const prev = runs[runs.length - 1];
+  if (prev && !prev.sup && Boolean(prev.bold) === bold && Boolean(prev.italic) === italic && (prev.href || '') === (href || '')) {
+    prev.text += text;
+  } else {
+    runs.push({
+      text,
+      ...(bold ? { bold: true } : {}),
+      ...(italic ? { italic: true } : {}),
+      ...(href ? { href } : {})
+    });
+  }
+}
+
+function extractWordRuns(pXml: string, relsMap?: Map<string, string>): DocxRunDTO[] {
+  const runs: DocxRunDTO[] = [];
+  const tokenRe = /<w:hyperlink\b([^>]*)>([\s\S]*?)<\/w:hyperlink>|<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g;
+  for (const m of pXml.matchAll(tokenRe)) {
+    if (m[2] !== undefined) {
+      const ridM = /\br:id="([^"]+)"/.exec(m[1] || '');
+      const href = ridM && relsMap ? relsMap.get(ridM[1]!) : undefined;
+      for (const rm of m[2].matchAll(/<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g)) {
+        appendWordRunXml(rm[1] || '', runs, href);
+      }
+    } else if (m[3] !== undefined) {
+      appendWordRunXml(m[3], runs);
     }
   }
   return runs;
@@ -394,6 +435,8 @@ export function extractDocxStructuredPreview(buffer: Buffer, maxBlocks = 260): D
     const entries = readZipArchive(buffer);
     const docEntry = entries.get('word/document.xml');
     if (!docEntry) return null;
+    const docRelsMap = parseWordHyperlinkRels(entries.get('word/_rels/document.xml.rels')?.toString('utf8'));
+    const fnRelsMap = parseWordHyperlinkRels(entries.get('word/_rels/footnotes.xml.rels')?.toString('utf8'));
     const xml = docEntry.toString('utf8');
     const bodyMatch = xml.match(/<w:body[^>]*>([\s\S]*)<\/w:body>/);
     const bodyXml = bodyMatch ? bodyMatch[1]! : xml;
@@ -428,7 +471,7 @@ export function extractDocxStructuredPreview(buffer: Buffer, maxBlocks = 260): D
             });
           }
         } else if (blocks.length < maxBlocks) {
-          const runs = extractWordRuns(slice.xml);
+          const runs = extractWordRuns(slice.xml, docRelsMap);
           const cleanText = isList ? text.replace(/^[•·▪◦\-*]\s+/, '') : text;
           const cleanRuns =
             isList && runs.length > 0
@@ -462,10 +505,33 @@ export function extractDocxStructuredPreview(buffer: Buffer, maxBlocks = 260): D
     }
 
     if (blocks.length === 0) return null;
+    const footnotes: Array<{ id: number; text: string; runs: DocxRunDTO[] }> = [];
+    const footEntry = entries.get('word/footnotes.xml');
+    if (footEntry) {
+      const footXml = footEntry.toString('utf8');
+      for (const fm of footXml.matchAll(/<w:footnote\b[^>]*w:id="(\d+)"[^>]*>([\s\S]*?)<\/w:footnote>/g)) {
+        const fid = Number(fm[1]);
+        if (!Number.isFinite(fid) || fid <= 0) continue;
+        const innerXml = fm[2] || '';
+        const fnRuns: DocxRunDTO[] = [];
+        for (const pm of innerXml.matchAll(/<w:p(?:\s[^>]*)?>([\s\S]*?)<\/w:p>/g)) {
+          const pRuns = extractWordRuns(pm[0], fnRelsMap);
+          for (const r of pRuns) {
+            if (!r.sup) fnRuns.push(r);
+          }
+        }
+        const fnText = fnRuns.map((r) => r.text).join('').trim();
+        if (fnText) {
+          footnotes.push({ id: fid, text: fnText, runs: fnRuns });
+        }
+      }
+      footnotes.sort((a, b) => a.id - b.id);
+    }
     return {
       title: docTitle || headings[0]?.text || '',
       headings,
       blocks,
+      ...(footnotes.length > 0 ? { footnotes } : {}),
       totalBlocks: nonEmptyTotal,
       truncated: nonEmptyTotal > blocks.length
     };

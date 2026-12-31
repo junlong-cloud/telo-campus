@@ -147,9 +147,10 @@ test('v19 Bot Collab UX #2: Phased Review Card detection and verification points
   assert.ok(reviewConciseFilesOnly, 'Should auto-trigger phased review card when A1-A3 batch files land cleanly');
   assert.equal(reviewConciseFilesOnly.batchNumber, 1);
 
-  // Regression: recap mentioning earlier batch ("第 1 批已确认，第 2 批已补齐") must classify by highest deliverable batch (B=2, C=3)
+  // Regression: recap mentioning earlier batch ("第 1 批已确认，第 2 批已补齐") and previewing next batch ("之后我推进第 3 批（实训条件对标与课程映射）")
+  // must classify by highest deliverable batch (B=2) AND must NOT steal Batch 3's subtitle!
   const reviewBatch2WithRecap = detectPhasedReview({
-    content: '第 1 批的 A1/A3 已由您确认；本轮补齐 A2 和 B1，第 2 批基础材料已全部补齐，请您审定：\n- 产业规模与岗位缺口已核实。',
+    content: '第 1 批的 A1/A3 已由您确认；本轮补齐 A2 和 B1，第 2 批基础材料已全部补齐，请您审定：\n- 产业规模与岗位缺口已核实。\n请审定后点击下方按钮继续。之后我推进第 3 批（实训条件对标与课程映射）。',
     attachments: [
       { fileId: 'f7', projectId: 'p1', name: 'A2-国家与省市政策依据清单.md', ext: 'MD' },
       { fileId: 'f8', projectId: 'p1', name: 'B1-纺织服装产业与人才需求调研.md', ext: 'MD' }
@@ -157,6 +158,7 @@ test('v19 Bot Collab UX #2: Phased Review Card detection and verification points
   });
   assert.ok(reviewBatch2WithRecap);
   assert.equal(reviewBatch2WithRecap.batchNumber, 2, 'Batch 2 recap mentioning 第 1 批 must still advance to Batch 3');
+  assert.ok(!reviewBatch2WithRecap.stageTitle.includes('实训条件对标'), `Batch 2 card must NOT steal Batch 3 subtitle, got: ${reviewBatch2WithRecap.stageTitle}`);
   assert.ok(reviewBatch2WithRecap.confirmPrompt.includes('第 3 批'));
 
   const reviewBatch3WithRecap = detectPhasedReview({

@@ -530,17 +530,50 @@ export const UnifiedFilePreview: React.FC<UnifiedFilePreviewProps> = ({
                   ) : (
                     <p className={blk.kind === 'list_item' ? 'ufp-docx-li' : 'ufp-docx-p'}>
                       {blk.runs && blk.runs.length > 0
-                        ? blk.runs.map((run, idx) => (
-                            <span
-                              key={idx}
-                              style={{
-                                fontWeight: run.bold ? 600 : undefined,
-                                fontStyle: run.italic ? 'italic' : undefined
-                              }}
-                            >
-                              {run.text}
-                            </span>
-                          ))
+                        ? blk.runs.map((run, idx) =>
+                            run.sup && run.footnoteId ? (
+                              <sup key={idx} style={{ marginLeft: 1, marginRight: 1 }}>
+                                <a
+                                  href={`#ufp-fn-${fileId}-${run.footnoteId}`}
+                                  style={{ color: '#1d4ed8', textDecoration: 'none', fontWeight: 600 }}
+                                  title={`跳转到第 ${run.footnoteId} 条数据来源脚注`}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    document
+                                      .getElementById(`ufp-fn-${fileId}-${run.footnoteId}`)
+                                      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  }}
+                                >
+                                  [{run.text}]
+                                </a>
+                              </sup>
+                            ) : run.href ? (
+                              <a
+                                key={idx}
+                                href={run.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  color: '#1d4ed8',
+                                  textDecoration: 'underline',
+                                  fontWeight: run.bold ? 600 : undefined,
+                                  wordBreak: 'break-all'
+                                }}
+                              >
+                                {run.text}
+                              </a>
+                            ) : (
+                              <span
+                                key={idx}
+                                style={{
+                                  fontWeight: run.bold ? 600 : undefined,
+                                  fontStyle: run.italic ? 'italic' : undefined
+                                }}
+                              >
+                                {run.text}
+                              </span>
+                            )
+                          )
                         : blk.text}
                     </p>
                   )}
@@ -604,6 +637,49 @@ export const UnifiedFilePreview: React.FC<UnifiedFilePreviewProps> = ({
           {doc.truncated && (
             <div className="ufp-docx-more">
               已展示前 {doc.blocks.length} / {doc.totalBlocks} 个内容块，完整精排请下载或用本机 Word 打开查看。
+            </div>
+          )}
+          {doc.footnotes && doc.footnotes.length > 0 && (
+            <div
+              className="ufp-docx-footnotes"
+              style={{
+                marginTop: 24,
+                paddingTop: 14,
+                borderTop: '1px solid rgba(15, 23, 42, 0.14)',
+                fontSize: 12,
+                lineHeight: 1.65,
+                color: '#475569'
+              }}
+            >
+              <div style={{ fontWeight: 600, color: '#0f172a', marginBottom: 8 }}>
+                数据来源与页底脚注（共 {doc.footnotes.length} 条，支持点击原文核对）
+              </div>
+              {doc.footnotes.map((fn) => (
+                <div
+                  key={fn.id}
+                  id={`ufp-fn-${fileId}-${fn.id}`}
+                  style={{ marginBottom: 5, wordBreak: 'break-word' }}
+                >
+                  <span style={{ fontWeight: 600, color: '#1d4ed8', marginRight: 6 }}>[{fn.id}]</span>
+                  {fn.runs && fn.runs.length > 0
+                    ? fn.runs.map((run, idx) =>
+                        run.href ? (
+                          <a
+                            key={idx}
+                            href={run.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ color: '#1d4ed8', textDecoration: 'underline', wordBreak: 'break-all' }}
+                          >
+                            {run.text}
+                          </a>
+                        ) : (
+                          <span key={idx}>{run.text}</span>
+                        )
+                      )
+                    : fn.text}
+                </div>
+              ))}
             </div>
           )}
         </div>

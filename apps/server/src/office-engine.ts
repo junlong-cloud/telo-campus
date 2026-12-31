@@ -258,6 +258,7 @@ function parseInlineRuns(
     bold?: boolean;
     italics?: boolean;
     subtleLinks?: boolean;
+    showUrlInFootnote?: boolean;
     fontFamily?: string;
     footnoteRegistry?: FootnoteRegistry;
     depth?: number;
@@ -387,12 +388,14 @@ function parseInlineRuns(
       } else if (token.startsWith('[')) {
         const mLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
         if (mLink) {
+          const label = mLink[1]!;
+          const url = mLink[2]!;
           runs.push(
             new ExternalHyperlink({
-              link: mLink[2]!,
+              link: url,
               children: [
                 new TextRun({
-                  text: mLink[1]!,
+                  text: label,
                   size,
                   color: base.subtleLinks ? '2C4A7C' : '1D4ED8',
                   bold: base.bold,
@@ -402,6 +405,25 @@ function parseInlineRuns(
               ]
             })
           );
+          // In footnotes, also display the clickable URL visibly when the label is an agency/title rather than the URL itself
+          if (base.showUrlInFootnote && !/^https?:\/\//i.test(label) && !text.includes(url, match.index + token.length)) {
+            runs.push(new TextRun({ text: '（', size, color, font: fontObj }));
+            runs.push(
+              new ExternalHyperlink({
+                link: url,
+                children: [
+                  new TextRun({
+                    text: url,
+                    size: Math.max(16, size - 1),
+                    color: '1D4ED8',
+                    underline: {},
+                    font: makeFont('Consolas')
+                  })
+                ]
+              })
+            );
+            runs.push(new TextRun({ text: '）', size, color, font: fontObj }));
+          }
         } else {
           runs.push(new TextRun({ text: token, size, color, bold: base.bold, font: fontObj }));
         }
@@ -1714,7 +1736,7 @@ export async function buildProDocxBuffer(opts: ProDocxOptions): Promise<Buffer> 
             spacing: { before: 20, after: 40, line: 240 },
             children: [
               new TextRun({ text: ' ', size: 18, color: fnColor, font: makeFont(fnFont) }),
-              ...parseInlineRuns(entry.text, { size: 18, color: fnColor, fontFamily: fnFont, subtleLinks: true })
+              ...parseInlineRuns(entry.text, { size: 18, color: fnColor, fontFamily: fnFont, showUrlInFootnote: true })
             ]
           })
         ]

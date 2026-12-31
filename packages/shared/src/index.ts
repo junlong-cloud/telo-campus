@@ -789,6 +789,15 @@ export interface DocxRunDTO {
   text: string;
   bold?: boolean;
   italic?: boolean;
+  href?: string;
+  sup?: boolean;
+  footnoteId?: number;
+}
+
+export interface DocxFootnoteDTO {
+  id: number;
+  text: string;
+  runs: DocxRunDTO[];
 }
 
 export interface DocxBlockDTO {
@@ -809,6 +818,7 @@ export interface DocxPreviewDTO {
   title: string;
   headings: Array<{ blockIndex: number; level: number; text: string }>;
   blocks: DocxBlockDTO[];
+  footnotes?: DocxFootnoteDTO[];
   totalBlocks: number;
   truncated: boolean;
 }

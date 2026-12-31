@@ -519,7 +519,8 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/项目已审定标杆院校清单/g, '相关院校公开招生与专业建设资料')
     .replace(/项目已审定/g, '公开核查')
     .replace(/本轮(?:检索)?未取得/g, '本次调研暂未取得')
-    .replace(/本轮检索/g, '本次调研检索')
+    .replace(/本轮(?:调研|检索|工作)?/g, '本次调研')
+    .replace(/由科研处在定稿前逐家复核/g, '公开口径以企业官网及最新年报为准')
     .replace(/官网发布日期待核/g, '官网发布日期【待补充：发布机构官网】')
     .replace(/【待核原件】/g, '【待补充：教务处核对原件】')
     .replace(/【待核\s*([^】]+)】/g, '【待补充：教务处核对 $1】')
@@ -538,7 +539,7 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/（可直接派单）/g, '')
     .replace(/序级判读/g, '梯次研判')
     .replace(/落盘至项目目录|真实落盘|已落盘|落盘/g, '整理归档')
-    .replace(/返修/g, '修订完善')
+    .replace(/(?:红队|打回|稿件|退回|二次|首轮|本轮|一轮|精准(?:局部)?|定向)返修/g, '修订完善')
     .replace(/核验状态[：:]?\s*/g, '核查情况：')
     .replace(/待补核/g, '待进一步核查')
     .replace(/^\s*---\s*$/gm, '')
@@ -559,7 +560,7 @@ function stripInternalDraftSubsections(sectionMd: string): string {
         skippingLevel = 0;
       }
       if (
-        /^(?:(?:[一二三四五六七八九十]+|\d+(?:\.\d+)?)[、.．\s]\s*)?(?:编制口径|编制说明|说明|院校选取口径|收录规则|数据规则|引用来源清单|参考来源清单|待补充与待审定|待补充清单|待审定清单|待补清单|使用提示|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径|本轮结论|与第\s*[1-3]\s*批附件的衔接)/.test(
+        /^(?:(?:[一二三四五六七八九十]+|\d+(?:\.\d+)?)[、.．\s]\s*)?(?:编制口径|编制说明|说明|院校选取口径|收录规则|数据规则|引用来源清单|参考来源清单|待补充与待审定|待补充清单|待审定清单|待补清单|使用提示|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径|本轮结论|与第\s*[1-3]\s*批附件的衔接|附[:：]\s*本卷统计口径与处理规则)/.test(
           headingTitle
         )
       ) {
@@ -1028,7 +1029,7 @@ function findBatchFileContent(files: Record<string, string>, pattern: RegExp): s
 }
 
 function ensureAppendix8CourseRow(sectionMd: string, meta: SurveyReportMeta): string {
-  if (/代表性(?:核心)?课程|专业核心课程对比|主干课程对比/.test(sectionMd)) {
+  if (/代表性(?:专业)?(?:核心)?课程|专业核心课程对比|主干课程对比|专业核心课/.test(sectionMd)) {
     return sectionMd;
   }
   const zkCourses =
@@ -1998,6 +1999,14 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     if (sanitizeForPublication) {
       cleanedSection = stripInternalDraftSubsections(cleanedSection);
       cleanedSection = normalizeAppendixTableNumbers(cleanedSection, num);
+      if (num === 8) {
+        if (!/表\s*8-2/.test(cleanedSection.replace(/（详表见表\s*8-2）/g, ''))) {
+          cleanedSection = cleanedSection.replace(/（详表见表\s*8-2）/g, '');
+        }
+        if (!/表\s*8-3/.test(cleanedSection.replace(/（详表见表\s*8-3）/g, ''))) {
+          cleanedSection = cleanedSection.replace(/（详表见表\s*8-3）/g, '');
+        }
+      }
       cleanedSection = sanitizeOfficialProse(cleanedSection, input.meta);
       // Normalize top appendix heading: remove internal batch codes like "· B1" and collapse duplicate "## 附件 N" wrappers
       const lines = cleanedSection.split('\n');
@@ -2122,22 +2131,118 @@ export function assembleSurveyReport(input: AssembleSurveyReportInput): Assemble
     });
   }
 
-  const footnoteLines: string[] = [];
+  // Build a deep-URL backfill catalog from all attachmentFiles so bare homepage shells in footnotes
+  // (e.g. http://www.shandong.gov.cn) can be upgraded when an exact verified deep URL exists in attachments
+  const attachmentDeepUrls: Array<{ url: string; host: string; context: string }> = [];
+  if (sanitizeForPublication) {
+    for (const [fName, fText] of Object.entries(attachmentFiles)) {
+      if (!fText || /_bak_|^_tmp_|^_backup/i.test(fName)) continue;
+      for (const line of fText.split('\n')) {
+        for (const um of line.matchAll(/https?:\/\/[^\s)\]>'"，。；、）]+/g)) {
+          const url = um[0].replace(/[.,;:!?。，；：！？]+$/, '');
+          try {
+            const u = new URL(url);
+            if (u.pathname && u.pathname !== '/' && u.pathname.length > 2) {
+              attachmentDeepUrls.push({ url, host: u.hostname.toLowerCase(), context: line });
+            }
+          } catch {
+            // ignore malformed
+          }
+        }
+      }
+    }
+  }
+  const upgradeHomepageUrlInFootnote = (fnText: string): string => {
+    if (attachmentDeepUrls.length === 0) return fnText;
+    return fnText.replace(/\[([^\]]+)\]\((https?:\/\/[^/\s)]+\/?)\)/g, (full, label: string, bareUrl: string) => {
+      try {
+        const bareHost = new URL(bareUrl).hostname.toLowerCase().replace(/^www\./, '');
+        const cands = attachmentDeepUrls.filter((c) => {
+          const ch = c.host.replace(/^www\./, '');
+          return ch === bareHost || ch.endsWith(`.${bareHost}`) || bareHost.endsWith(`.${ch}`);
+        });
+        if (cands.length === 0) return full;
+        const keywords = Array.from(fnText.matchAll(/[\u4e00-\u9fa5]{2,8}|202[1-6]/g)).map((m) => m[0]);
+        let best = cands[0]!;
+        let bestScore = -1;
+        for (const c of cands) {
+          let score = 0;
+          for (const kw of keywords) {
+            if (kw.length >= 2 && c.context.includes(kw)) score += kw.length >= 4 ? 3 : 1;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            best = c;
+          }
+        }
+        return bestScore >= 2 ? `[${label}](${best.url})` : full;
+      } catch {
+        return full;
+      }
+    });
+  };
+
+  // Compile, normalize prefix, backfill deep URLs, and deduplicate identical footnotes into sequential [^1]..[^N]
+  const rawFormattedByKey = new Map<string, string>();
   const missingFootnoteIds: string[] = [];
   for (const key of usedOrder) {
-    const outId = keyToOutputId.get(key) || key;
     const src = sourceMap.get(key);
     if (src) {
-      const formatted = sanitizeForPublication
+      let formatted = sanitizeForPublication
         ? sanitizeOfficialFootnote(src, input.meta)
         : `数据来源：${src.url ? `[${src.agency}](${src.url})` : src.agency}${src.title ? `（${src.title}）` : ''}`;
-      footnoteLines.push(`[^${outId}]: ${formatted}`);
+      if (sanitizeForPublication) formatted = upgradeHomepageUrlInFootnote(formatted);
+      rawFormattedByKey.set(key, formatted);
     } else if (inlineDefs.has(key)) {
-      const defRaw = inlineDefs.get(key)!;
-      footnoteLines.push(`[^${outId}]: ${sanitizeForPublication ? sanitizeOfficialProse(defRaw, input.meta) : defRaw}`);
+      let defRaw = inlineDefs.get(key)!;
+      if (sanitizeForPublication) {
+        defRaw = sanitizeOfficialProse(defRaw, input.meta).trim();
+        defRaw = upgradeHomepageUrlInFootnote(defRaw);
+        if (defRaw && !/^数据来源[:：]/.test(defRaw)) {
+          defRaw = `数据来源：${defRaw}`;
+        }
+      }
+      rawFormattedByKey.set(key, defRaw);
     } else {
       missingFootnoteIds.push(key);
     }
+  }
+
+  const textToCanonicalId = new Map<string, string>();
+  const dedupKeyToOutId = new Map<string, string>();
+  const footnoteLines: string[] = [];
+  let canonicalSeq = 0;
+  for (const key of usedOrder) {
+    const text = rawFormattedByKey.get(key);
+    if (text === undefined) continue;
+    const normSig = sanitizeForPublication ? text.replace(/\s+/g, '').trim() : `${key}::${text}`;
+    const existingId = textToCanonicalId.get(normSig);
+    if (existingId) {
+      dedupKeyToOutId.set(key, existingId);
+    } else {
+      canonicalSeq += 1;
+      const newId = sanitizeForPublication ? String(canonicalSeq) : (keyToOutputId.get(key) || key);
+      textToCanonicalId.set(normSig, newId);
+      dedupKeyToOutId.set(key, newId);
+      footnoteLines.push(`[^${newId}]: ${text}`);
+    }
+  }
+  const hasDedupChange = usedOrder.some((k) => {
+    const prevOut = keyToOutputId.get(k) || k;
+    const nextOut = dedupKeyToOutId.get(k) || prevOut;
+    return prevOut !== nextOut;
+  });
+  if (hasDedupChange) {
+    const prevOutToNextOut = new Map<string, string>();
+    for (const k of usedOrder) {
+      const prevOut = keyToOutputId.get(k) || k;
+      const nextOut = dedupKeyToOutId.get(k) || prevOut;
+      prevOutToNextOut.set(prevOut, nextOut);
+    }
+    combinedWithoutDefs = combinedWithoutDefs.replace(/\[\^([^\s\]]+)\]/g, (_full, curId: string) => {
+      const mapped = prevOutToNextOut.get(curId.trim());
+      return mapped ? `[^${mapped}]` : _full;
+    });
   }
 
   const unusedSourceIds = sources
@@ -2920,7 +3025,7 @@ export async function runBundledSurveyChartRenderer(opts: {
 // ============================================================================
 
 export interface MachineAuditCheckRow {
-  category: '结构骨架' | '格式体例' | '净度底线' | '口径勾稽';
+  category: '结构骨架' | '格式体例' | '净度底线' | '口径勾稽' | '溯源核验';
   item: string;
   severity: 'pass' | 'warn' | 'fatal';
   detail: string;
@@ -3087,14 +3192,20 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
 
     // 1d. Core 3 Part-3 benchmark tables integrity (表3-2-1 12-row tasks, 表3-3-1 individual schools, 表3-3-2 5-year enrollment)
     const part3Tables = parseAllMarkdownTableBlocks(part3Body);
-    const t321 = part3Tables.find((b) => /3-2-1/.test(b.caption) || (/典型工作任务/.test(b.headerRow) && /岗位能力/.test(b.headerRow)));
+    const t321All = part3Tables.filter((b) => /3-2-1/.test(b.caption) || (/典型工作任务/.test(b.headerRow) && /岗位能力/.test(b.headerRow)));
+    const t321 = t321All[0];
     const t331 = part3Tables.find((b) => /3-3-1/.test(b.caption) || (/学校名称|院校名称/.test(b.headerRow) && !/202[1-6]/.test(b.headerRow)));
     const t332 = part3Tables.find((b) => /3-3-2/.test(b.caption) || ((b.headerRow.match(/202[1-6]/g) || []).length >= 3 && /学校|院校/.test(b.headerRow)));
     const coreTableIssues: string[] = [];
     if (!t321) {
       coreTableIssues.push('缺失表3-2-1（就业岗位典型工作任务分析对比表）');
-    } else if (countMarkdownTableDataRows(t321.table) < 8 || !/典型工作任务/.test(t321.headerRow) || !/职业岗位能力|岗位能力/.test(t321.headerRow)) {
-      coreTableIssues.push(`表3-2-1被缩水（当前仅 ${countMarkdownTableDataRows(t321.table)} 行或缺少「典型工作任务/职业岗位能力」列，须保留完整三层次矩阵≥9行）`);
+    } else {
+      if (t321All.length > 1) {
+        coreTableIssues.push(`表3-2-1在正文重复出现 ${t321All.length} 次，须合并保留唯一一张`);
+      }
+      if (countMarkdownTableDataRows(t321.table) < 8 || !/典型工作任务/.test(t321.headerRow) || !/职业岗位能力|岗位能力/.test(t321.headerRow)) {
+        coreTableIssues.push(`表3-2-1被缩水（当前仅 ${countMarkdownTableDataRows(t321.table)} 行或缺少「典型工作任务/职业岗位能力」列，须保留完整三层次矩阵≥9行）`);
+      }
     }
     if (!t331) {
       coreTableIssues.push('缺失表3-3-1（调研院校名单）');
@@ -3215,12 +3326,14 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
 
   // Footnote ref vs def check (also catches duplicate [^id]: definitions from un-renumbered chapter merges)
   const defs = new Set<string>();
+  const defLines: string[] = [];
   const duplicateDefs = new Set<string>();
   const refs = new Set<string>();
-  for (const m of normalized.matchAll(/^\[\^([^\s\]]+)\]:/gm)) {
+  for (const m of normalized.matchAll(/^\[\^([^\s\]]+)\]:\s*(.*)$/gm)) {
     const id = m[1]!.trim();
     if (defs.has(id)) duplicateDefs.add(id);
     defs.add(id);
+    defLines.push(m[2]!.trim());
   }
   for (const m of normalized.replace(/^\[\^([^\s\]]+)\]:.*$/gm, '').matchAll(/\[\^([^\s\]]+)\]/g)) {
     refs.add(m[1]!.trim());
@@ -3242,6 +3355,44 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
     detail: `孤立脚注=${missingFn.length}、重复脚注定义=${duplicateDefs.size}、正文裸链=${inlineBareUrlCount}、冗余来源框=${redundantSourceBoxCount}、反引号行=${backtickLeakCount}`
   });
 
+  // Check verifiable external source deep URLs (for full reports with >= 8 footnotes)
+  if (defLines.length >= 8) {
+    let deepUrlFnCount = 0;
+    let homepageOnlyFnCount = 0;
+    let noUrlFnCount = 0;
+    let externalWebLikeCount = 0;
+    for (const dl of defLines) {
+      if (/新闻发布会|行动计划|行动方案|招生计划|备案结果|投档|公报|报告|官网|工信厅|考试院|统计局|新闻网|大会/.test(dl)) {
+        externalWebLikeCount += 1;
+      }
+      const urls = dl.match(/https?:\/\/[^\s)\]>'"，。；、）]+/g) || [];
+      if (urls.length === 0) {
+        noUrlFnCount += 1;
+      } else {
+        const hasDeep = urls.some((u) => {
+          try {
+            const p = new URL(u).pathname;
+            return Boolean(p && p !== '/' && p.length > 2);
+          } catch {
+            return false;
+          }
+        });
+        if (hasDeep) deepUrlFnCount += 1;
+        else homepageOnlyFnCount += 1;
+      }
+    }
+    const app1Sec = normalized.split(/(?=^##\s*附件\s*1\b)/m)[1]?.split(/(?=^##\s*附件\s*2\b)/m)[0] || '';
+    const app1UrlCount = (app1Sec.match(/https?:\/\/[^\s)\]>|]+/g) || []).length;
+    const missingDeepLinksFatal = externalWebLikeCount >= 4 && deepUrlFnCount === 0;
+    const weakLinksWarn = !missingDeepLinksFatal && ((homepageOnlyFnCount > deepUrlFnCount) || (Boolean(app1Sec) && app1UrlCount === 0));
+    rows.push({
+      category: '溯源核验',
+      item: '外部调研数据来源附可核验原文深链接（严禁无链接或全降级为官网首页壳）',
+      severity: missingDeepLinksFatal ? 'fatal' : weakLinksWarn ? 'warn' : 'pass',
+      detail: `共 ${defLines.length} 条脚注（含原文深链=${deepUrlFnCount}、仅首页壳=${homepageOnlyFnCount}、无链接=${noUrlFnCount}）${app1Sec ? `；附件1含链接=${app1UrlCount}条` : ''}`
+    });
+  }
+
   // 3. Hygiene & Appendices checks
   const aiHits: string[] = [];
   for (const pat of AI_META_PATTERNS) {
@@ -3252,6 +3403,14 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   for (const pat of OFFICIAL_PUBLICATION_LEAK_PATTERNS) {
     if (pat.re.test(normalized)) leakHits.push(pat.label);
     pat.re.lastIndex = 0;
+  }
+  if (/修订完善率/.test(normalized)) {
+    leakHits.push('误把制造业「返修率」替换为「修订完善率」');
+  }
+  const surveysUncollected = /尚未收回有效样本|问卷发放数[^。\n]{0,24}待学校补充|三套调研问卷[^。\n]{0,16}尚未回收/.test(mainBody);
+  const app3Sec = normalized.split(/(?=^##\s*附件\s*3\b)/m)[1]?.split(/(?=^##\s*附件\s*4\b)/m)[0] || '';
+  if (surveysUncollected && /\|\s*企业问卷\s*[+＋]\s*深度访谈\s*\|/.test(app3Sec)) {
+    leakHits.push('正文声明问卷未回收但附件3调研方式写成已完成态「企业问卷＋深度访谈」');
   }
   const pendingNetCount = (normalized.match(/【待联网[^】]{0,140}】/g) || []).length;
   const internalCodeLeaks = (

@@ -275,15 +275,18 @@ export function detectPhasedReview(opts: {
   });
   if (batchNumber === null && !hasDocDeliverable) return null;
 
-  // Extract optional subtitle near the stage mention (e.g. 第 1 批（政策与国标底稿）)
+  // Extract optional subtitle ONLY for the current batchNumber (never pull a future batch's subtitle from "之后我推进第 3 批（...）"!)
   let stageSubtitle = '';
-  const subtitleMatch = content.match(
-    /第\s*[一二三四五六1-6]\s*(?:批|阶段)\s*[（(：:]\s*([\u4e00-\u9fa5A-Za-z0-9、与及\s-]{2,18})[）)]?/
-  );
-  if (subtitleMatch && subtitleMatch[1]) {
-    const cleanedSub = cleanPointText(subtitleMatch[1]).replace(/[：:，,。.]$/, '');
+  const subRe = /第\s*([一二三四五六1-6])\s*(?:批|阶段)\s*[（(：:]\s*([\u4e00-\u9fa5A-Za-z0-9、与及\s-]{2,18})[）)]?/g;
+  for (const sm of content.matchAll(subRe)) {
+    const matchedNum = parseChineseOrArabicStageNum(sm[1]!);
+    if (batchNumber !== null && matchedNum !== batchNumber) continue;
+    const before = content.slice(Math.max(0, (sm.index ?? 0) - 14), sm.index ?? 0);
+    if (/(?:之后|随后|接着|下[一]?[轮步批]|推进|启动|进入|继续(?:完成|推进)?|再做)$/.test(before.trim())) continue;
+    const cleanedSub = cleanPointText(sm[2]!).replace(/[：:，,。.]$/, '');
     if (cleanedSub && !/附件|待审|确认/.test(cleanedSub)) {
       stageSubtitle = cleanedSub;
+      break;
     }
   }
 

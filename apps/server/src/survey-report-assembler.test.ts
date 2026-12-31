@@ -10,6 +10,7 @@ import { createServer } from './app.js';
 import { getBotByIdOrSlug } from './bots.js';
 import { listProjectFilesForUser, readProjectFileBufferByNameForUser, upsertProjectFileForUser } from './files.js';
 import { buildProDocxBuffer } from './office-engine.js';
+import { extractDocxStructuredPreview } from './doc-extract.js';
 import { readZipArchive } from './pptx-studio.js';
 import { auditSurveyDocxBuffer } from './survey-bot-eval.js';
 import { HarnessGuard } from './harness/guard.js';
@@ -1107,7 +1108,7 @@ test('v0.21.4 V1.0->V2.0 refill loop: post-assembly checklist, auto-insert 4 emp
   }
 });
 
-test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness skill-ref spill thresholds', () => {
+test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness skill-ref spill thresholds', async () => {
   // 1. Smart spill thresholds: read_skill_reference (<=32KB) and read_project_file (<=18KB) stay unspilled, noisy web_search (>6KB) still spills
   const spec16k = '规'.repeat(16_000);
   const attach14k = '附'.repeat(14_000);
@@ -1525,4 +1526,64 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.ok(!/表\s*(?:A2-1|B1-1|C2-1|A10-1|A14-1|A14-2)/.test(batchCodeAssembled.assembledMarkdown), 'no batch-code table numbers may remain after assembly');
   const batchTableLeakGate = auditSurveyReportMachineGate('# 第一部分\n测试\n\n## 附件 2：行业组织\n\n**表 B1-1 行业组织明细**\n');
   assert.ok(batchTableLeakGate.rows.some((r) => r.severity === 'fatal' && r.detail.includes('内部码=')), 'Layer-1 must catch leaked 表 B1-1');
+
+  // 11. Deep-URL backfill, footnote dedup, 返修率 preservation, Appendix 8 dedup, Layer-1 link/contradiction fatal gates, and DOCX preview footnotes
+  const repairPreserved = sanitizeOfficialProse('通过工艺优化降低返修率，经红队返修后本轮形成终稿。', {
+    majorCode: '280402',
+    majorName: '服装工程技术',
+    organization: '山东科技职业大学'
+  });
+  assert.ok(repairPreserved.includes('降低返修率'), 'must preserve manufacturing term 返修率');
+  assert.ok(!repairPreserved.includes('修订完善率'), 'must NEVER mangle 返修率 into 修订完善率');
+  assert.ok(repairPreserved.includes('修订完善') && !repairPreserved.includes('本轮'), 'must clean 红队返修 and 本轮');
+
+  const dedupMain = [
+    '# 第一部分  调研背景及目标',
+    '全省纺织企业 5 万家[^1]，数字化转型覆盖率 95%[^2]，政策明确 2030 目标[^3]。',
+    '[^1]: 数据来源：[山东省人民政府新闻办公室](http://www.shandong.gov.cn)（“十四五”时期经济社会发展成就新闻发布会，2026年1月13日）',
+    '[^2]: 数据来源：[山东省人民政府新闻办公室](http://www.shandong.gov.cn)（“十四五”时期经济社会发展成就新闻发布会，2026年1月13日）',
+    '[^3]: 山东省工业和信息化厅《山东省纺织服装产业高质量发展行动计划（2026—2030年）》'
+  ].join('\n\n');
+  const dedupAsm = assembleSurveyReport({
+    mainBodyMd: dedupMain,
+    attachmentFiles: {
+      'B1-产业调研.md': '发布会原文：http://xm.shandong.gov.cn/art/2026/1/14/art_24617_10350177.html （山东省人民政府新闻办公室“十四五”时期经济社会发展成就新闻发布会，2026年1月13日）',
+      'C2-三维对照.md': '## 附件 8：应用型本科、职业本科与高职专科三维对比分析表\n\n| 定位维度 | 高职专科层 | 职业本科层 | 普通本科层 |\n| :--- | :--- | :--- | :--- |\n| 代表性专业核心课程对照（详表见表 8-3） | 服装结构设计 | 女装版型设计、服装IE技术 | 服装材料学 |'
+    },
+    meta: { majorCode: '280402', majorName: '服装工程技术', serviceProvince: '山东省', organization: '山东科技职业大学' },
+    options: { sanitizeForPublication: true, appendStandardQuestionnaires: false }
+  });
+  assert.equal(dedupAsm.stats.footnotesCompiled, 2, 'identical footnotes [^1] and [^2] must deduplicate into 2 total defs');
+  assert.ok(dedupAsm.assembledMarkdown.includes('http://xm.shandong.gov.cn/art/2026/1/14/art_24617_10350177.html'), 'bare homepage URL must auto-upgrade to verified deep URL from B1');
+  assert.ok(dedupAsm.assembledMarkdown.includes('[^2]: 数据来源：山东省工业和信息化厅'), 'missing 数据来源： prefix must auto-normalize');
+  assert.ok(!dedupAsm.assembledMarkdown.includes('8. 代表性核心课程对比'), 'Appendix 8 must NOT append duplicate course row when 代表性专业核心课程对照 exists');
+  assert.ok(!dedupAsm.assembledMarkdown.includes('详表见表 8-3'), 'dangling 表 8-3 ref must be stripped when absent');
+
+  // Layer-1 must flag 0 deep URLs across >=8 external footnotes as FATAL, and flag 修订完善率 & Appendix 3 completed-survey contradiction
+  const badLinksMd = [
+    '# 第一部分  调研背景及目标',
+    '尚未收回有效样本，问卷发放数【待学校补充：招生就业处】，降低修订完善率。' +
+      Array.from({ length: 8 }, (_, i) => `数据${i + 1}[^${i + 1}]`).join('；'),
+    '## 附件 3：代表性调研企业信息表',
+    '| 序号 | 企业名称 | 调研方式 |',
+    '| :-: | :--- | :--- |',
+    '| 1 | 鲁泰纺织 | 企业问卷＋深度访谈 |',
+    ...Array.from({ length: 8 }, (_, i) => `[^${i + 1}]: 数据来源：[省工信厅](http://gxt.shandong.gov.cn)（2026年行动计划新闻发布会第${i + 1}项）`)
+  ].join('\n');
+  const badLinksAudit = auditSurveyReportMachineGate(badLinksMd);
+  assert.ok(badLinksAudit.rows.some((r) => r.category === '溯源核验' && r.severity === 'fatal' && r.detail.includes('含原文深链=0')), 'Layer-1 must reject reports with 0 verifiable deep URLs as FATAL');
+  assert.ok(badLinksAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('返修率')), 'Layer-1 must flag 修订完善率');
+  assert.ok(badLinksAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('已完成态')), 'Layer-1 must flag Appendix 3 completed-survey contradiction');
+
+  // DOCX build + extractDocxStructuredPreview must preserve clickable footnotes & visible URLs
+  const fnDocx = await buildProDocxBuffer({
+    title: '脚注链接核验',
+    markdownBody: '# 第一部分\n\n全省企业 5 万家[^1]。\n\n[^1]: 数据来源：[省政府新闻办](http://xm.shandong.gov.cn/art/2026/1/14/art_24617_10350177.html)（2026年发布会）',
+    styleProfile: 'campus-official'
+  });
+  const fnPrev = extractDocxStructuredPreview(fnDocx);
+  assert.ok(fnPrev && fnPrev.footnotes && fnPrev.footnotes.length === 1, 'extractDocxStructuredPreview must include parsed footnotes[]');
+  assert.ok(fnPrev.footnotes[0]!.runs.some((r) => r.href === 'http://xm.shandong.gov.cn/art/2026/1/14/art_24617_10350177.html'), 'DOCX preview footnote must carry clickable href');
+  assert.ok(fnPrev.footnotes[0]!.text.includes('http://xm.shandong.gov.cn/art/2026/1/14/art_24617_10350177.html'), 'Word footnote must display verifiable URL visibly');
+  assert.ok(fnPrev.blocks.some((b) => (b.runs || []).some((r) => r.sup && r.footnoteId === 1)), 'DOCX preview body must carry superscript footnote ref');
 });
