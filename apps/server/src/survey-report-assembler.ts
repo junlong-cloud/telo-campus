@@ -491,6 +491,8 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/（[ABC][1-3]\s*[一二三四五六七八九十（()）0-9\s]+）/g, '')
     .replace(/（见\s*(?:附件\s*)?[ABC][1-3][^）]*）/g, '')
     .replace(/〔S(?:-[A-Za-z0-9-]+|\d+)〕/g, '')
+    .replace(/【[ABC][1-3]-\d{1,3}】/g, '')
+    .replace(/[，,]?\s*见第[一二三四五六七八九十\d]+章\s*W\d+/g, '')
     .replace(/(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
     .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(表\s*\d+(?:[-—]\d+){2})/g, '$1')
     .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(?:表\s*\d+[-—]\d+|第\s*[\d.一二三四五六七八九十]+\s*节)/g, '本报告相关对照表')
@@ -3193,7 +3195,7 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
   const pendingNetCount = (normalized.match(/【待联网[^】]{0,140}】/g) || []).length;
   const internalCodeLeaks = (
     normalized.match(
-      /〔S(?:-[A-Za-z0-9-]+|\d+)〕|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+|\|\s*S\d{1,3}(?:\s*[、,，]\s*S\d{1,3})*(?:\s*（[^）|]{1,12}）)?\s*\|$/gm
+      /〔S(?:-[A-Za-z0-9-]+|\d+)〕|【[ABC][1-3]-\d{1,3}】|(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])|附件\s*[ABC][1-3]\s*表\s*\d+|见第[一二三四五六七八九十\d]+章\s*W\d+|\|\s*S\d{1,3}(?:\s*[、,，]\s*S\d{1,3})*(?:\s*（[^）|]{1,12}）)?\s*\|$/gm
     ) || []
   ).length;
   rows.push({
