@@ -2114,8 +2114,8 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 }
 
 /* ============================================================================
-   Phase 3: Zero-Distortion Video Review Player (Mira-Style Waveform Commenting)
-   & Composer Video Comments Tray
+   Phase 3: Zero-Distortion Video Review Player & Composer Video Comments Tray
+   Unified to Telo-Campus Design Tokens (Cream Banana × Warm Charcoal)
    ============================================================================ */
 
 .ufp-audio {
@@ -2127,15 +2127,15 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   width: 100%;
   max-width: 560px;
   padding: 18px 20px;
-  border-radius: 12px;
-  background: var(--ds-bg-subtle, #fafbfc);
-  border: 1px solid var(--ds-border-subtle, rgba(26, 28, 31, 0.1));
+  border-radius: var(--radius-md, 12px);
+  background: var(--ds-bg-secondary, #f7f4ec);
+  border: 1px solid var(--ds-border-default, rgba(28, 25, 23, 0.085));
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 .ufp-audio-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ds-text-primary);
   word-break: break-all;
@@ -2145,75 +2145,70 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   overflow-y: auto;
   overflow-x: hidden;
   gap: 0;
+  background: var(--ds-raised, #ffffff);
+  border-color: var(--ds-border-default, rgba(28, 25, 23, 0.085));
 }
 .vrp-toolbar {
-  padding: 7px 12px;
+  padding: 6px 10px;
+  background: var(--ds-bg-secondary, #f7f4ec);
+  border-bottom: 1px solid var(--ds-border-subtle, rgba(28, 25, 23, 0.055));
 }
 .vrp-meta-pill {
-  font-size: 11.8px;
-  font-weight: 600;
-  color: var(--ds-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ds-text-muted);
   font-variant-numeric: tabular-nums;
 }
-.vrp-shot-pill {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(223, 107, 68, 0.12);
-  color: #c24c28;
-  max-width: 160px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.vrp-tool-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 7px;
-  border: 1px solid rgba(26, 28, 31, 0.12);
-  background: #ffffff;
+
+/* 与 FileManagerPanel 顶部图标按钮 100% 统一（24×24、悬停浮现「选段评论」提示） */
+.vrp-icon-btn,
+.vrp-icon-toggle {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-2xs, 6px);
   color: var(--ds-text-secondary);
-  font-size: 12px;
+}
+.vrp-icon-toggle.is-active {
+  background: var(--brand-soft, #fef4d1);
+  color: var(--brand-text, #8c6106);
+  box-shadow: inset 0 0 0 1px var(--brand-border, rgba(217, 155, 16, 0.36));
+}
+.vrp-icon-toggle[data-tooltip]:hover::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  padding: 4px 8px;
+  border-radius: var(--radius-2xs, 6px);
+  background: var(--brand, #1c1917);
+  color: var(--brand-ink, #fcfbf8);
+  font-size: 11.5px;
   font-weight: 500;
-  cursor: pointer;
+  line-height: 1.25;
   white-space: nowrap;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  pointer-events: none;
+  z-index: 30;
+  box-shadow: var(--ds-shadow-menu);
 }
-.vrp-tool-btn:hover:not(:disabled) {
-  background: #f6f4ef;
-  color: var(--ds-text-primary);
-}
-.vrp-tool-btn.is-active {
-  background: rgba(223, 107, 68, 0.14);
-  border-color: rgba(223, 107, 68, 0.55);
-  color: #b8421f;
-  font-weight: 600;
-}
-.vrp-tool-btn.is-approved {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.45);
-  color: #047857;
-  font-weight: 600;
-}
-.vrp-count-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
+.vrp-count-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
   border-radius: 999px;
-  background: #df6b44;
-  color: #ffffff;
-  font-size: 10.5px;
+  background: var(--brand, #1c1917);
+  color: var(--brand-ink, #fcfbf8);
+  font-size: 9.5px;
   font-weight: 700;
-  line-height: 1;
+  line-height: 14px;
+  text-align: center;
+  pointer-events: none;
 }
 
-/* 严格保持原视频比例的零变形舞台（width/height auto + max-width/max-height + object-fit: contain） */
+/* 严格保持原视频比例的零变形舞台 */
 .vrp-stage {
   position: relative;
   width: 100%;
@@ -2250,11 +2245,11 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 }
 .vrp-box-overlay {
   position: absolute;
-  border: 2px solid #df6b44;
-  background: rgba(223, 107, 68, 0.16);
+  border: 2px solid var(--telo-banana, #f2c238);
+  background: rgba(242, 194, 56, 0.16);
   border-radius: 4px;
   pointer-events: auto;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 1px rgba(28, 25, 23, 0.45);
 }
 .vrp-box-overlay.is-draft {
   border-style: dashed;
@@ -2268,8 +2263,8 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   height: 18px;
   border-radius: 999px;
   border: none;
-  background: #df6b44;
-  color: #ffffff;
+  background: var(--brand, #1c1917);
+  color: var(--brand-ink, #fcfbf8);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2280,12 +2275,12 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   top: 10px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 5px 12px;
+  padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(11, 14, 19, 0.86);
-  border: 1px solid rgba(255, 146, 108, 0.55);
-  color: #f8fafc;
-  font-size: 12px;
+  background: rgba(28, 25, 23, 0.88);
+  border: 1px solid rgba(242, 194, 56, 0.5);
+  color: #fcfbf8;
+  font-size: 11.5px;
   font-weight: 500;
   pointer-events: none;
   white-space: nowrap;
@@ -2295,56 +2290,33 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 .vrp-review-dock {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 14px;
-  background: var(--ds-bg-surface, #ffffff);
+  gap: 8px;
+  padding: 10px 12px 12px;
+  background: var(--ds-raised, #ffffff);
   flex-shrink: 0;
-}
-.vrp-shot-row {
-  position: relative;
-  height: 19px;
-  margin-bottom: -6px;
-  user-select: none;
 }
 .vrp-ruler {
   position: relative;
-  height: 15px;
+  height: 14px;
   font-size: 10.5px;
-  color: var(--ds-text-muted);
+  color: var(--ds-text-faint, #968d82);
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
 .vrp-ruler-tick {
   position: absolute;
-  top: 2px;
+  top: 0;
   transform: translateX(-2px);
   pointer-events: none;
-}
-.vrp-shot-marker {
-  position: absolute;
-  top: 0;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid rgba(223, 107, 68, 0.28);
-  background: rgba(223, 107, 68, 0.08);
-  color: #b8421f;
-  font-size: 10px;
-  font-weight: 600;
-  cursor: pointer;
-  line-height: 1.3;
-  transition: background 0.12s ease;
-}
-.vrp-shot-marker:hover {
-  background: rgba(223, 107, 68, 0.18);
 }
 
 .vrp-waveform-track {
   position: relative;
   width: 100%;
-  height: 74px;
-  border-radius: 10px;
-  background: #f2efe9;
-  border: 1px solid rgba(26, 28, 31, 0.08);
+  height: 68px;
+  border-radius: var(--radius-xs, 8px);
+  background: var(--ds-bg-tertiary, #f1ede3);
+  border: 1px solid var(--ds-border-default, rgba(28, 25, 23, 0.085));
   overflow: visible;
   cursor: crosshair;
   user-select: none;
@@ -2364,14 +2336,14 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   min-width: 1px;
   max-width: 3px;
   border-radius: 999px;
-  background: rgba(68, 64, 58, 0.45);
+  background: rgba(28, 25, 23, 0.36);
 }
 .vrp-playhead {
   position: absolute;
-  top: -3px;
-  bottom: -3px;
-  width: 2px;
-  background: #14171c;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  background: var(--brand, #1c1917);
   pointer-events: none;
   z-index: 6;
   border-radius: 1px;
@@ -2380,93 +2352,95 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(223, 107, 68, 0.22);
-  border-left: 2px solid #df6b44;
-  border-right: 2px solid #df6b44;
+  background: rgba(242, 194, 56, 0.28);
+  border-left: 2px solid #d49b0f;
+  border-right: 2px solid #d49b0f;
   z-index: 4;
 }
 .vrp-handle {
   position: absolute;
   top: 50%;
-  width: 10px;
-  height: 26px;
+  width: 8px;
+  height: 24px;
   border-radius: 4px;
-  background: #df6b44;
+  background: var(--brand, #1c1917);
+  border: 1.5px solid var(--telo-banana, #f2c238);
   transform: translateY(-50%);
   cursor: ew-resize;
   z-index: 7;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.22);
 }
 .vrp-handle-left {
-  left: -6px;
+  left: -5px;
 }
 .vrp-handle-right {
-  right: -6px;
+  right: -5px;
 }
 .vrp-sel-float-btn {
   position: absolute;
   left: 50%;
-  bottom: -12px;
+  bottom: -11px;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(26, 28, 31, 0.12);
-  background: #ffffff;
-  color: #1f2328;
-  font-size: 12px;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: var(--radius-xs, 8px);
+  border: 1px solid var(--ds-border-strong, rgba(28, 25, 23, 0.15));
+  background: var(--ds-raised, #ffffff);
+  color: var(--ds-text-primary, #1c1917);
+  font-size: 11.5px;
   font-weight: 600;
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+  box-shadow: var(--ds-shadow-menu);
   cursor: pointer;
   white-space: nowrap;
   z-index: 8;
 }
 .vrp-sel-float-btn:hover {
-  background: #fff7f4;
-  border-color: rgba(223, 107, 68, 0.45);
-  color: #c24c28;
+  background: var(--brand-soft, #fef4d1);
+  border-color: var(--brand-border, rgba(217, 155, 16, 0.36));
+  color: var(--brand-text, #8c6106);
 }
 .vrp-saved-band {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(223, 107, 68, 0.1);
-  border-top: 2px solid rgba(223, 107, 68, 0.6);
+  background: rgba(242, 194, 56, 0.16);
+  border-top: 2px solid rgba(212, 155, 15, 0.7);
   pointer-events: none;
   z-index: 2;
 }
 .vrp-saved-band.is-resolved {
-  background: rgba(16, 185, 129, 0.08);
-  border-top-color: rgba(16, 185, 129, 0.55);
+  background: var(--ds-success-soft, rgba(13, 138, 75, 0.1));
+  border-top-color: var(--ds-success, #0d8a4b);
 }
 .vrp-pin-btn {
   position: absolute;
   top: 5px;
   transform: translateX(-50%);
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
   border: none;
-  background: #df6b44;
-  color: #ffffff;
+  background: var(--brand, #1c1917);
+  color: var(--telo-banana, #f2c238);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   z-index: 5;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 2px 5px rgba(28, 25, 23, 0.22);
 }
 .vrp-pin-btn.is-resolved {
-  background: #10b981;
+  background: var(--ds-success, #0d8a4b);
+  color: #ffffff;
 }
 
 .vrp-controls-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding-top: 4px;
   flex-wrap: wrap;
 }
@@ -2477,12 +2451,12 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   gap: 10px;
 }
 .vrp-play-circle {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   border-radius: 999px;
   border: none;
-  background: #181a1f;
-  color: #ffffff;
+  background: var(--brand, #1c1917);
+  color: var(--brand-ink, #fcfbf8);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2491,11 +2465,11 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   transition: transform 0.12s ease, background 0.12s ease;
 }
 .vrp-play-circle:hover {
-  background: #2b2f38;
+  background: var(--brand-hover, #332e2a);
   transform: scale(1.04);
 }
 .vrp-time-readout {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ds-text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -2507,7 +2481,7 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.2px;
+  font-size: 12px;
   color: var(--ds-text-secondary);
   cursor: pointer;
   user-select: none;
@@ -2520,10 +2494,10 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 }
 .vrp-switch-track {
   position: relative;
-  width: 30px;
-  height: 17px;
+  width: 28px;
+  height: 16px;
   border-radius: 999px;
-  background: #d1d5db;
+  background: var(--ds-border-strong, rgba(28, 25, 23, 0.18));
   transition: background 0.15s ease;
 }
 .vrp-switch-track::after {
@@ -2531,51 +2505,37 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   border-radius: 999px;
   background: #ffffff;
   transition: transform 0.15s ease;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.2);
 }
 .vrp-loop-toggle input:checked + .vrp-switch-track {
-  background: #df6b44;
+  background: var(--brand, #1c1917);
 }
 .vrp-loop-toggle input:checked + .vrp-switch-track::after {
-  transform: translateX(13px);
+  transform: translateX(12px);
+  background: var(--telo-banana, #f2c238);
 }
 .vrp-speed-btn {
   border: none;
   background: transparent;
   color: var(--ds-text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   padding: 3px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-2xs, 6px);
   font-variant-numeric: tabular-nums;
 }
 .vrp-speed-btn:hover {
-  background: rgba(26, 28, 31, 0.06);
+  background: var(--ds-bg-hover);
   color: var(--ds-text-primary);
 }
 .vrp-comment-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 12px;
-  border-radius: 9px;
-  border: 1px solid rgba(26, 28, 31, 0.14);
-  background: #ffffff;
-  color: var(--ds-text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.vrp-comment-trigger:hover {
-  background: #faf7f3;
-  border-color: rgba(223, 107, 68, 0.45);
-  color: #c24c28;
+  font-size: 12px;
 }
 .vrp-ghost-mini {
   border: none;
@@ -2583,27 +2543,27 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   color: var(--ds-text-muted);
   width: 22px;
   height: 22px;
-  border-radius: 6px;
+  border-radius: var(--radius-2xs, 6px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
 .vrp-ghost-mini:hover {
-  background: rgba(26, 28, 31, 0.07);
+  background: var(--ds-bg-hover);
   color: var(--ds-text-primary);
 }
 
 /* 浮动选段评论输入卡片 */
 .vrp-popover {
-  border-radius: 12px;
-  border: 1px solid rgba(26, 28, 31, 0.12);
-  background: #ffffff;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
-  padding: 12px 14px;
+  border-radius: var(--radius-sm, 10px);
+  border: 1px solid var(--ds-border-default, rgba(28, 25, 23, 0.085));
+  background: var(--ds-raised, #ffffff);
+  box-shadow: var(--ds-shadow-menu);
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .vrp-popover-head {
   display: flex;
@@ -2614,46 +2574,26 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 .vrp-popover-anchor {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 .vrp-popover-bar {
   width: 3px;
-  height: 14px;
+  height: 13px;
   border-radius: 2px;
-  background: #e89a3c;
+  background: var(--telo-banana, #f2c238);
   flex-shrink: 0;
 }
 .vrp-popover-time {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ds-text-primary);
   font-variant-numeric: tabular-nums;
 }
-.vrp-popover-shot {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(223, 107, 68, 0.12);
-  color: #b8421f;
-  font-size: 11px;
-  font-weight: 600;
-}
-.vrp-box-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(26, 28, 31, 0.12);
-  background: #fafbfc;
-  color: var(--ds-text-secondary);
-  font-size: 11.5px;
-  cursor: pointer;
-}
 .vrp-box-toggle.is-active {
-  background: rgba(223, 107, 68, 0.14);
-  border-color: rgba(223, 107, 68, 0.5);
-  color: #b8421f;
+  background: var(--brand-soft, #fef4d1);
+  border-color: var(--brand-border, rgba(217, 155, 16, 0.36));
+  color: var(--brand-text, #8c6106);
   font-weight: 600;
 }
 .vrp-popover-frame-row {
@@ -2661,16 +2601,16 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   align-items: center;
   gap: 10px;
   padding: 6px 8px;
-  border-radius: 8px;
-  background: #f8f6f2;
+  border-radius: var(--radius-xs, 8px);
+  background: var(--ds-bg-secondary, #f7f4ec);
 }
 .vrp-popover-thumb {
-  width: 72px;
+  width: 68px;
   height: auto;
   aspect-ratio: 16 / 9;
   object-fit: contain;
   background: #0b0e13;
-  border-radius: 5px;
+  border-radius: 4px;
   flex-shrink: 0;
 }
 .vrp-popover-frame-tip {
@@ -2681,20 +2621,20 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 .vrp-popover-textarea {
   width: 100%;
   resize: vertical;
-  min-height: 62px;
-  padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid rgba(26, 28, 31, 0.16);
-  background: #ffffff;
+  min-height: 58px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs, 8px);
+  border: 1px solid var(--ds-border-strong, rgba(28, 25, 23, 0.15));
+  background: var(--ds-raised, #ffffff);
   color: var(--ds-text-primary);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.5;
   font-family: inherit;
   outline: none;
 }
 .vrp-popover-textarea:focus {
-  border-color: #df6b44;
-  box-shadow: 0 0 0 3px rgba(223, 107, 68, 0.14);
+  border-color: var(--brand-border, rgba(217, 155, 16, 0.55));
+  box-shadow: 0 0 0 3px var(--brand-soft, #fef4d1);
 }
 .vrp-popover-foot {
   display: flex;
@@ -2713,39 +2653,42 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 .vrp-popover-btns {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 .vrp-submit-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-radius: 8px;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-2xs, 6px);
   border: none;
-  background: #df6b44;
-  color: #ffffff;
-  font-size: 12.2px;
+  background: var(--brand, #1c1917);
+  color: var(--brand-ink, #fcfbf8);
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
+.vrp-submit-btn:hover:not(:disabled) {
+  background: var(--brand-hover, #332e2a);
+}
 .vrp-submit-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 .vrp-submit-btn kbd {
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 10px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .vrp-saved-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  border-top: 1px solid rgba(26, 28, 31, 0.08);
+  border-top: 1px solid var(--ds-border-subtle, rgba(28, 25, 23, 0.055));
   padding-top: 8px;
 }
 .vrp-saved-item {
@@ -2753,12 +2696,12 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 6px;
-  border-radius: 7px;
-  background: #faf8f5;
+  padding: 5px 8px;
+  border-radius: var(--radius-2xs, 6px);
+  background: var(--ds-bg-secondary, #f7f4ec);
 }
 .vrp-saved-item.is-resolved {
-  opacity: 0.65;
+  opacity: 0.6;
 }
 .vrp-saved-jump {
   display: flex;
@@ -2776,21 +2719,12 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 }
 .vrp-saved-code {
   font-weight: 700;
-  color: #c24c28;
+  color: var(--brand-text, #8c6106);
   flex-shrink: 0;
 }
 .vrp-saved-time {
   font-variant-numeric: tabular-nums;
   color: var(--ds-text-muted);
-  flex-shrink: 0;
-}
-.vrp-saved-shot {
-  padding: 0 5px;
-  border-radius: 4px;
-  background: rgba(223, 107, 68, 0.12);
-  color: #b8421f;
-  font-size: 10.5px;
-  font-weight: 600;
   flex-shrink: 0;
 }
 .vrp-saved-text {
@@ -2799,12 +2733,12 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 
-/* 对话框上方视频评论待发栏（对标 Mira 选段评论条） */
+/* 对话框上方视频评论待发栏（与 Telo 暖纸墨色设计系统完全统一） */
 .vct-card {
   margin: 8px 10px 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(223, 107, 68, 0.24);
-  background: #faf6f1;
+  border-radius: var(--radius-sm, 10px);
+  border: 1px solid var(--ds-border-default, rgba(28, 25, 23, 0.085));
+  background: var(--ds-bg-secondary, #f7f4ec);
   overflow: hidden;
 }
 .vct-head {
@@ -2812,20 +2746,20 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 11px;
-  border-bottom: 1px solid rgba(223, 107, 68, 0.12);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ds-border-subtle, rgba(28, 25, 23, 0.055));
 }
 .vct-head-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: #292524;
+  color: var(--ds-text-primary);
 }
 .vct-head-ico {
-  color: #df6b44;
+  color: var(--brand-text, #8c6106);
   flex-shrink: 0;
 }
 .vct-head-title {
@@ -2836,29 +2770,29 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
 .vct-head-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 .vct-toggle-btn {
   border: none;
   background: transparent;
-  color: #78716c;
-  font-size: 11.8px;
+  color: var(--ds-text-muted);
+  font-size: 11.5px;
   cursor: pointer;
-  padding: 2px 5px;
-  border-radius: 5px;
+  padding: 2px 6px;
+  border-radius: var(--radius-3xs, 4px);
 }
 .vct-toggle-btn:hover {
-  background: rgba(0, 0, 0, 0.05);
-  color: #292524;
+  background: var(--ds-bg-hover);
+  color: var(--ds-text-primary);
 }
 .vct-icon-x {
   border: none;
   background: transparent;
-  color: #78716c;
+  color: var(--ds-text-muted);
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: var(--radius-3xs, 4px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2866,8 +2800,8 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   flex-shrink: 0;
 }
 .vct-icon-x:hover {
-  background: rgba(0, 0, 0, 0.06);
-  color: #1c1917;
+  background: var(--ds-bg-hover);
+  color: var(--ds-text-primary);
 }
 .vct-list {
   display: flex;
@@ -2878,8 +2812,8 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 11px;
-  border-top: 1px solid rgba(26, 28, 31, 0.05);
+  padding: 6px 10px;
+  border-top: 1px solid var(--ds-border-subtle, rgba(28, 25, 23, 0.055));
 }
 .vct-row:first-child {
   border-top: none;
@@ -2895,72 +2829,79 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   flex: 1;
   text-align: left;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .vct-code {
   font-weight: 700;
-  color: #c24c28;
+  color: var(--brand-text, #8c6106);
   flex-shrink: 0;
 }
 .vct-anchor {
-  color: #78716c;
+  color: var(--ds-text-muted);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 .vct-text {
-  color: #1c1917;
+  color: var(--ds-text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .vct-box-pill {
   padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(223, 107, 68, 0.14);
-  color: #b8421f;
+  border-radius: var(--radius-3xs, 4px);
+  background: var(--brand-soft, #fef4d1);
+  color: var(--brand-text, #8c6106);
   font-size: 10.5px;
   font-weight: 600;
   flex-shrink: 0;
 }
 
-/* Dark mode overrides for VideoReviewPlayer & VideoCommentsTray */
-html[data-theme="dark"] .vrp-tool-btn,
-html[data-theme="dark"] .vrp-comment-trigger,
-html[data-theme="dark"] .vrp-popover,
-html[data-theme="dark"] .vrp-popover-textarea,
-html[data-theme="dark"] .vrp-sel-float-btn {
-  background: #161b22;
-  border-color: rgba(255, 255, 255, 0.12);
-  color: #e6edf3;
+/* Dark mode overrides — unified to Telo dark palette */
+html[data-theme="dark"] .vrp-toolbar {
+  background: rgba(255, 255, 255, 0.03);
+}
+html[data-theme="dark"] .vrp-icon-toggle.is-active {
+  background: rgba(242, 194, 56, 0.16);
+  color: #fad566;
+  box-shadow: inset 0 0 0 1px rgba(242, 194, 56, 0.36);
 }
 html[data-theme="dark"] .vrp-waveform-track {
-  background: #131820;
+  background: rgba(255, 255, 255, 0.04);
   border-color: rgba(255, 255, 255, 0.09);
 }
 html[data-theme="dark"] .vrp-wave-bar {
-  background: rgba(203, 213, 225, 0.36);
+  background: rgba(226, 232, 240, 0.34);
 }
 html[data-theme="dark"] .vrp-playhead {
-  background: #f8fafc;
+  background: #fcfbf8;
 }
-html[data-theme="dark"] .vrp-play-circle {
-  background: #f8fafc;
-  color: #0b0e13;
+html[data-theme="dark"] .vrp-selection-band {
+  background: rgba(242, 194, 56, 0.2);
+  border-left-color: #fad566;
+  border-right-color: #fad566;
 }
-html[data-theme="dark"] .vrp-popover-frame-row,
-html[data-theme="dark"] .vrp-saved-item {
-  background: rgba(255, 255, 255, 0.04);
-}
-html[data-theme="dark"] .vct-card {
-  background: rgba(223, 107, 68, 0.1);
-  border-color: rgba(223, 107, 68, 0.32);
-}
-html[data-theme="dark"] .vct-head-left,
-html[data-theme="dark"] .vct-text {
+html[data-theme="dark"] .vrp-sel-float-btn,
+html[data-theme="dark"] .vrp-popover,
+html[data-theme="dark"] .vrp-popover-textarea {
+  background: #1a1d22;
+  border-color: rgba(255, 255, 255, 0.12);
   color: #f3f4f6;
 }
-html[data-theme="dark"] .vct-anchor,
-html[data-theme="dark"] .vct-toggle-btn {
-  color: #a8b1bc;
+html[data-theme="dark"] .vrp-play-circle,
+html[data-theme="dark"] .vrp-submit-btn {
+  background: #f2c238;
+  color: #1c1917;
+}
+html[data-theme="dark"] .vrp-popover-frame-row,
+html[data-theme="dark"] .vrp-saved-item,
+html[data-theme="dark"] .vct-card {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+html[data-theme="dark"] .vrp-saved-code,
+html[data-theme="dark"] .vct-code,
+html[data-theme="dark"] .vct-head-ico {
+  color: #fad566;
 }
 

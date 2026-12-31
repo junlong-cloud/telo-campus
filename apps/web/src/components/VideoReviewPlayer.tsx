@@ -5,14 +5,12 @@ import type {
   VideoShotSegmentDTO
 } from '@teachcub/shared';
 import {
-  Check,
   Download,
   ExternalLink,
   MessageSquare,
   Pause,
   Play,
   Scissors,
-  Sparkles,
   Square,
   Trash2,
   X
@@ -112,10 +110,6 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
   const [regionBox, setRegionBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [drawingBox, setDrawingBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
 
-  // 「满意定稿」一键沉淀风格包状态
-  const [approvingStyle, setApprovingStyle] = useState<boolean>(false);
-  const [styleApproved, setStyleApproved] = useState<boolean>(false);
-
   const videoAnnotations = useMemo(
     () =>
       annotations.filter(
@@ -139,7 +133,6 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
     setBoxSelectMode(false);
     setRegionBox(null);
     setDrawingBox(null);
-    setStyleApproved(false);
 
     if (!projectId || !fileId) return;
     let cancelled = false;
@@ -167,10 +160,6 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
   }, [meta]);
 
   const effectiveDuration = Math.max(0.1, duration || meta?.durationSec || 0.1);
-  const activeShot = useMemo(
-    () => findShotForTime(meta?.shotSegments || [], selection ? selection.start : currentTime),
-    [meta?.shotSegments, selection, currentTime]
-  );
 
   const seekTo = useCallback(
     (sec: number) => {
@@ -478,27 +467,6 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
     }
   };
 
-  const handleApproveStyle = async () => {
-    if (!projectId || !fileId || approvingStyle) return;
-    setApprovingStyle(true);
-    try {
-      const frameDataUrl = captureCurrentFrame() || undefined;
-      await api.submitVideoReviewFeedback(projectId, fileId, {
-        kind: 'approve_style',
-        startSec: Number(currentTime.toFixed(2)),
-        shotId: activeShot?.shotId,
-        comment: '教师确认满意定稿，沉淀为本专业推荐风格包',
-        frameDataUrl
-      });
-      setStyleApproved(true);
-      onToast?.('已满意定稿并沉淀为本专业风格包，后续同专业微课将自动沿用');
-    } catch (err) {
-      onToast?.(err instanceof ApiError ? err.message : '保存风格包失败', true);
-    } finally {
-      setApprovingStyle(false);
-    }
-  };
-
   // 时间轴刻度生成（每 5 秒或 10 秒一个大刻度）
   const rulerTicks = useMemo(() => {
     const step = effectiveDuration <= 30 ? 5 : effectiveDuration <= 90 ? 5 : effectiveDuration <= 240 ? 15 : 30;
@@ -522,26 +490,23 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
 
   return (
     <div className={`ufp-root vrp-root ${compact ? 'is-compact' : ''}`} data-testid="video-review-player">
-      {/* 顶部审片工具条 */}
+      {/* 顶部极简工具条（严格统一 Telo 图标尺寸与间距，无重复下载钮、无内部镜头编号） */}
       <div className="ufp-subbar vrp-toolbar">
         <div className="ufp-subbar-left">
           <span className="vrp-meta-pill">
             {naturalSize ? `${naturalSize.w}×${naturalSize.h}` : '视频'}
             {duration > 0 ? ` · ${formatVideoTime(duration)}` : ''}
           </span>
-          {activeShot && (
-            <span className="vrp-shot-pill" title={activeShot.screenText || activeShot.stage || ''}>
-              {activeShot.shotId}
-              {activeShot.stage ? ` · ${activeShot.stage}` : ''}
-            </span>
-          )}
         </div>
         <div className="ufp-subbar-right">
           <button
             type="button"
-            className={`vrp-tool-btn ${reviewOpen ? 'is-active' : ''}`}
+            className={`icon-btn vrp-icon-toggle ${reviewOpen ? 'is-active' : ''}`}
             data-testid="video-segment-review-toggle"
-            title="点击展开音轨，单击定位或按住拖动选段评论"
+            data-tooltip="选段评论"
+            title="选段评论"
+            aria-label="选段评论"
+            aria-pressed={reviewOpen}
             onClick={() => {
               setReviewOpen((v) => !v);
               if (reviewOpen) {
@@ -551,32 +516,33 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
             }}
           >
             <Scissors size={13} />
-            <span>选段评论</span>
             {videoAnnotations.length > 0 && (
-              <span className="vrp-count-badge">{videoAnnotations.length}</span>
+              <span className="vrp-count-dot" aria-hidden="true">
+                {videoAnnotations.length}
+              </span>
             )}
           </button>
 
-          <button
-            type="button"
-            className={`vrp-tool-btn ${styleApproved ? 'is-approved' : ''}`}
-            data-testid="video-approve-style-btn"
-            disabled={approvingStyle}
-            title="认可当前成片风格，自动沉淀为本专业风格包与正面审美参考"
-            onClick={() => void handleApproveStyle()}
-          >
-            {styleApproved ? <Check size={13} /> : <Sparkles size={13} />}
-            <span>{styleApproved ? '已存风格包' : '满意定稿'}</span>
-          </button>
-
           {onOpenNative && (
-            <button type="button" className="btn xs ghost" onClick={onOpenNative}>
-              <ExternalLink size={12} />
+            <button
+              type="button"
+              className="icon-btn vrp-icon-btn"
+              onClick={onOpenNative}
+              title="本机打开"
+              aria-label="本机打开"
+            >
+              <ExternalLink size={13} />
             </button>
           )}
           {!hideDownload && (
-            <a href={`${rawUrl}?download=1`} download={fileName} className="btn xs ghost" title="下载视频">
-              <Download size={12} />
+            <a
+              href={`${rawUrl}?download=1`}
+              download={fileName}
+              className="icon-btn vrp-icon-btn"
+              title="下载视频"
+              aria-label="下载视频"
+            >
+              <Download size={13} />
             </a>
           )}
         </div>
@@ -659,30 +625,9 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
         </div>
       </div>
 
-      {/* 点击「选段评论」后展开的音轨时间轴与选段评论区（Mira 交互升级版） */}
+      {/* 点击「选段评论」后展开的音轨时间轴与选段评论区 */}
       {reviewOpen && (
         <div className="vrp-review-dock" data-testid="video-waveform-dock">
-          {/* 分镜快捷定位轨（独立成行，绝不与下方时间刻度重叠） */}
-          {(meta?.shotSegments || []).length > 0 && (
-            <div className="vrp-shot-row">
-              {(meta?.shotSegments || []).map((seg) => (
-                <button
-                  key={seg.shotId}
-                  type="button"
-                  className="vrp-shot-marker"
-                  style={{ left: `${clamp((seg.startSec / effectiveDuration) * 100, 0, 93)}%` }}
-                  title={`${seg.shotId}${seg.stage ? `（${seg.stage}）` : ''} ${formatVideoTime(seg.startSec)}–${formatVideoTime(seg.endSec)}`}
-                  onClick={() => {
-                    setSelection({ start: seg.startSec, end: seg.endSec });
-                    seekTo(seg.startSec);
-                  }}
-                >
-                  {seg.shotId}
-                </button>
-              ))}
-            </div>
-          )}
-
           {/* 时间刻度行 */}
           <div className="vrp-ruler">
             {rulerTicks.map((sec) => (
@@ -798,28 +743,15 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
 
             <div className="vrp-controls-right">
               {hasRange && (
-                <>
-                  <label className="vrp-loop-toggle" title="仅在选定片段内循环播放">
-                    <input
-                      type="checkbox"
-                      checked={loopSelection}
-                      onChange={(e) => setLoopSelection(e.target.checked)}
-                    />
-                    <span className="vrp-switch-track" />
-                    <span>循环这段</span>
-                  </label>
-                  <button
-                    type="button"
-                    className="vrp-ghost-mini"
-                    onClick={() => {
-                      setSelection(null);
-                      setLoopSelection(false);
-                    }}
-                    title="清除选段"
-                  >
-                    <X size={12} />
-                  </button>
-                </>
+                <label className="vrp-loop-toggle" title="仅在选定片段内循环播放（单击音轨空白处可取消选段）">
+                  <input
+                    type="checkbox"
+                    checked={loopSelection}
+                    onChange={(e) => setLoopSelection(e.target.checked)}
+                  />
+                  <span className="vrp-switch-track" />
+                  <span>循环这段</span>
+                </label>
               )}
 
               <button
@@ -833,11 +765,11 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
 
               <button
                 type="button"
-                className="vrp-comment-trigger"
+                className="btn xs vrp-comment-trigger"
                 data-testid="video-open-comment-btn"
                 onClick={openCommentPopover}
               >
-                <MessageSquare size={13} />
+                <MessageSquare size={12} />
                 <span>评论</span>
               </button>
             </div>
@@ -850,11 +782,10 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
                 <div className="vrp-popover-anchor">
                   <span className="vrp-popover-bar" />
                   <span className="vrp-popover-time">{commentTargetLabel}</span>
-                  {activeShot && <span className="vrp-popover-shot">{activeShot.shotId}</span>}
                 </div>
                 <button
                   type="button"
-                  className={`vrp-box-toggle ${boxSelectMode || regionBox ? 'is-active' : ''}`}
+                  className={`btn xs vrp-box-toggle ${boxSelectMode || regionBox ? 'is-active' : ''}`}
                   onClick={() => {
                     const vid = videoRef.current;
                     if (vid && !vid.paused) vid.pause();
@@ -954,7 +885,6 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
                     >
                       <span className="vrp-saved-code">C{idx + 1}</span>
                       <span className="vrp-saved-time">{label}</span>
-                      {ann.anchor.shotId && <span className="vrp-saved-shot">{ann.anchor.shotId}</span>}
                       <span className="vrp-saved-text">{ann.comment}</span>
                     </button>
                     {onDeleteAnnotation && (

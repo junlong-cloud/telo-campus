@@ -1677,6 +1677,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                 fileId={currentFile.id}
                 fileName={currentFile.name}
                 compact
+                hideDownload
                 refreshTick={refreshTick}
                 annotations={annotations}
                 onAnnotationCreated={(ann) => setAnnotations((prev) => [...prev, ann])}

@@ -41,10 +41,9 @@ export function formatVideoCommentAnchorLabel(item: {
   endSec?: number;
   shotId?: string;
 }): string {
-  const rangePart = isRangeComment(item)
+  return isRangeComment(item)
     ? `${formatVideoTime(item.startSec)}–${formatVideoTime(item.endSec!)} · ${(item.endSec! - item.startSec).toFixed(1)} 秒`
     : `${formatVideoTime(item.startSec)} · 时间点`;
-  return item.shotId ? `${rangePart} · ${item.shotId}` : rangePart;
 }
 
 /**
@@ -88,6 +87,7 @@ export function compileVideoCommentsPrompt(
       const tag = `C${idx++}`;
       const anchorStr = formatVideoCommentAnchorLabel(item);
       const extras: string[] = [];
+      if (item.shotId) extras.push(`对应镜头：${item.shotId}`);
       if (item.sceneFile) extras.push(`对应场景文件：${item.sceneFile}`);
       if (item.regionBox) {
         const b = item.regionBox;
