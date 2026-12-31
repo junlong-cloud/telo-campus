@@ -203,7 +203,7 @@ const OFFICIAL_PUBLICATION_LEAK_PATTERNS: Array<{ label: string; re: RegExp }> =
   { label: '项目口径卡', re: /项目口径卡|共享口径卡|口径卡/g },
   { label: '证据账本/内部JSON', re: /证据账本|evidence_sources\.json|evidence_[A-Za-z0-9_-]+\.json|project-context\.md/gi },
   { label: '脚本实算/程序直拼', re: /脚本实算|脚本复核|脚本核算|程序直拼/g },
-  { label: '内部核验/批次词', re: /原文(?:要点)?核到|摘要核到|第\s*[1-3一二三]\s*批审定/g },
+  { label: '内部核验/批次词', re: /原文(?:要点)?核到|摘要核到|第\s*[1-3一二三]\s*批审定|隔离域|概念实例|待联网采集/g },
   { label: 'AI生成痕迹', re: /由\s*AI\s*生成|大模型生成|强模型撰写|助手落盘/gi }
 ];
 
@@ -492,7 +492,11 @@ export function sanitizeOfficialProse(md: string, meta: SurveyReportMeta): strin
     .replace(/（见\s*(?:附件\s*)?[ABC][1-3][^）]*）/g, '')
     .replace(/〔S(?:-[A-Za-z0-9-]+|\d+)〕/g, '')
     .replace(/(?<![A-Za-z0-9_^-])S-[ABC]\d-\d{1,3}(?![A-Za-z0-9_-])/g, '')
+    .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(表\s*\d+(?:[-—]\d+){2})/g, '$1')
     .replace(/(?:见\s*)?(?:附件\s*)?[ABC][1-3]\s*(?:表\s*\d+[-—]\d+|第\s*[\d.一二三四五六七八九十]+\s*节)/g, '本报告相关对照表')
+    .replace(/待联网采集公开人培/g, '【待补充：相关院校公开培养方案原件】')
+    .replace(/隔离域/g, '校本专业档案')
+    .replace(/概念实例/g, '专业条目')
     .replace(/第\s*[1-3]\s*批附件/g, '本调研阶段成果')
     .replace(/第\s*[1-3]\s*批(?=产业|企业|课程|实训|调研|问卷)/g, '专项')
     .replace(/（\s*）/g, '')
@@ -540,7 +544,7 @@ function stripInternalDraftSubsections(sectionMd: string): string {
         skippingLevel = 0;
       }
       if (
-        /^(?:(?:[一二三四五六七八九十]+|\d+(?:\.\d+)?)[、.．]\s*)?(?:编制口径|编制说明|说明|院校选取口径|收录规则|数据规则|引用来源清单|参考来源清单|待补充与待审定|待补充清单|待审定清单|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径|本轮结论|与第\s*[1-3]\s*批附件的衔接)/.test(
+        /^(?:(?:[一二三四五六七八九十]+|\d+(?:\.\d+)?)[、.．\s]\s*)?(?:编制口径|编制说明|说明|院校选取口径|收录规则|数据规则|引用来源清单|参考来源清单|待补充与待审定|待补充清单|待审定清单|待补清单|使用提示|待补与缺口|缺口与待补|数据缺口与待补清单|缺口清单|证据核验状态汇总|已检索路径|自检清单|内部口径|本轮结论|与第\s*[1-3]\s*批附件的衔接)/.test(
           headingTitle
         )
       ) {
@@ -552,6 +556,81 @@ function stripInternalDraftSubsections(sectionMd: string): string {
     out.push(line);
   }
   return out.join('\n').trim();
+}
+
+/**
+ * Deterministically merges multi-chapter main-body files (`正文_01..正文_05`) while
+ * globally renumbering per-chapter local footnotes (`[^1]..[^k]`) to sequential `[^1]..[^N]`.
+ * Prevents silent footnote overwrite/mismatch when independent chapter files each start at `[^1]`.
+ */
+export function mergeMainBodyPartsWithRenumberedFootnotes(parts: string[]): {
+  merged: string;
+  totalFootnotes: number;
+  renumbered: boolean;
+} {
+  const cleanParts = parts.map((p) => String(p || '').replace(/\r\n/g, '\n').trim()).filter(Boolean);
+  if (cleanParts.length <= 1) {
+    const single = cleanParts[0] || '';
+    const singleDefs = (single.match(/^\[\^([^\s\]]+)\]:/gm) || []).length;
+    return { merged: single, totalFootnotes: singleDefs, renumbered: false };
+  }
+
+  let nextId = 1;
+  let anyRenumbered = false;
+  const mergedBodies: string[] = [];
+  const mergedDefs: string[] = [];
+
+  for (const part of cleanParts) {
+    const lines = part.split('\n');
+    const localDefs = new Map<string, string>();
+    const defOrder: string[] = [];
+    const bodyLines: string[] = [];
+    for (const line of lines) {
+      const m = /^\[\^([^\s\]]+)\]:\s*(.*)$/.exec(line.trim());
+      if (m) {
+        const lid = m[1]!.trim();
+        const text = m[2]!.trim();
+        if (!localDefs.has(lid)) defOrder.push(lid);
+        localDefs.set(lid, text);
+      } else {
+        bodyLines.push(line);
+      }
+    }
+
+    let bodyText = bodyLines.join('\n').trim();
+    if (localDefs.size > 0) {
+      const localMap = new Map<string, string>();
+      for (const m of bodyText.matchAll(/\[\^([^\s\]]+)\]/g)) {
+        const lid = m[1]!.trim();
+        if (localDefs.has(lid) && !localMap.has(lid)) {
+          const gid = String(nextId++);
+          if (gid !== lid) anyRenumbered = true;
+          localMap.set(lid, gid);
+        }
+      }
+      for (const lid of defOrder) {
+        if (!localMap.has(lid)) {
+          const gid = String(nextId++);
+          if (gid !== lid) anyRenumbered = true;
+          localMap.set(lid, gid);
+        }
+      }
+      bodyText = bodyText.replace(/\[\^([^\s\]]+)\]/g, (full, rawId: string) => {
+        const lid = rawId.trim();
+        const mapped = localMap.get(lid);
+        return mapped ? `[^${mapped}]` : full;
+      });
+      for (const [lid, gid] of localMap.entries()) {
+        mergedDefs.push(`[^${gid}]: ${localDefs.get(lid) || ''}`);
+      }
+    }
+    mergedBodies.push(bodyText);
+  }
+
+  const combinedBody = mergedBodies.filter(Boolean).join('\n\n').trim();
+  const merged =
+    mergedDefs.length > 0 ? `${combinedBody}\n\n${mergedDefs.join('\n')}` : combinedBody;
+  return { merged, totalFootnotes: mergedDefs.length, renumbered: anyRenumbered };
 }
 
 export function buildNextVersionTag(existingEntries: ReportVersionLedgerEntry[], bump: 'minor' | 'major' = 'minor'): string {
@@ -3071,10 +3150,15 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
         : `检测到 ${tableCellFootnoteCount} 处脚注嵌在表格单元格内，须移至表前正文或表注`
   });
 
-  // Footnote ref vs def check
+  // Footnote ref vs def check (also catches duplicate [^id]: definitions from un-renumbered chapter merges)
   const defs = new Set<string>();
+  const duplicateDefs = new Set<string>();
   const refs = new Set<string>();
-  for (const m of normalized.matchAll(/^\[\^([^\s\]]+)\]:/gm)) defs.add(m[1]!.trim());
+  for (const m of normalized.matchAll(/^\[\^([^\s\]]+)\]:/gm)) {
+    const id = m[1]!.trim();
+    if (defs.has(id)) duplicateDefs.add(id);
+    defs.add(id);
+  }
   for (const m of normalized.replace(/^\[\^([^\s\]]+)\]:.*$/gm, '').matchAll(/\[\^([^\s\]]+)\]/g)) {
     refs.add(m[1]!.trim());
   }
@@ -3083,12 +3167,16 @@ export function auditSurveyReportMachineGate(markdown: string): SurveyReportMach
     category: '格式体例',
     item: '页底脚注配对完整且正文零裸链/零冗余框/零反引号',
     severity:
-      missingFn.length === 0 && inlineBareUrlCount === 0 && redundantSourceBoxCount === 0 && backtickLeakCount === 0
+      missingFn.length === 0 &&
+      duplicateDefs.size === 0 &&
+      inlineBareUrlCount === 0 &&
+      redundantSourceBoxCount === 0 &&
+      backtickLeakCount === 0
         ? 'pass'
-        : missingFn.length > 0 || inlineBareUrlCount > 0
+        : missingFn.length > 0 || duplicateDefs.size > 0 || inlineBareUrlCount > 0
           ? 'fatal'
           : 'warn',
-    detail: `孤立脚注=${missingFn.length}、正文裸链=${inlineBareUrlCount}、冗余来源框=${redundantSourceBoxCount}、反引号行=${backtickLeakCount}`
+    detail: `孤立脚注=${missingFn.length}、重复脚注定义=${duplicateDefs.size}、正文裸链=${inlineBareUrlCount}、冗余来源框=${redundantSourceBoxCount}、反引号行=${backtickLeakCount}`
   });
 
   // 3. Hygiene & Appendices checks

@@ -21,6 +21,7 @@ import {
   buildSchoolSupplementChecklist,
   embedFieldPhotosIntoAppendix14,
   formatMachineAuditMarkdown,
+  mergeMainBodyPartsWithRenumberedFootnotes,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
@@ -1478,4 +1479,18 @@ test('Test 9: Layer-1 Machine-Audit Hard Gate, Reviewer audit mode & Harness ski
   assert.ok(app13Block.includes('企业用工结构变化') && !app13Block.includes('贵校课程学时分配'), 'Appendix 13 must contain only enterprise interview outline');
   const cleanV2112Audit = auditSurveyReportMachineGate(cleanV2112.assembledMarkdown);
   assert.equal(cleanV2112Audit.passed, true, `patched V2112 assembly must pass Layer-1 gate: ${formatMachineAuditMarkdown(cleanV2112Audit)}`);
+
+  // 8. 5-block per-chapter footnote global renumbering (prevents 35/54 footnote mismatch caught by 260304 Red-Team Reviewer!)
+  const ch1 = '# 第一部分\n全国产量增长 28%[^1]，出口强劲[^2]。\n\n[^1]: 国家数据局2025\n[^2]: 海关总署2025';
+  const ch2 = '# 第三部分\n山东核心产业 1900 亿[^1]，机器人增长 77.8%[^2]，外部引用[^S99]。\n\n[^1]: 山东省工信厅2026\n[^2]: 山东省统计口径2026';
+  const mergedFns = mergeMainBodyPartsWithRenumberedFootnotes([ch1, ch2]);
+  assert.equal(mergedFns.renumbered, true);
+  assert.equal(mergedFns.totalFootnotes, 4);
+  assert.ok(mergedFns.merged.includes('全国产量增长 28%[^1]') && mergedFns.merged.includes('[^1]: 国家数据局2025'));
+  assert.ok(mergedFns.merged.includes('山东核心产业 1900 亿[^3]') && mergedFns.merged.includes('[^3]: 山东省工信厅2026'));
+  assert.ok(mergedFns.merged.includes('机器人增长 77.8%[^4]') && mergedFns.merged.includes('[^4]: 山东省统计口径2026'));
+  assert.ok(mergedFns.merged.includes('外部引用[^S99]'), 'external ledger footnote IDs must stay untouched');
+  // Duplicate [^1]: defs must trigger Layer-1 fatal gate
+  const dupFnAudit = auditSurveyReportMachineGate(`${ch1}\n\n${ch2}`);
+  assert.ok(dupFnAudit.rows.some((r) => r.severity === 'fatal' && r.detail.includes('重复脚注定义=2')), 'must flag duplicate footnote definitions as fatal');
 });

@@ -39,6 +39,7 @@ import {
   buildNextVersionTag,
   buildSchoolSupplementChecklist,
   formatMachineAuditMarkdown,
+  mergeMainBodyPartsWithRenumberedFootnotes,
   parseTabularBuffer,
   reconcileMarkdownChartReferences,
   refillSurveyDataFromTables,
@@ -567,7 +568,8 @@ export const officeToolsModule: WorkspaceToolModule = {
                     isError: true
                   };
                 }
-                mainBody = chunks.join('\n\n');
+                const mergedParts = mergeMainBodyPartsWithRenumberedFootnotes(chunks);
+                mainBody = mergedParts.merged;
                 const mergedMainName = (params.mainBodyFileName || '报告正文_1至4部分.md').trim();
                 upsertProjectFileForUser(
                   appDb,
@@ -577,7 +579,7 @@ export const officeToolsModule: WorkspaceToolModule = {
                   mergedMainName,
                   Buffer.from(`${mainBody}\n`, 'utf8'),
                   undefined,
-                  `确定性合并 ${partFileNames.length} 段正文（${partFileNames.join(' + ')}）`,
+                  `确定性合并 ${partFileNames.length} 段正文（${partFileNames.join(' + ')}；全局重排脚注 ${mergedParts.totalFootnotes} 条）`,
                   artifactSourceMeta
                 );
               } else if (params.mainBodyFileName && params.mainBodyFileName.trim()) {
