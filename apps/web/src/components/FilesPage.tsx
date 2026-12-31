@@ -21,6 +21,7 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  Scissors,
   Search,
   Send,
   Upload
@@ -86,6 +87,7 @@ export const FilesPage: React.FC<FilesPageProps> = ({
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewEditable, setPreviewEditable] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const [videoReviewOpen, setVideoReviewOpen] = useState(false);
   const desktopMode = isDesktopApp();
 
   const loadArtifacts = useCallback(async () => {
@@ -513,6 +515,20 @@ export const FilesPage: React.FC<FilesPageProps> = ({
                       本机打开
                     </button>
                   )}
+                  {previewData.kind === 'video' && (
+                    <button
+                      type="button"
+                      className={`icon-btn vrp-icon-toggle ${videoReviewOpen ? 'is-active' : ''}`}
+                      data-testid="video-segment-review-toggle"
+                      data-tooltip="选段评论"
+                      title="选段评论"
+                      aria-label="选段评论"
+                      aria-pressed={videoReviewOpen}
+                      onClick={() => setVideoReviewOpen((v) => !v)}
+                    >
+                      <Scissors size={13} />
+                    </button>
+                  )}
                   <a
                     className={desktopMode ? 'btn xs' : 'btn xs primary'}
                     href={previewArtifact.downloadUrl}
@@ -529,6 +545,9 @@ export const FilesPage: React.FC<FilesPageProps> = ({
                 fileId={previewArtifact.id}
                 fileName={previewArtifact.name}
                 hideDownload
+                hideVideoToolbar
+                videoReviewOpen={videoReviewOpen}
+                onVideoReviewOpenChange={setVideoReviewOpen}
                 onAddVideoComment={onAddVideoComment}
                 onOpenNative={desktopMode ? () => void handleOpenNativeArtifact(previewArtifact) : undefined}
                 onPreviewMutated={(nextSheet) => {

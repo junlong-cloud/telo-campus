@@ -29,6 +29,9 @@ interface VideoReviewPlayerProps {
   rawUrl: string;
   compact?: boolean;
   hideDownload?: boolean;
+  hideToolbar?: boolean;
+  reviewOpen?: boolean;
+  onReviewOpenChange?: (open: boolean) => void;
   annotations?: FileAnnotationDTO[];
   onAnnotationCreated?: (annotation: FileAnnotationDTO) => void;
   onDeleteAnnotation?: (annotation: FileAnnotationDTO) => void;
@@ -67,6 +70,9 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
   rawUrl,
   compact = false,
   hideDownload = false,
+  hideToolbar = false,
+  reviewOpen: controlledReviewOpen,
+  onReviewOpenChange,
   annotations = [],
   onAnnotationCreated,
   onDeleteAnnotation,
@@ -86,8 +92,28 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
 
-  // 点击顶部「选段评论」按钮后展开音轨选段评论模式
-  const [reviewOpen, setReviewOpen] = useState<boolean>(false);
+  // 点击「选段评论」图标后展开音轨选段评论模式（支持外部受控且严格幂等，绝不因闭包误关）
+  const [internalReviewOpen, setInternalReviewOpen] = useState<boolean>(false);
+  const reviewOpen = controlledReviewOpen !== undefined ? controlledReviewOpen : internalReviewOpen;
+  const setReviewOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const target = typeof next === 'function' ? next(reviewOpen) : next;
+      if (controlledReviewOpen !== undefined) {
+        onReviewOpenChange?.(target);
+      } else {
+        setInternalReviewOpen(target);
+      }
+    },
+    [controlledReviewOpen, onReviewOpenChange, reviewOpen]
+  );
+
+  // 关闭选段模式时顺手收起评论输入弹窗与框选态
+  useEffect(() => {
+    if (!reviewOpen) {
+      setComposerOpen(false);
+      setBoxSelectMode(false);
+    }
+  }, [reviewOpen]);
   const [selection, setSelection] = useState<{ start: number; end: number } | null>(null);
   const [loopSelection, setLoopSelection] = useState<boolean>(false);
 
@@ -240,7 +266,7 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
     setCapturedFrameUrl(captureCurrentFrame());
     setComposerOpen(true);
     requestAnimationFrame(() => commentInputRef.current?.focus());
-  }, [captureCurrentFrame]);
+  }, [captureCurrentFrame, setReviewOpen]);
 
   // 波形轨道坐标换算（秒）
   const clientXToSec = useCallback(
@@ -490,63 +516,59 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
 
   return (
     <div className={`ufp-root vrp-root ${compact ? 'is-compact' : ''}`} data-testid="video-review-player">
-      {/* 顶部极简工具条（严格统一 Telo 图标尺寸与间距，无重复下载钮、无内部镜头编号） */}
-      <div className="ufp-subbar vrp-toolbar">
-        <div className="ufp-subbar-left">
-          <span className="vrp-meta-pill">
-            {naturalSize ? `${naturalSize.w}×${naturalSize.h}` : '视频'}
-            {duration > 0 ? ` · ${formatVideoTime(duration)}` : ''}
-          </span>
-        </div>
-        <div className="ufp-subbar-right">
-          <button
-            type="button"
-            className={`icon-btn vrp-icon-toggle ${reviewOpen ? 'is-active' : ''}`}
-            data-testid="video-segment-review-toggle"
-            data-tooltip="选段评论"
-            title="选段评论"
-            aria-label="选段评论"
-            aria-pressed={reviewOpen}
-            onClick={() => {
-              setReviewOpen((v) => !v);
-              if (reviewOpen) {
-                setComposerOpen(false);
-                setBoxSelectMode(false);
-              }
-            }}
-          >
-            <Scissors size={13} />
-            {videoAnnotations.length > 0 && (
-              <span className="vrp-count-dot" aria-hidden="true">
-                {videoAnnotations.length}
-              </span>
-            )}
-          </button>
-
-          {onOpenNative && (
+      {/* 仅在未被父级工具栏接管时显示内建副工具条 */}
+      {!hideToolbar && (
+        <div className="ufp-subbar vrp-toolbar">
+          <div className="ufp-subbar-left">
+            <span className="vrp-meta-pill">
+              {naturalSize ? `${naturalSize.w}×${naturalSize.h}` : '视频'}
+              {duration > 0 ? ` · ${formatVideoTime(duration)}` : ''}
+            </span>
+          </div>
+          <div className="ufp-subbar-right">
             <button
               type="button"
-              className="icon-btn vrp-icon-btn"
-              onClick={onOpenNative}
-              title="本机打开"
-              aria-label="本机打开"
+              className={`icon-btn vrp-icon-toggle ${reviewOpen ? 'is-active' : ''}`}
+              data-testid="video-segment-review-toggle"
+              data-tooltip="选段评论"
+              title="选段评论"
+              aria-label="选段评论"
+              aria-pressed={reviewOpen}
+              onClick={() => setReviewOpen((v) => !v)}
             >
-              <ExternalLink size={13} />
+              <Scissors size={13} />
+              {videoAnnotations.length > 0 && (
+                <span className="vrp-count-dot" aria-hidden="true">
+                  {videoAnnotations.length}
+                </span>
+              )}
             </button>
-          )}
-          {!hideDownload && (
-            <a
-              href={`${rawUrl}?download=1`}
-              download={fileName}
-              className="icon-btn vrp-icon-btn"
-              title="下载视频"
-              aria-label="下载视频"
-            >
-              <Download size={13} />
-            </a>
-          )}
+
+            {onOpenNative && (
+              <button
+                type="button"
+                className="icon-btn vrp-icon-btn"
+                onClick={onOpenNative}
+                title="本机打开"
+                aria-label="本机打开"
+              >
+                <ExternalLink size={13} />
+              </button>
+            )}
+            {!hideDownload && (
+              <a
+                href={`${rawUrl}?download=1`}
+                download={fileName}
+                className="icon-btn vrp-icon-btn"
+                title="下载视频"
+                aria-label="下载视频"
+              >
+                <Download size={13} />
+              </a>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 主视频舞台：严格锁定原始视频自然宽高比，绝不拉伸变形 */}
       <div className="vrp-stage">
@@ -756,9 +778,9 @@ export const VideoReviewPlayer: React.FC<VideoReviewPlayerProps> = ({
 
               <button
                 type="button"
-                className="vrp-speed-btn"
+                className="btn xs vrp-speed-btn"
                 onClick={cycleSpeed}
-                title="点击切换倍速"
+                title="点击切换播放倍速"
               >
                 {playbackRate}×
               </button>

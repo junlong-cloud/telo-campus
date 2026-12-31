@@ -44,6 +44,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Send,
   Square,
   Trash2,
@@ -308,8 +309,9 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
   const [draftComment, setDraftComment] = useState('');
   const [savingComment, setSavingComment] = useState(false);
 
-  // Image annotation tool ('none' | 'box' | 'brush')
+  // Image annotation tool ('none' | 'box' | 'brush') & Video segment review toggle
   const [imgTool, setImgTool] = useState<'none' | 'box' | 'brush'>('none');
+  const [videoReviewOpen, setVideoReviewOpen] = useState(false);
   const [drawingBox, setDrawingBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [drawingBrush, setDrawingBrush] = useState<Array<{ x: number; y: number }>>([]);
   const imgBoxRef = useRef<HTMLDivElement>(null);
@@ -366,6 +368,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     setDepositMenuKey(null);
     setPendingDraft(null);
     setImgTool('none');
+    setVideoReviewOpen(false);
     if (project) {
       void loadAnnotationsAndSnapshots(project.id);
       void api
@@ -547,6 +550,7 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
     setMdMode('preview');
     setPendingDraft(null);
     setImgTool('none');
+    setVideoReviewOpen(false);
     const uExt = file.ext.toUpperCase();
     if (uExt === 'PPTX') {
       setWidth((w) => (w < 460 ? 480 : w));
@@ -1522,6 +1526,26 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                   </>
                 )}
 
+                {currentPreview?.kind === 'video' && (
+                  <button
+                    type="button"
+                    className={`icon-btn vrp-icon-toggle ${videoReviewOpen ? 'is-active' : ''}`}
+                    data-testid="video-segment-review-toggle"
+                    data-tooltip="选段评论"
+                    title="选段评论"
+                    aria-label="选段评论"
+                    aria-pressed={videoReviewOpen}
+                    onClick={() => setVideoReviewOpen((v) => !v)}
+                  >
+                    <Scissors size={12} />
+                    {currentFileAnnotations.filter((a) => a.mode === 'video_time').length > 0 && (
+                      <span className="vrp-count-dot" aria-hidden="true">
+                        {currentFileAnnotations.filter((a) => a.mode === 'video_time').length}
+                      </span>
+                    )}
+                  </button>
+                )}
+
                 <a
                   href={api.getProjectFileDownloadUrl(project.id, currentFile.id)}
                   download={currentFile.name}
@@ -1678,6 +1702,9 @@ export const FileManagerPanel: React.FC<FileManagerPanelProps> = ({
                 fileName={currentFile.name}
                 compact
                 hideDownload
+                hideVideoToolbar
+                videoReviewOpen={videoReviewOpen}
+                onVideoReviewOpenChange={setVideoReviewOpen}
                 refreshTick={refreshTick}
                 annotations={annotations}
                 onAnnotationCreated={(ann) => setAnnotations((prev) => [...prev, ann])}

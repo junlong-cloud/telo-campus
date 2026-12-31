@@ -2441,14 +2441,14 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 6px;
   flex-wrap: wrap;
 }
 .vrp-controls-left,
 .vrp-controls-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .vrp-play-circle {
   width: 30px;
@@ -2469,7 +2469,11 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   transform: scale(1.04);
 }
 .vrp-time-readout {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
   font-size: 12px;
+  line-height: 1;
   color: var(--ds-text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -2481,7 +2485,10 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 28px;
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
   color: var(--ds-text-secondary);
   cursor: pointer;
   user-select: none;
@@ -2499,6 +2506,7 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   border-radius: 999px;
   background: var(--ds-border-strong, rgba(28, 25, 23, 0.18));
   transition: background 0.15s ease;
+  flex-shrink: 0;
 }
 .vrp-switch-track::after {
   content: '';
@@ -2520,22 +2528,26 @@ html[data-theme="dark"] .telo-pref-btn.dismiss:hover:not(:disabled) {
   background: var(--telo-banana, #f2c238);
 }
 .vrp-speed-btn {
-  border: none;
-  background: transparent;
-  color: var(--ds-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 40px;
+  padding: 0 8px;
   font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 3px 6px;
-  border-radius: var(--radius-2xs, 6px);
+  font-weight: 500;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.vrp-speed-btn:hover {
-  background: var(--ds-bg-hover);
-  color: var(--ds-text-primary);
-}
 .vrp-comment-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
 }
 .vrp-ghost-mini {
   border: none;

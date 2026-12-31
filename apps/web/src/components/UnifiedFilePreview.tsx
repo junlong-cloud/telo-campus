@@ -38,6 +38,9 @@ interface UnifiedFilePreviewProps {
   fileName: string;
   compact?: boolean;
   hideDownload?: boolean;
+  hideVideoToolbar?: boolean;
+  videoReviewOpen?: boolean;
+  onVideoReviewOpenChange?: (open: boolean) => void;
   refreshTick?: number;
   annotations?: FileAnnotationDTO[];
   onAnnotationCreated?: (annotation: FileAnnotationDTO) => void;
@@ -58,6 +61,9 @@ export const UnifiedFilePreview: React.FC<UnifiedFilePreviewProps> = ({
   fileName,
   compact = false,
   hideDownload = false,
+  hideVideoToolbar = false,
+  videoReviewOpen,
+  onVideoReviewOpenChange,
   refreshTick = 0,
   annotations = [],
   onAnnotationCreated,
@@ -116,6 +122,9 @@ export const UnifiedFilePreview: React.FC<UnifiedFilePreviewProps> = ({
         rawUrl={preview.rawUrl}
         compact={compact}
         hideDownload={hideDownload}
+        hideToolbar={hideVideoToolbar}
+        reviewOpen={videoReviewOpen}
+        onReviewOpenChange={onVideoReviewOpenChange}
         annotations={annotations}
         onAnnotationCreated={onAnnotationCreated}
         onDeleteAnnotation={onDeleteAnnotation}
